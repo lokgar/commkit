@@ -27,20 +27,14 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from .backend import get_array_module
-
-
-def _is_array(value: Any) -> bool:
-    return isinstance(value, np.ndarray) or (
-        type(value).__module__.startswith("cupy") and hasattr(value, "shape")
-    )
+from .backend import _is_cupy_array, get_array_module
 
 
 def _equal(a: Any, b: Any) -> bool:
     """Value equality of two field values (arrays, sequences, scalars)."""
     if a is b:
         return True
-    if _is_array(a) or _is_array(b):
+    if any(isinstance(v, np.ndarray) or _is_cupy_array(v) for v in (a, b)):
         if type(a) is not type(b) or a.shape != b.shape or a.dtype != b.dtype:
             return False
         xp = get_array_module(a)
@@ -98,6 +92,22 @@ class _Value:
         state = self.__dict__.copy()
         state.pop("_hash", None)
         return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # Copies (deepcopy, pickle) rebuild the arrays writable: make them
+        # read-only again, as freeze_host stored them.
+        for value in state.values():
+            _freeze(value)
+        self.__dict__.update(state)
+
+
+def _freeze(value: Any) -> None:
+    """Make the NumPy arrays in ``value`` (nested in tuples) read-only."""
+    if isinstance(value, np.ndarray):
+        value.setflags(write=False)
+    elif isinstance(value, tuple):
+        for v in value:
+            _freeze(v)
 
 
 class _Record:

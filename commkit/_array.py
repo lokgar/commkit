@@ -1,7 +1,9 @@
 """Array shape and validation helpers (private).
 
 Indexing, broadcasting and coercion operations on NumPy/CuPy arrays, used by
-every module: :func:`validate_array`, the SISO/MIMO shape pair
+every module: the scalar checks :func:`require_int`, :func:`require_finite`,
+:func:`require_integer_sps` and :func:`require_complex`,
+:func:`validate_array`, the SISO/MIMO shape pair
 :func:`as_2d` / :func:`restore_1d`, :func:`broadcast_channels`,
 :func:`require_channels`, :func:`to_report_scalar` (host values of the
 metrics and summaries), :func:`host_array` / :func:`freeze_host` (the
@@ -82,6 +84,43 @@ def require_finite(
     return v
 
 
+# Relative tolerance of an SPS computed as sampling_rate / symbol_rate
+# (3.0000000000000004); core._signal_input uses the same for its properties.
+_SPS_RTOL = 1e-9
+
+
+def require_integer_sps(value: float, function_name: str) -> int:
+    """Validate a positive integral SPS and return it as ``int``.
+
+    Values within a relative 1e-9 of an integer are accepted, since an SPS
+    computed as ``sampling_rate / symbol_rate`` carries rounding error.  A
+    genuinely fractional SPS (1.5) raises; it is never truncated.
+    """
+    if isinstance(value, bool) or not isinstance(
+        value, int | float | np.integer | np.floating
+    ):
+        raise TypeError(f"{function_name}: sps must be a number, got {value!r}.")
+    if not np.isfinite(value) or value < 1:
+        raise ValueError(
+            f"{function_name} requires sps to be a positive integer; got {value!r}."
+        )
+    nearest = round(float(value))
+    if abs(value - nearest) > _SPS_RTOL * nearest:
+        raise ValueError(
+            f"{function_name} requires sps to be a positive integer; got {value!r}."
+        )
+    return int(nearest)
+
+
+def require_complex(x: Any, xp: Any, function_name: str) -> None:
+    """Raise unless ``x`` is complex: real samples have no Q branch."""
+    if not xp.iscomplexobj(x):
+        raise ValueError(
+            f"{function_name}: samples must be complex baseband (an I and a Q "
+            f"branch), got {x.dtype}."
+        )
+
+
 def validate_array(
     v: Any, name: str = "array", complex_only: bool = False
 ) -> ArrayType:
@@ -108,9 +147,13 @@ def validate_array(
 
     Raises
     ------
+    TypeError
+        If the input is ``None`` or not numeric (strings, objects).
     ValueError
-        If the input cannot be converted to a supported array type.
+        If the input cannot be converted to an array (ragged sequences).
     """
+    if v is None:
+        raise TypeError(f"{name} must be an array, got None.")
     # Coerce lists/tuples and scalars to NumPy; arrays from other frameworks
     # (JAX, PyTorch, ...) are rejected rather than silently copied.
     if not (isinstance(v, np.ndarray | np.generic) or _is_cupy_array(v)):
@@ -125,7 +168,7 @@ def validate_array(
 
     # Ensure it's a numeric array (not object, string, etc.)
     if v.dtype.kind not in "biufc":
-        raise ValueError(
+        raise TypeError(
             f"Expected numeric array for {name}, got dtype {v.dtype} (kind {v.dtype.kind})"
         )
 
