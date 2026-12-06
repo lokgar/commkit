@@ -2,18 +2,6 @@
 
 from typing import Any
 
-import pytest
-
-
-def skip_unless_gpu(backend_device: str) -> None:
-    """Skip a kernel test on the CPU parametrization.
-
-    On the GPU the kernels are always used, so a kernel that fails to compile
-    fails its tests.
-    """
-    if backend_device != "gpu":
-        pytest.skip("Test requires a GPU (CUDA device)")
-
 
 def reference_cs_block(
     phi_blk: Any,

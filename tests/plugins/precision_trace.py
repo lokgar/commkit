@@ -12,15 +12,20 @@ source line:
   ``commkit._fft`` transform after it) produced a float64/complex128 array
   of at least 512 elements (the NEP 50 trap, a float64 operand, a double
   reference, bits or hard decisions turned into double LLRs);
-- ``FRESH``: a NumPy math function (exp, cos, sin, sqrt, log, cumsum, angle,
-  unwrap, ...) or a SciPy filter called from commkit returned such an array
-  (a double phasor or response built and cast afterwards).
+- ``FRESH``: a NumPy function (exp, cos, sin, sqrt, log, cumsum, angle,
+  unwrap, ..., and the constructors zeros, ones, arange, linspace, fftfreq)
+  or a SciPy filter or spectrum called directly by commkit returned such an
+  array (a double phasor, grid or response built and cast afterwards).
+
+The tag survives NumPy's array functions (``concatenate``, ``pad``,
+``where``, ``clip``, ``reshape``, ``roll``, ``fftshift``, ...) as well as
+ufuncs, so a promotion after any of them is still seen.
 
 Every site is either a bug or one of the deliberate float64 uses listed in
 AGENTS.md (phases before unwrap, phase walks, recursion state, IIR sections,
 small host arrays, and complex128 input passed on purpose).  The test suite
-passes under the plugin.  NumPy only; CuPy and the compiled kernels are not
-traced.
+passes under the plugin.  The report never fails a run: read it after a
+numeric change.  NumPy only; CuPy and the compiled kernels are not traced.
 """
 
 import collections
@@ -79,28 +84,44 @@ def _site(depth: int = 3) -> str | None:
     return None
 
 
+def _untag(a: Any) -> Any:
+    """``a`` with every ``_Tagged`` array (also in lists, tuples and dicts)
+    viewed as a plain array."""
+    if isinstance(a, _Tagged):
+        return a.view(np.ndarray)
+    if isinstance(a, list | tuple):
+        return type(a)(_untag(v) for v in a)
+    if isinstance(a, dict):
+        return {k: _untag(v) for k, v in a.items()}
+    return a
+
+
+def _tag(out: Any, name: str) -> Any:
+    """Record a large 64-bit result made from tagged data; keep tagging
+    single-precision and integer results."""
+    if isinstance(out, tuple):
+        return tuple(_tag(o, name) for o in out)
+    if not isinstance(out, np.ndarray) or type(out) not in (np.ndarray, _Tagged):
+        return out
+    if out.dtype in _DOUBLE and out.size >= _MIN:
+        site = _site(4)
+        if site:
+            _HITS[f"PROMOTE {site} [{name} -> {out.dtype}]"] += 1
+        return out.view(np.ndarray)
+    return out.view(_Tagged) if _traced(out.dtype) else out.view(np.ndarray)
+
+
 class _Tagged(np.ndarray):
     """Single-precision data seen by commkit; reports as a NumPy array."""
 
     def __array_ufunc__(self, ufunc: Any, method: str, *inputs: Any, **kw: Any) -> Any:
-        args = [np.asarray(a) if isinstance(a, _Tagged) else a for a in inputs]
-        if "out" in kw:
-            kw["out"] = tuple(
-                np.asarray(o) if isinstance(o, _Tagged) else o for o in kw["out"]
-            )
-        out = getattr(ufunc, method)(*args, **kw)
+        out = getattr(ufunc, method)(*_untag(inputs), **_untag(kw))
+        return _tag(out, ufunc.__name__)
 
-        def tag(o: Any) -> Any:
-            if isinstance(o, np.ndarray) and o.dtype in _DOUBLE and o.size >= _MIN:
-                site = _site()
-                if site:
-                    _HITS[f"PROMOTE {site} [{ufunc.__name__} -> {o.dtype}]"] += 1
-                return o
-            if isinstance(o, np.ndarray) and _traced(o.dtype):
-                return o.view(_Tagged)
-            return o
-
-        return tuple(tag(o) for o in out) if isinstance(out, tuple) else tag(out)
+    def __array_function__(
+        self, func: Any, types: Any, args: Any, kwargs: dict[str, Any]
+    ) -> Any:
+        return _tag(func(*_untag(args), **_untag(kwargs)), func.__name__)
 
     def astype(self, dtype: Any, *args: Any, **kwargs: Any) -> Any:
         out = np.asarray(self).astype(dtype, *args, **kwargs)
@@ -126,10 +147,17 @@ class _Watched:
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         r = self._f(*args, **kwargs)
-        if isinstance(r, np.ndarray) and r.dtype in _DOUBLE and r.size >= _MIN:
-            site = _site()
-            if site:
-                _HITS[f"FRESH {site} [{self._name} -> {r.dtype}]"] += 1
+        # Only calls made by commkit itself: NumPy and SciPy call these too,
+        # and walking the stack on each of those calls would be slow and
+        # blame commkit for the library's internals.
+        caller = sys._getframe(1)
+        rel = _relative(caller.f_code.co_filename)
+        if rel is None or rel.startswith("plotting/"):
+            return r
+        for a in r if isinstance(r, tuple) else (r,):
+            if isinstance(a, np.ndarray) and a.dtype in _DOUBLE and a.size >= _MIN:
+                site = f"{rel}:{caller.f_lineno}"
+                _HITS[f"FRESH {site} [{self._name} -> {a.dtype}]"] += 1
         return r
 
     def __getattr__(self, attr: str) -> Any:
@@ -227,10 +255,14 @@ def _install() -> None:
         setattr(owner, name, _Watched(f, name))
 
     for name in ("exp", "cos", "sin", "sqrt", "log", "log1p", "cumsum", "angle",
-                 "unwrap", "arctan2", "convolve"):  # fmt: skip
+                 "unwrap", "arctan2", "convolve", "correlate", "interp", "einsum",
+                 "zeros", "ones", "full", "empty", "arange", "linspace"):  # fmt: skip
         watch(np, name)
+    for name in ("fftfreq", "rfftfreq"):
+        watch(np.fft, name)
     for name in ("sosfilt", "sosfiltfilt", "fftconvolve", "upfirdn",
-                 "resample_poly", "lfilter", "filtfilt"):  # fmt: skip
+                 "resample_poly", "lfilter", "filtfilt", "welch", "spectrogram",
+                 "hilbert"):  # fmt: skip
         watch(scipy.signal, name)
 
     compile_ = numba.core.dispatcher.Dispatcher._compile_for_args

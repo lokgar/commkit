@@ -4,16 +4,22 @@ Shared by the audit plugin ``tests/plugins/transfer_trace.py`` (one session-
 wide recorder) and by tests that bound the copies of one call
 (:func:`recording`).  A copy is:
 
-- ``D2H``: ``cupy.ndarray.get``, directly or through ``cupy.asnumpy`` or
-  :func:`commkit.backend.to_device`;
-- ``H2D``: ``cupy.asarray`` / ``cupy.array`` of a NumPy array, or
-  ``cupy.ndarray.set``.
+- ``D2H``: ``cupy.ndarray.get`` or ``tolist``, directly or through
+  ``cupy.asnumpy`` or :func:`commkit.backend.to_device`;
+- ``H2D``: ``cupy.asarray`` / ``cupy.array`` of a NumPy array or a list,
+  or ``cupy.ndarray.set``;
+- ``SYNC``: one value pulled to the host, ``x.item()`` or ``float``,
+  ``int``, ``complex``, ``bool`` called on a CuPy array (recorded at any
+  size: each one waits for the device).
 
 It is charged to the innermost commkit frame outside ``backend`` (so a
-:func:`~commkit.backend.to_device` call is charged to its caller); a copy
-with no commkit frame on the stack (a test's own) is ignored.  Calls are
-traced rather than patched, since ``cupy.ndarray.get`` cannot be patched,
-and nothing in commkit is replaced, so every path to a copy is seen.
+:func:`~commkit.backend.to_device` call is charged to its caller), past
+any CuPy, SciPy or other library frame in between; a copy with no commkit
+frame on the stack (a test's own) is ignored.  Calls are traced rather than
+patched, since ``cupy.ndarray.get`` cannot be patched, and nothing in
+commkit is replaced, so every path to a copy is seen, except an implicit
+``bool()`` (``if x:``, which is not a call) and an upload whose array is
+passed by keyword (``cupy.asarray(a=x)``).
 """
 
 import contextlib
@@ -52,6 +58,8 @@ def relative(path: str) -> str | None:
 
 
 def _site() -> tuple[str, int] | None:
+    """The innermost commkit frame of the copy, past library frames (CuPy,
+    cupyx, SciPy, ``functools`` wrappers) and ``commkit.backend``."""
     # 0: _site, 1: the callback, 2: the frame making the call.
     frame: FrameType | None = sys._getframe(2)
     while frame is not None:
@@ -60,13 +68,10 @@ def _site() -> tuple[str, int] | None:
             "_device_tables"
         ):
             return "backend.py::_device_tables", frame.f_lineno
-        if "/site-packages/cupy" in path or path.endswith("/commkit/backend.py"):
-            frame = frame.f_back
-            continue
         rel = relative(path)
-        if rel is None:
-            return None
-        return f"{rel}::{frame.f_code.co_qualname}", frame.f_lineno
+        if rel is not None and rel != "backend.py":
+            return f"{rel}::{frame.f_code.co_qualname}", frame.f_lineno
+        frame = frame.f_back
     return None
 
 
@@ -78,32 +83,41 @@ def install(tool: int, name: str, record: Recorder) -> Callable[[], None]:
     function that stops tracing and frees the tool id."""
     import cupy as cp
 
-    get, set_ = cp.ndarray.get, cp.ndarray.set
+    # Compared by identity: a callee may be unhashable.
+    methods = (
+        (cp.ndarray.get, "D2H"),
+        (cp.ndarray.tolist, "D2H"),
+        (cp.ndarray.set, "H2D"),
+        (cp.ndarray.item, "SYNC"),
+    )
+    by_name = {f.__name__: kind for f, kind in methods}
     uploads = (cp.asarray, cp.array)
-    disable = sys.monitoring.DISABLE
+    scalars = (float, int, complex, bool)
 
+    # Every call site stays watched (no ``sys.monitoring.DISABLE``): a site
+    # may call a copy later after other callees first (``xp.asarray`` with
+    # xp = numpy, then cupy), outside commkit as well as inside it.
     def on_call(code: CodeType, offset: int, f: Any, arg0: Any) -> Any:
         # ``x.get()`` passes the method descriptor and x; ``h = x.get; h()``
         # passes the bound method and its first argument.
-        bound = getattr(f, "__self__", None)
-        method = getattr(f, "__name__", None) if isinstance(bound, cp.ndarray) else None
         kind, size = None, 0
-        if f is get or f is set_:
-            kind, size = ("D2H" if f is get else "H2D"), getattr(arg0, "size", 0)
-        elif method in ("get", "set"):
-            kind, size = ("D2H" if method == "get" else "H2D"), bound.size
+        bound = getattr(f, "__self__", None)
+        if isinstance(bound, cp.ndarray):
+            kind = by_name.get(getattr(f, "__name__", ""))
+            size = bound.size
+        elif (kind := next((k for m, k in methods if m is f), None)) is not None:
+            size = getattr(arg0, "size", 0)
         elif any(f is u for u in uploads):
             if isinstance(arg0, np.ndarray):
                 kind, size = "H2D", arg0.size
-        elif relative(code.co_filename) is None:
-            # The callee at a call site outside commkit does not change, so
-            # stop watching it.  Inside commkit it may (``xp.asarray`` with
-            # xp = numpy first, cupy later), so keep watching.
-            return disable
-        if kind and size >= MIN_SIZE:
+            elif isinstance(arg0, list | tuple):
+                kind, size = "H2D", int(np.size(arg0))
+        elif any(f is t for t in scalars) and isinstance(arg0, cp.ndarray):
+            kind = "SYNC"
+        if kind == "SYNC" or (kind and size >= MIN_SIZE):
             found = _site()
             if found:
-                record(kind, int(size), found[0], found[1])
+                record(kind, 1 if kind == "SYNC" else int(size), found[0], found[1])
         return None
 
     monitoring = sys.monitoring

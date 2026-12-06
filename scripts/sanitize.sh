@@ -39,7 +39,9 @@
 set -euo pipefail
 
 S=${SANITIZER:-/tmp/sanitizer/nvidia/cu13/bin/compute-sanitizer}
-PY=.venv/bin/python
+# Run from the repository root whatever the caller's directory.
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+PY=$PWD/.venv/bin/python
 TOOLS=("$@")
 [[ ${#TOOLS[@]} -eq 0 ]] && TOOLS=(memcheck racecheck synccheck initcheck)
 
@@ -58,6 +60,7 @@ FILES=(
   tests/equalization/test_cs_kernel.py tests/equalization/test_bps_kernel.py tests/equalization/test_blind.py
   tests/mapping/test_llr.py tests/mapping/test_gray.py tests/recovery/test_bps.py
   tests/test_filtering.py tests/test_fiber.py tests/impairments/test_fiber_channel_nonlinear.py
+  tests/equalization/test_fiber_compensation.py tests/test_math.py
   tests/coding/test_ldpc_kernel.py tests/coding/test_algebraic.py
   tests/coding/test_linear_codes.py tests/coding/test_gf2.py
   tests/test_interpolation.py tests/impairments/test_frontend.py tests/timing/test_clock_recovery.py

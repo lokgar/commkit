@@ -10,7 +10,11 @@ makes during the run is recorded with the commkit function that made it, by
 The terminal summary lists every site with its lines and largest copy, ``!``
 marking a site that is neither in ``_DOCUMENTED`` nor a plot-sized
 (``<= _PLOT_MAX`` elements) D2H copy in ``plotting/``; such a site fails the
-run.  The documented kinds are those of AGENTS.md: the sequential recursions' round trip, the
+run.  The ceiling only catches gross pulls: that a plot's copies do not
+grow with the record is checked by ``TestDeviceReduction``
+(``tests/plotting/test_plot_theme.py``), at two record lengths.  Scalar
+syncs (``SYNC``: ``.item()``, ``float(x)``, ...) are listed in a section of
+their own, to review by hand; they never fail the run.  The documented kinds are those of AGENTS.md: the sequential recursions' round trip, the
 equalizers' continuation state (host copies), the reporting layer (metrics,
 analysis summaries, plotting), explicit device moves and the transmitted
 payload, and host values (reference symbols, pilots, tables built from host
@@ -86,11 +90,13 @@ _DOCUMENTED: dict[str, str] = {
     + " (IIR above the 16-section GPU kernel limit)",
     "frequency.py::_mengali_morelli": _RECURSION + " (bootstrap over the lags)",
     "frequency.py::_pilot_slope": _HOST_VALUE + " (pilot symbols and indices)",
-    "_cuda/filters.py::_iir_factory.<locals>.launch": _HOST_VALUE
-    + " (the IIR state transitions)",
+    "filtering/linear.py::_iir_device_tables": _HOST_VALUE
+    + " (the IIR sections and state transitions, cached per device)",
     "metrics/_common.py::_paired": _HOST_VALUE + " (reference symbols)",
     "coding/performance.py::error_rate_curve": _PAYLOAD + " (per batch of blocks)",
     "recovery/corrections.py::_data_aided": _HOST_VALUE + " (reference symbols)",
+    "plotting/recovery.py::_plot_pilot_phases": _HOST_VALUE
+    + " (the pilot times, for the least-squares line fitted on the device)",
     "recovery/corrections.py::correct_cycle_slips": _RECURSION,
     "recovery/pilots.py::_extract_pilot_phasor": _HOST_VALUE
     + " (SciPy window, bin tables)",
@@ -111,7 +117,7 @@ _LINES: collections.defaultdict[tuple[str, str], set[int]] = collections.default
 
 
 def _documented(kind: str, site: str) -> bool:
-    if site in _DOCUMENTED:
+    if kind == "SYNC" or site in _DOCUMENTED:
         return True
     if site.startswith("plotting/"):
         return kind == "D2H" and _MAX_SIZE[(kind, site)] <= _PLOT_MAX
@@ -138,14 +144,21 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
     terminalreporter.section("host-device transfers in commkit")
     if not _HITS:
         terminalreporter.write_line("none")
-    for (kind, site), count in sorted(_HITS.items(), key=lambda kv: kv[0][1]):
+    copies = {key: n for key, n in _HITS.items() if key[0] != "SYNC"}
+    syncs = {key: n for key, n in _HITS.items() if key[0] == "SYNC"}
+    for (kind, site), count in sorted(copies.items(), key=lambda kv: kv[0][1]):
         mark = " " if _documented(kind, site) else "!"
         lines = ",".join(map(str, sorted(_LINES[(kind, site)])))
         peak = _MAX_SIZE[(kind, site)]
         terminalreporter.write_line(
             f"{mark} {count:6d}  {kind} {site} (line {lines}, max {peak})"
         )
-    unseen = sorted(set(_DOCUMENTED) - {site for _, site in _HITS})
+    if syncs:
+        terminalreporter.write_line("scalar syncs (one value each; review by hand):")
+    for (_, site), count in sorted(syncs.items(), key=lambda kv: kv[0][1]):
+        lines = ",".join(map(str, sorted(_LINES[("SYNC", site)])))
+        terminalreporter.write_line(f"  {count:6d}  SYNC {site} (line {lines})")
+    unseen = sorted(set(_DOCUMENTED) - {site for _, site in copies})
     if unseen:
         terminalreporter.write_line("documented but not reached:")
         for site in unseen:

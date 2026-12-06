@@ -26,6 +26,9 @@ The checks encode the API rules in AGENTS.md section 4:
 - ``codec``: ``encode`` returns, and ``decode`` returns in its
   ``DecodeResult``, arrays on the input's device with the input's rank.
 
+A row whose call logs a WARNING on the shared inputs says why in ``warns``;
+only its cases allow the warning.
+
 Once a function is deleted, ``test_rows_resolve`` fails until its row is
 deleted too.
 """
@@ -90,17 +93,6 @@ BEHAVIORAL = {
     CODEC,
 }
 
-SIG = "signature"
-ARR = "array_roundtrip"
-SGN = "signal_roundtrip"
-MUT = "no_mutation"
-FOR = "foreign_array"
-PRP = "property_conflict"
-TRJ = "trajectory"
-RNK = "estimate_rank"
-MET = "metric_host"
-EQR = "equalizer_result"
-
 Builder = Callable[["Inputs", Any], tuple[tuple, dict]]
 
 
@@ -115,6 +107,9 @@ class Row:
     conflict: tuple[str, Any] | None = None
     dims: tuple[int, ...] = (1, 2)  # accepted input ranks: (N,) and/or (C, N)
     symbols: bool = False  # primary input is 1-SPS symbols, not a waveform
+    real: bool = False  # primary input is a real phase record, not a waveform
+    # Why the shared inputs make the call log a WARNING (allowed for it alone).
+    warns: str = ""
 
     @property
     def obj(self) -> Any:
@@ -169,9 +164,14 @@ class Inputs:
         self.taps = xp.asarray(np.array([0.1, 1.0, 0.1], dtype=np.float32))
         self.bits1 = xp.asarray(rng.integers(0, 2, N_SYM * 4).astype(np.int8))
         self.bits2 = xp.asarray(rng.integers(0, 2, (2, N_SYM * 4)).astype(np.int8))
+        walk = np.cumsum(rng.standard_normal((2, N_SYM * SPS)), axis=-1) * 1e-2
+        self.phase2 = xp.asarray(walk)  # float64, as phases before unwrap are
+        self.phase1 = self.phase2[0].copy()
 
     def primary(self, row: Row, ndim: int) -> Any:
         """The row's primary array input with ``ndim`` dimensions."""
+        if row.real:
+            return self.phase1 if ndim == 1 else self.phase2
         if row.symbols:
             return self.sym1 if ndim == 1 else self.sym2
         return self.wave1 if ndim == 1 else self.wave2
@@ -227,10 +227,6 @@ def _identity_taps(c: Inputs, x: Any) -> Any:
     return c.xp.asarray(w)
 
 
-def L(*checks: str) -> frozenset[str]:
-    return frozenset(checks)
-
-
 CD = {"dispersion_ps_nm_km": 17, "fiber_length_km": 1, "center_wavelength_nm": 1550}
 CDC = {"dispersion_ps_nm": 17, "center_wavelength_nm": 1550}
 FIBER_LINK = {
@@ -267,11 +263,36 @@ ROWS: list[Row] = [
     Row("commkit.analysis.linewidth.result.IncrementEstimate", VALUE),
     Row("commkit.analysis.linewidth.result.IncrementSlopeEstimate", VALUE),
     Row("commkit.analysis.linewidth.result.LinewidthEstimate", VALUE),
-    Row("commkit.analysis.allan.allan_deviation", MULTI),
-    Row("commkit.analysis.drift.frequency_drift", MULTI),
-    Row("commkit.analysis.drift.separate_drift_phase_noise", MULTI),
-    Row("commkit.analysis.fm_noise.dsh_fm_noise_psd", MULTI),
-    Row("commkit.analysis.fm_noise.fm_noise_psd", MULTI),
+    Row(
+        "commkit.analysis.allan.allan_deviation",
+        MULTI,
+        call=lambda c, x: _a(x, sampling_rate=FS, num_taus=5),
+        real=True,
+    ),
+    Row(
+        "commkit.analysis.drift.frequency_drift",
+        MULTI,
+        call=lambda c, x: _a(x, sampling_rate=FS),
+        real=True,
+    ),
+    Row(
+        "commkit.analysis.drift.separate_drift_phase_noise",
+        MULTI,
+        call=lambda c, x: _a(x, sampling_rate=FS, cutoff=FS / 100),
+        real=True,
+    ),
+    Row(
+        "commkit.analysis.fm_noise.dsh_fm_noise_psd",
+        MULTI,
+        call=lambda c, x: _a(x, sampling_rate=FS, delay=16 / FS, nperseg=256),
+        real=True,
+    ),
+    Row(
+        "commkit.analysis.fm_noise.fm_noise_psd",
+        MULTI,
+        call=lambda c, x: _a(x, sampling_rate=FS, nperseg=256),
+        real=True,
+    ),
     Row("commkit.analysis.interferometry.dsh_beat", DESIGN),
     Row(
         "commkit.analysis.interferometry.dsh_phase",
@@ -605,8 +626,12 @@ ROWS: list[Row] = [
     Row("commkit.backend.PrecisionWarning", VALUE),
     Row("commkit.math.db_to_linear", HELPER),
     Row("commkit.math.linear_to_db", HELPER),
-    Row("commkit.math.normalize", HELPER),
-    Row("commkit.math.rms", HELPER),
+    Row(
+        "commkit.math.normalize",
+        HELPER,
+        call=lambda c, x: _a(x, mode="average_power", axis=-1),
+    ),
+    Row("commkit.math.rms", HELPER, call=lambda c, x: _a(x, axis=-1)),
     # --- impairments --------------------------------------------------------
     Row(
         "commkit.impairments.fiber_channel.apply_chromatic_dispersion",
@@ -622,6 +647,7 @@ ROWS: list[Row] = [
             x, sampling_rate=FS, noise_figure_db=5.0, rng=1, **FIBER_LINK
         ),
         conflict=FS_CONFLICT,
+        warns="the rectangular 2-sps test waveform has power beyond 0.4 f_s",
     ),
     Row(
         "commkit.impairments.source.apply_intensity_noise",
@@ -800,7 +826,8 @@ ROWS: list[Row] = [
     Row(
         "commkit.metrics.information.mi",
         METRIC,
-        call=lambda c, x: _a(x, noise_var=0.1, constellation=C16),
+        data=2,
+        call=lambda c, x: _a(x, _ref(c, x), noise_var=0.1, constellation=C16),
         symbols=True,
     ),
     Row("commkit.metrics.awgn.awgn_ber", DESIGN),
@@ -900,10 +927,20 @@ ROWS: list[Row] = [
         call=lambda c, x: _a(x, _ref(c, x), constellation=C16),
         symbols=True,
     ),
-    Row("commkit.recovery.corrections.smooth_phase", TRAJECTORY),
+    Row(
+        "commkit.recovery.corrections.smooth_phase",
+        TRAJECTORY,
+        call=lambda c, x: _a(x, process_variance=1e-4, measurement_variance=1e-2),
+        real=True,
+    ),
     # --- smoothing ----------------------------------------------------------
-    Row("commkit.smoothing.moving_average", HELPER),
-    Row("commkit.smoothing.savgol_smooth", HELPER),
+    Row("commkit.smoothing.moving_average", HELPER, call=lambda c, x: _a(x, window=5)),
+    Row(
+        "commkit.smoothing.savgol_smooth",
+        HELPER,
+        call=lambda c, x: _a(x, window=7, polyorder=2),
+        real=True,
+    ),
     Row("commkit.smoothing.smooth_density_2d", HELPER),
     # --- spectral -----------------------------------------------------------
     Row(
@@ -951,19 +988,31 @@ ROWS: list[Row] = [
         call=lambda c, x: _a(x, Gardner(), sps=SPS),
         conflict=SPS_CONFLICT,
     ),
-    Row("commkit.timing.synchronization.cross_correlate", HELPER, data=2),
+    Row(
+        "commkit.timing.synchronization.cross_correlate",
+        HELPER,
+        data=2,
+        call=lambda c, x: _a(x, _arr(x)[..., :16]),
+    ),
     Row(
         "commkit.timing.synchronization.correct_timing",
         RATE_CHANGE,
         data=2,
         call=lambda c, x: _a(x, 3),
     ),
-    Row("commkit.timing.synchronization.peak_offset", ESTIMATE, data=2),
+    Row(
+        "commkit.timing.synchronization.peak_offset",
+        ESTIMATE,
+        data=2,
+        call=lambda c, x: _a(x, c.xp.asarray(100 if _arr(x).ndim == 1 else [100, 200])),
+    ),
     Row("commkit.timing.synchronization.TimingEstimate", VALUE),
     Row(
         "commkit.timing.synchronization.estimate_timing",
         ESTIMATE,
-        call=lambda c, x: _a(x, template=c.wave2[0, :64], threshold=1.0),
+        # Each channel's own opening: a template absent from a channel has a
+        # prominent but incoherent peak there, which warns.
+        call=lambda c, x: _a(x, template=_arr(x)[..., :64], threshold=1.0),
         conflict=SPS_CONFLICT,
     ),
     Row(
@@ -985,9 +1034,14 @@ ROWS: list[Row] = [
 ROW_BY_TARGET = {r.target: r for r in ROWS}
 
 
+def _param(r: Row) -> Any:
+    marks = [pytest.mark.allow_warnings] if r.warns else []
+    return pytest.param(r, id=str(r), marks=marks)
+
+
 def _rows(kinds: set[str], *, predicate: Callable[[Row], bool] | None = None) -> list:
     return [
-        pytest.param(r, id=str(r))
+        _param(r)
         for r in ROWS
         if r.kind in kinds
         and r.call is not None
@@ -1048,10 +1102,7 @@ def test_rows_are_unique():
     assert len(ROW_BY_TARGET) == len(ROWS)
 
 
-@pytest.mark.allow_warnings
-@pytest.mark.parametrize(
-    "row", [pytest.param(r, id=str(r)) for r in ROWS if r.call is not None]
-)
+@pytest.mark.parametrize("row", [_param(r) for r in ROWS if r.call is not None])
 def test_call_builder_smoke(row: Row, xp):
     """Each builder's plain array call works, so check failures are real."""
     c = Inputs(xp)
@@ -1139,7 +1190,6 @@ def _module(a: Any) -> str:
     return type(a).__module__.split(".")[0]
 
 
-@pytest.mark.allow_warnings
 @pytest.mark.parametrize("row", _rows({TRANSFORM, RATE_CHANGE}))
 def test_array_roundtrip(row: Row, xp):
     c = Inputs(xp)
@@ -1149,7 +1199,6 @@ def test_array_roundtrip(row: Row, xp):
         assert out.ndim == ndim
 
 
-@pytest.mark.allow_warnings
 @pytest.mark.parametrize(
     "row",
     _rows({TRANSFORM, RATE_CHANGE, TRAJECTORY}, predicate=lambda r: r.signal_aware),
@@ -1169,8 +1218,7 @@ def test_signal_roundtrip(row: Row, xp):
     np.testing.assert_array_equal(to_device(sig.samples, "cpu"), before)
 
 
-@pytest.mark.allow_warnings
-@pytest.mark.parametrize("row", _rows(BEHAVIORAL))
+@pytest.mark.parametrize("row", _rows(BEHAVIORAL | {HELPER}))
 def test_no_mutation(row: Row, xp):
     c = Inputs(xp)
     snapshot = {
@@ -1182,7 +1230,7 @@ def test_no_mutation(row: Row, xp):
         np.testing.assert_array_equal(to_device(getattr(c, k), "cpu"), v, err_msg=k)
 
 
-@pytest.mark.parametrize("row", _rows(BEHAVIORAL))
+@pytest.mark.parametrize("row", _rows(BEHAVIORAL | {HELPER}))
 def test_foreign_array_rejected(row: Row, xp):
     c = Inputs(xp)
     args, kwargs = row.call(c, c.primary(row, row.dims[0]))
@@ -1215,7 +1263,6 @@ def test_trajectory_shape_and_device(row: Row, xp):
         assert out.shape == x.shape
 
 
-@pytest.mark.allow_warnings
 @pytest.mark.parametrize("row", _rows({ESTIMATE}))
 def test_estimate_rank_rule(row: Row, xp):
     c = Inputs(xp)
@@ -1240,13 +1287,17 @@ def test_metric_host_values(row: Row, xp):
 
 @pytest.mark.parametrize("row", _rows({EQUALIZER}))
 def test_equalizer_result(row: Row, xp):
+    """``y_hat`` on the input device with the input's rank, and a Signal
+    in ``result.signal`` for Signal input, SISO and MIMO."""
     c = Inputs(xp)
-    res = _call(row, c, c.wave1)
-    assert isinstance(res, EqualizerResult)
-    assert _module(res.y_hat) == xp.__name__
-    res_sig = _call(row, c, c.primary_signal(row, 1))
-    assert _module(res_sig.y_hat) == xp.__name__, f"y_hat is {type(res_sig.y_hat)}"
-    assert isinstance(getattr(res_sig, "signal", None), Signal)
+    for ndim in row.dims:
+        res = _call(row, c, c.primary(row, ndim))
+        assert isinstance(res, EqualizerResult)
+        assert _module(res.y_hat) == xp.__name__
+        assert res.y_hat.ndim == ndim
+        res_sig = _call(row, c, c.primary_signal(row, ndim))
+        assert _module(res_sig.y_hat) == xp.__name__, f"y_hat is {type(res_sig.y_hat)}"
+        assert isinstance(getattr(res_sig, "signal", None), Signal)
 
 
 @pytest.mark.parametrize("row", _rows({CODEC}))
@@ -1285,3 +1336,67 @@ def test_every_public_module_declares_all():
         if not declared:
             missing.append(name)
     assert not missing, f"Modules without __all__: {missing}"
+
+
+def _numeric_field_cases() -> list[Any]:
+    """``(class, field, base kwargs)`` for every ``int``/``float`` field of a
+    public value object that can be built from numeric arguments alone."""
+    import dataclasses
+    import typing
+
+    packages = ["filtering", "impairments", "equalization", "mapping", "timing",
+                "frequency", "recovery", "coding", "core", "analysis", "metrics"]  # fmt: skip
+    cases, seen = [], set()
+    for package in packages:
+        module = importlib.import_module(f"commkit.{package}")
+        for name in module.__all__:
+            cls = getattr(module, name)
+            if not (inspect.isclass(cls) and dataclasses.is_dataclass(cls)):
+                continue
+            if cls in seen:
+                continue
+            seen.add(cls)
+            try:
+                hints = typing.get_type_hints(cls)
+            except NameError:  # forward references to unloaded types
+                continue
+            kinds = {}
+            for f in dataclasses.fields(cls):
+                hint = hints.get(f.name)
+                if hint in (int, int | None):
+                    kinds[f.name] = "int"
+                elif hint in (float, float | None):
+                    kinds[f.name] = "float"
+            required = [
+                f.name
+                for f in dataclasses.fields(cls)
+                if f.init
+                and f.default is dataclasses.MISSING
+                and f.default_factory is dataclasses.MISSING
+            ]
+            if any(r not in kinds for r in required):
+                continue
+            base = {r: 1 if kinds[r] == "int" else 0.5 for r in required}
+            try:
+                cls(**base)
+            except (TypeError, ValueError):
+                continue
+            cases += [
+                pytest.param(cls, f, kinds[f], base, id=f"{cls.__name__}.{f}")
+                for f in kinds
+            ]
+    return cases
+
+
+@pytest.mark.parametrize(("cls", "field", "kind", "base"), _numeric_field_cases())
+def test_value_object_scalars_are_validated(
+    cls: type, field: str, kind: str, base: dict[str, Any]
+) -> None:
+    """A ``bool`` or a string for a number raises ``TypeError``; a NaN or an
+    infinity for a float, a fraction for an int, raise too (AGENTS.md)."""
+    for bad in (True, "3"):
+        with pytest.raises(TypeError):
+            cls(**{**base, field: bad})
+    for bad in (float("nan"), float("inf")) if kind == "float" else (2.5,):
+        with pytest.raises((TypeError, ValueError)):
+            cls(**{**base, field: bad})

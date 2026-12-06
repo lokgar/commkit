@@ -57,17 +57,22 @@ def pytest_generate_tests(metafunc):
 
 
 def pytest_collection_modifyitems(config, items):
-    """Deselect, not skip, the CPU items of ``gpu_only`` parameters."""
-    cpu_only_gpu = [
+    """Deselect, not skip, the device parameters a marker excludes: the CPU
+    items of ``gpu_only`` benchmarks and the GPU items of ``cpu_only`` ones."""
+    excluded = {"gpu_only": "cpu", "cpu_only": "gpu"}
+    dropped = [
         item
         for item in items
-        if item.get_closest_marker("gpu_only")
-        and getattr(item, "callspec", None) is not None
-        and item.callspec.params.get("backend_device") == "cpu"
+        if getattr(item, "callspec", None) is not None
+        and any(
+            item.get_closest_marker(marker)
+            and item.callspec.params.get("backend_device") == device
+            for marker, device in excluded.items()
+        )
     ]
-    if cpu_only_gpu:
-        items[:] = [item for item in items if item not in cpu_only_gpu]
-        config.hook.pytest_deselected(items=cpu_only_gpu)
+    if dropped:
+        items[:] = [item for item in items if item not in dropped]
+        config.hook.pytest_deselected(items=dropped)
 
 
 @numba.njit(cache=True, parallel=True)
@@ -79,7 +84,7 @@ def _spin(x):
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _warm_numba_threads():
+def _warm_numba_threads(request):
     """Keep Numba's thread pool busy for half a second before any benchmark.
 
     The first parallel calls of a process run 4-8x slower while the OpenMP
@@ -87,6 +92,8 @@ def _warm_numba_threads():
     Kernels loaded from Numba's cache reach the timed rounds that early,
     since one warmup round no longer includes a compile of several seconds.
     """
+    if request.config.getoption("benchmark_disable"):
+        return  # a smoke run times nothing
     x = np.ones(1 << 20)
     stop = time.perf_counter() + 0.5
     while time.perf_counter() < stop:
