@@ -13,6 +13,7 @@ the device, through the private block functions (one INFO line per call).
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,7 @@ import numpy as np
 
 from .. import _random
 from .._array import freeze_host, host_array, require_int
+from .._error_rate import ErrorRates
 from ..backend import _module_for, _to_host, require_device, to_device
 from ..logger import logger
 from ..mapping import Constellation
@@ -139,20 +141,30 @@ class ErrorRateCurve(_Value):
             self.esn0_db - 10 * np.log10(self.rate * self.bits_per_symbol)
         )
 
-    @property
-    def ber(self) -> np.ndarray:
-        """Post-FEC bit error rate of the information bits."""
-        return np.asarray(self.bit_errors / (self.num_blocks * self.k))
+    def _rates(
+        self, errors: np.ndarray, per_block: int, unit: str, label: str
+    ) -> ErrorRates:
+        """The rates of ``errors`` in ``per_block`` counts per block, with
+        the counts, each point named by its Es/N0."""
+        names = tuple(f"{e:.2f} dB" for e in self.esn0_db)
+        return ErrorRates(errors, self.num_blocks * per_block, unit, label, names)
 
     @property
-    def fer(self) -> np.ndarray:
-        """Block (frame) error rate."""
-        return np.asarray(self.block_errors / self.num_blocks)
+    def ber(self) -> ErrorRates:
+        """Post-FEC bit error rate of the information bits, with the counts:
+        ``curve.ber[i]`` displays ``post-FEC BER 1.2 × 10⁻⁵ (12 of …)``."""
+        return self._rates(self.bit_errors, self.k, "bits", "post-FEC BER")
 
     @property
-    def pre_fec_ber(self) -> np.ndarray:
-        """Bit error rate of the channel's hard decisions, before decoding."""
-        return np.asarray(self.pre_fec_bit_errors / (self.num_blocks * self.n))
+    def fer(self) -> ErrorRates:
+        """Block (frame) error rate, with the counts."""
+        return self._rates(self.block_errors, 1, "blocks", "FER")
+
+    @property
+    def pre_fec_ber(self) -> ErrorRates:
+        """Bit error rate of the channel's hard decisions, before decoding,
+        with the counts."""
+        return self._rates(self.pre_fec_bit_errors, self.n, "bits", "pre-FEC BER")
 
     @property
     def mean_iterations(self) -> np.ndarray:
@@ -375,14 +387,13 @@ def error_rate_curve(
         checked=_checked(code, method),
         label=label,
     )
-    logger.info(
-        "Error rates of %s: %s.",
-        label,
-        "; ".join(
-            f"{e:.2f} dB BER {b:.2e} FER {f:.2e} ({nb} blocks)"
-            for e, b, f, nb in zip(
-                grid, curve.ber, curve.fer, curve.num_blocks, strict=True
-            )
-        ),
-    )
+    if logger.isEnabledFor(logging.INFO):
+        ber, fer, pre = curve.ber, curve.fer, curve.pre_fec_ber
+        logger.info(
+            "Error rates of %s: %s.",
+            label,
+            "; ".join(
+                f"{e:.2f} dB: {ber[i]}, {fer[i]}, {pre[i]}" for i, e in enumerate(grid)
+            ),
+        )
     return curve

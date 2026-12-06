@@ -1,5 +1,6 @@
 """Tests for the error-rate curves of codes (coding/performance.py)."""
 
+import logging
 from typing import Any
 
 import numpy as np
@@ -25,6 +26,32 @@ class TestErrorRateCurve:
     rule and the outcome split."""
 
     UNCODED = LinearBlockCode(generator=np.eye(8, dtype=int))  # n = k = 8
+
+    def test_rates_carry_the_counts(self, caplog: Any) -> None:
+        """The rates keep the counts of each point and display them under
+        its Es/N0, and the INFO summary says the same; an error-free point
+        reads 0 with its resolution: 400 uncoded 8-bit blocks of QPSK at
+        30 dB hold no error."""
+        with caplog.at_level(logging.INFO, logger="commkit"):
+            curve = error_rate_curve(
+                self.UNCODED,
+                constellation=Constellation.qam(4),
+                esn0_db=[0.0, 30.0],
+                min_block_errors=10**6,
+                max_blocks=400,
+                rng=1,
+            )
+        np.testing.assert_array_equal(curve.ber.errors, curve.bit_errors)
+        np.testing.assert_array_equal(curve.ber.total, [3200, 3200])
+        np.testing.assert_array_equal(curve.fer.total, [400, 400])
+        assert curve.ber[0] == curve.bit_errors[0] / 3200 > 0
+        zero = "0 (0 of 3,200 bits; resolution 3.125 × 10⁻⁴)"
+        assert str(curve.pre_fec_ber).splitlines()[1].endswith(f"30.00 dB  {zero}")
+        assert repr(curve.fer[1]) == ("FER 0 (0 of 400 blocks; resolution 2.5 × 10⁻³)")
+        assert f"30.00 dB: post-FEC BER {zero}, FER 0 (0 of 400 blocks;" in (
+            caplog.text
+        )
+        assert f"0.00 dB: {curve.ber[0]}, {curve.fer[0]}" in caplog.text
 
     @pytest.mark.parametrize(
         ("constellation", "theory_ber"),

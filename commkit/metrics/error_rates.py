@@ -1,15 +1,21 @@
 """Error rates of decisions: :func:`ber`, :func:`fer` and :func:`ser`.
 
+Each returns an :class:`ErrorRate` (a ``float``) or :class:`ErrorRates` (an
+``ndarray``) that keeps its counts and displays as a bit error rate tester
+does, ``BER 2.4 × 10⁻³ (336 of 140,000 bits)``, whatever the log level.
+
 The received symbols are decided as given, against the constellation's
 points.  A :class:`~commkit.coding.DecodeResult` gives the post-FEC rates
 against the reference's ``info_bits``, in blocks of the code's ``k`` bits.
 """
 
+import logging
 from typing import Any
 
 import numpy as np
 
-from .._array import require_int, to_report_scalar
+from .._array import require_int
+from .._error_rate import ErrorRate, ErrorRates, _error_rate_text
 from ..backend import ArrayType, dispatch, to_device
 from ..core._signal_input import SignalInput
 from ..core.signal import Reference, Signal
@@ -17,14 +23,35 @@ from ..logger import logger
 from ..mapping import Constellation
 from ._common import (
     _decoded,
-    _log_per_channel,
     _paired,
     _reference,
     _require_points,
     _skip,
 )
 
-__all__ = ["ber", "fer", "ser"]
+__all__ = ["ErrorRate", "ErrorRates", "ber", "fer", "ser"]
+
+
+def _rate(
+    label: str, errors: np.ndarray, total: int, unit: str
+) -> ErrorRate | ErrorRates:
+    """The error rate of host ``errors`` (0-d for 1-D input) in ``total``,
+    with its counts, logged on one INFO line."""
+    if errors.ndim == 0:
+        out: ErrorRate | ErrorRates = ErrorRate(int(errors), total, unit, label)
+        logger.info("%r", out)
+        return out
+    out = ErrorRates(errors, total, unit, label)
+    if logger.isEnabledFor(logging.INFO):
+        logger.info(
+            "%s: %s",
+            label,
+            ", ".join(
+                f"ch{ch} {_error_rate_text(int(e), total, unit)}"
+                for ch, e in enumerate(errors)
+            ),
+        )
+    return out
 
 
 def ber(
@@ -33,7 +60,7 @@ def ber(
     *,
     constellation: Constellation | None = None,
     num_skip_symbols: int = 0,
-) -> float | np.ndarray:
+) -> ErrorRate | ErrorRates:
     """Bit error rate.
 
     Parameters
@@ -59,8 +86,13 @@ def ber(
 
     Returns
     -------
-    float or ndarray
-        BER in ``[0, 1]``: a float for 1-D input, ``(C,)`` for 2-D input.
+    ErrorRate or ErrorRates
+        BER in ``[0, 1]``: an :class:`ErrorRate` (a ``float``) for 1-D
+        input, :class:`ErrorRates` (an ``ndarray (C,)``) for 2-D input.  Both
+        keep the bit counts (``errors``, ``total``) and display them,
+        ``BER 2.4 × 10⁻³ (336 of 140,000 bits)``: labelled ``pre-FEC BER``
+        for a Signal whose reference holds a code, ``post-FEC BER`` for a
+        DecodeResult.
 
     Raises
     ------
@@ -93,12 +125,14 @@ def ber(
 
     errors = to_device(xp.sum(rx != tx, axis=-1), "cpu")  # one transfer, logged too
     total = rx.shape[-1]
-    out = to_report_scalar(errors / total)
-    if isinstance(out, float):
-        logger.info("BER: %.2e (%s/%s errors)", out, int(errors), total)
+    ref = inp.reference()
+    if post is not None:
+        label = "post-FEC BER"
+    elif ref is not None and ref.code is not None:
+        label = "pre-FEC BER"  # the bits on the air of a coded payload
     else:
-        _log_per_channel("BER", "%.2e (%s/%s errors)", out, errors, extra=(total,))
-    return out
+        label = "BER"
+    return _rate(label, errors, total, "bits")
 
 
 def fer(
@@ -106,7 +140,7 @@ def fer(
     reference: ArrayType | Signal | Reference,
     *,
     info_bits: int | None = None,
-) -> float | np.ndarray:
+) -> ErrorRate | ErrorRates:
     """Block (frame) error rate: the fraction of blocks with any bit in error.
 
     The post-FEC companion of :func:`ber`: compare the decoded information
@@ -132,8 +166,10 @@ def fer(
 
     Returns
     -------
-    float or ndarray
-        FER in ``[0, 1]``: a float for 1-D input, ``(C,)`` for 2-D input.
+    ErrorRate or ErrorRates
+        FER in ``[0, 1]``: an :class:`ErrorRate` (a ``float``) for 1-D
+        input, :class:`ErrorRates` (an ``ndarray (C,)``) for 2-D input, with
+        the block counts.
 
     Raises
     ------
@@ -172,12 +208,7 @@ def fer(
     wrong = (rx != tx).reshape(*rx.shape[:-1], -1, info_bits).any(axis=-1)
     errors = to_device(xp.sum(wrong, axis=-1), "cpu")  # one transfer, logged too
     blocks = total // info_bits
-    out = to_report_scalar(errors / blocks)
-    if isinstance(out, float):
-        logger.info("FER: %.2e (%s/%s blocks)", out, int(errors), blocks)
-    else:
-        _log_per_channel("FER", "%.2e (%s/%s blocks)", out, errors, extra=(blocks,))
-    return out
+    return _rate("FER", errors, blocks, "blocks")
 
 
 def ser(
@@ -186,7 +217,7 @@ def ser(
     *,
     constellation: Constellation | None = None,
     num_skip_symbols: int = 0,
-) -> float | np.ndarray:
+) -> ErrorRate | ErrorRates:
     """Symbol error rate of minimum-distance hard decisions.
 
     The received and the reference symbols are both decided against the
@@ -210,9 +241,10 @@ def ser(
 
     Returns
     -------
-    float or ndarray
-        SER in ``[0, 1]``: a float for ``(N,)`` input, ``(C,)`` for
-        ``(C, N)``.
+    ErrorRate or ErrorRates
+        SER in ``[0, 1]``: an :class:`ErrorRate` (a ``float``) for ``(N,)``
+        input, :class:`ErrorRates` (an ``ndarray (C,)``) for ``(C, N)``, with
+        the symbol counts.
 
     Raises
     ------
@@ -234,9 +266,4 @@ def ser(
     _require_points(tx, c, xp, name, dec_tx)
     errors = to_device(xp.sum(dec_rx != dec_tx, axis=-1), "cpu")  # logged too
     total = rx.shape[-1]
-    out = to_report_scalar(errors / total)
-    if isinstance(out, float):
-        logger.info("SER: %.2e (%s/%s errors)", out, int(errors), total)
-    else:
-        _log_per_channel("SER", "%.2e (%s/%s errors)", out, errors, extra=(total,))
-    return out
+    return _rate("SER", errors, total, "symbols")
