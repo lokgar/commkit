@@ -11,6 +11,7 @@ preambles.
 
 import logging
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -95,8 +96,7 @@ def cross_correlate(
     template = xp.asarray(template)
 
     samples, was_1d = as_2d(samples, name="samples")
-    if template.ndim == 1:
-        template = template[None, :]
+    template, _ = as_2d(template, name="template")
 
     N = samples.shape[-1]
     L = template.shape[-1]
@@ -195,8 +195,7 @@ def peak_offset(
     peak_indices = xp.asarray(peak_indices)
     scalar_input = peak_indices.ndim == 0
 
-    if correlation.ndim == 1:
-        correlation = correlation[None, :]  # (1, N)
+    correlation, _ = as_2d(correlation, name="correlation")
     if peak_indices.ndim == 0:
         peak_indices = xp.broadcast_to(peak_indices, (correlation.shape[0],))
 
@@ -229,12 +228,9 @@ def peak_offset(
             beta = r_curr
             gamma = r_next
 
-        # Same three-point (log-)parabolic fit as frequency.py's peak
-        # estimators (parabolic_peak_offset), just in the
-        # phase-rotated-to-real-axis coordinate used here.  denom_eps=5e-13
-        # exactly reproduces this function's original degeneracy threshold,
-        # which was checked against 2*(alpha - 2*beta + gamma) rather than
-        # (alpha - 2*beta + gamma) directly.
+        # The three-point parabolic fit of the frequency estimators, on the
+        # phase-rotated (real) correlation.  denom_eps=5e-13 bounds the
+        # curvature 2*(alpha - 2*beta + gamma) away from zero at 1e-12.
         return parabolic_peak_offset(
             alpha,
             beta,
@@ -270,6 +266,12 @@ def peak_offset(
 
             upsampled = _fft.ifft(padded_specs, axis=-1) * dft_upsample
             up_mag = xp.abs(upsampled)
+            # The integer peak is known: search one input sample either side
+            # of it, not the whole window, whose sidelobes or a neighboring
+            # correlation peak could win.
+            center = half_W * dft_upsample
+            near = xp.abs(xp.arange(target_len) - center) <= dft_upsample
+            up_mag = xp.where(near[None, :], up_mag, xp.zeros_like(up_mag))
             k_up = xp.argmax(up_mag, axis=-1)
             k_up_safe = xp.clip(k_up, 1, target_len - 2)
 
@@ -294,11 +296,8 @@ def peak_offset(
     # -------------------------------------------------------------------------
     # Path B: Standard (Primary when M=1, fallback for edge channels when M>1)
     # -------------------------------------------------------------------------
-    # The trigger is determined purely by which channels still need a result:
-    #   - M=1: all channels (Path A was skipped entirely)
-    #   - M>1: only ~interior_mask channels (edges Path A cannot process)
-    # Do NOT use `mu == 0` as a proxy - zero is a valid fractional offset and
-    # would wrongly overwrite DFT results for on-center correlation peaks.
+    # Select by the channels still without a result, never by ``mu == 0``:
+    # zero is a valid offset, and would overwrite on-centre DFT results.
     if dft_upsample == 1:
         calc_mask = xp.ones(C, dtype=bool)
     else:
@@ -597,9 +596,7 @@ def _timing_template(
         if sig is not None and sps is not None:
             inp.integer_sps(sps)
         ref = xp.asarray(template)
-    if ref.ndim == 1:
-        ref = ref[None, :]
-    return to_device(ref, "cpu" if xp is np else "gpu")
+    return to_device(as_2d(ref, name="template")[0], "cpu" if xp is np else "gpu")
 
 
 def _timing_correlation(x: ArrayType, ref: ArrayType, xp: Any) -> tuple[Any, Any, Any]:
@@ -701,6 +698,44 @@ def _check_timing(metrics: np.ndarray, coherence: np.ndarray, threshold: float) 
         )
 
 
+def _shift_integer(
+    x: ArrayType, offset: ArrayType, mode: str, xp: ModuleType
+) -> tuple[ArrayType, int]:
+    """Advance the channels of ``x`` ``(C, N)`` by ``offset`` samples (one
+    for all, or ``(C,)``) as ``mode`` says; return them with the number of
+    leading samples ``"slice"`` dropped (0 otherwise)."""
+    N = x.shape[-1]
+    if offset.ndim == 0:
+        shift = int(offset)
+        if mode == "circular":
+            return xp.roll(x, -shift, axis=-1), 0
+        if mode == "slice":
+            _require_slice_shift(shift, shift, N)
+            return x[..., shift:], shift
+        if not shift:
+            return x, 0
+        result = xp.zeros_like(x)
+        if 0 < shift < N:
+            result[..., : N - shift] = x[..., shift:]
+        elif -N < shift < 0:
+            result[..., -shift:] = x[..., : N + shift]
+        return result, 0
+    # Per channel: one gather on the device, no sync per channel.
+    cols = xp.arange(N, dtype=xp.int64)[None, :] + offset.astype(xp.int64)[:, None]
+    rows = xp.arange(x.shape[0])[:, None]
+    if mode == "circular":
+        return x[rows, cols % N], 0
+    if mode == "zero":
+        gathered = x[rows, xp.clip(cols, 0, N - 1)]
+        inside = (cols >= 0) & (cols < N)
+        return xp.where(inside, gathered, xp.zeros_like(gathered)), 0
+    # Slice: the overlap common to all channels, N - max(offset) samples.
+    bounds = to_device(xp.stack([xp.min(offset), xp.max(offset)]), "cpu")
+    low, high = (int(v) for v in bounds)
+    _require_slice_shift(low, high, N)
+    return x[rows, cols[:, : N - high]], high
+
+
 def _require_slice_shift(low: int, high: int, n: int) -> None:
     """Raise unless the integer offsets in ``[low, high]`` leave samples to slice."""
     if low < 0 or high >= n:
@@ -776,12 +811,7 @@ def correct_timing(
         integer_offset = xp.floor(total + 0.5).astype(xp.int64)
         fractional_offset = total - integer_offset
 
-    num_ch = x.shape[0]
-    N = x.shape[-1]
-
-    # Pre-evaluate the fractional-correction flag so mode='slice' can apply the
-    # delay before the slice. Same logic that used to live just before the
-    # post-integer fractional call below - relocated, not changed.
+    # Known before the integer shift, so mode='slice' can delay first.
     apply_frac = bool(xp.any(xp.abs(fractional_offset) > 1e-9))
 
     # mode='slice': apply fractional delay on the *full* pre-slice buffer.
@@ -794,57 +824,11 @@ def correct_timing(
     if mode == "slice" and apply_frac:
         x = apply_delay(x, delay=-fractional_offset)
 
-    # === Integer correction (integer shift) ===
-
-    if integer_offset.ndim == 0:
-        # --- Scalar: same shift for all channels ---
-        shift = int(integer_offset)
-        if mode == "circular":
-            x = xp.roll(x, -shift, axis=-1)
-        elif mode == "zero" and shift:
-            result = xp.zeros_like(x)
-            if 0 < shift < N:
-                result[..., : N - shift] = x[..., shift:]
-            elif -N < shift < 0:
-                result[..., -shift:] = x[..., : N + shift]
-            x = result
-        elif mode == "slice":
-            _require_slice_shift(shift, shift, N)
-            trimmed = shift
-            x = x[..., shift:]
-
-    else:
-        # --- Per-channel: vectorized gather (avoids one GPU->CPU sync per channel) ---
-        integer_shift = integer_offset.astype(xp.int64)  # (C,) on device
-        col_base = xp.arange(N, dtype=xp.int64)[None, :]  # (1, N)
-        row_idx = xp.arange(num_ch)[:, None]  # (C, 1)
-
-        if mode == "circular":
-            col_idx = (col_base + integer_shift[:, None]) % N  # (C, N)
-            x = x[row_idx, col_idx]
-
-        elif mode == "zero":
-            col_raw = col_base + integer_shift[:, None]  # (C, N)
-            gathered = x[row_idx, xp.clip(col_raw, 0, N - 1)]
-            inside = (col_raw >= 0) & (col_raw < N)
-            x = xp.where(inside, gathered, xp.zeros_like(gathered))
-
-        elif mode == "slice":
-            # Align all channels to common overlap: N - max(offset) samples
-            bounds = xp.stack([xp.min(integer_shift), xp.max(integer_shift)])
-            min_shift, max_shift = (int(v) for v in to_device(bounds, "cpu"))
-            _require_slice_shift(min_shift, max_shift, N)
-            trimmed = max_shift
-            common_len = N - max_shift
-            col_idx_s = (
-                xp.arange(common_len, dtype=xp.int64)[None, :] + integer_shift[:, None]
-            )  # (C, common_len)
-            x = x[row_idx, col_idx_s]
+    x, trimmed = _shift_integer(x, integer_offset, mode, xp)
 
     # === Fractional correction (via FFT) ===
-    # For mode='slice' this was already applied above on the full pre-slice
-    # buffer; here we only handle 'circular' / 'zero', whose output length
-    # equals the input length so the wrap location is unchanged either way.
+    # mode='slice' delayed the full buffer above; 'circular' and 'zero' keep
+    # the input length, so the wrap location is the same either way.
     if apply_frac and mode != "slice":
         x = apply_delay(x, delay=-fractional_offset)
 

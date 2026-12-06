@@ -110,10 +110,13 @@ class Gardner:
         ``e = Re{m_k · conj(y_{k-1} - y_k)}``, whose gain falls in proportion
         to the pulse's excess bandwidth (0.28 at a rolloff of 0.1 against
         1.55 at 0.5, 16-QAM through a matched RRC filter).  ``"power"`` applies
-        it to the instantaneous power, ``e = -|m_k|² (|y_{k-1}|² - |y_k|²)``,
-        and keeps its gain at small rolloffs (1.75 at 0.1).  It needs a
-        constellation with more than one ring of power, so the classical
-        detector suits QPSK.
+        it to the instantaneous power, ``e = -|m_k|² (|y_{k-1}|² - |y_k|²)``.
+        Driven by the fourth cumulant ``2 - κ`` (largest on constant-modulus
+        QPSK, surviving down to zero rolloff), its gain stays high at small
+        rolloffs (1.75 at 0.1 for 16-QAM); on multi-ring QAM above moderate
+        rolloffs (~0.55) a competing transition term flips the S-curve sign,
+        which the open-loop calibration automatically detects and corrects
+        from the instantaneous-power envelope ``E[|x|²]``.
 
     Notes
     -----
@@ -168,23 +171,28 @@ class Gardner:
     method: Literal["classical", "power"] = "classical"
 
     def __post_init__(self) -> None:
-        bt = self.normalized_bandwidth
-        if not (0.0 < bt < 0.5):
+        bt = require_finite(
+            self.normalized_bandwidth, "Gardner: normalized_bandwidth", low=0.0
+        )
+        if bt >= 0.5:
             raise ValueError(
                 f"Gardner: normalized_bandwidth must be in (0, 0.5) (a fraction "
                 f"of the symbol rate), got {bt}."
             )
-        if not (0.0 < self.max_offset_ppm < 9e4):
+        if (
+            require_finite(self.max_offset_ppm, "Gardner: max_offset_ppm", low=0.0)
+            >= 9e4
+        ):
             raise ValueError(
                 "Gardner: max_offset_ppm must be in (0, 90000), got "
                 f"{self.max_offset_ppm}."
             )
-        if self.integral_gain is not None and self.proportional_gain is None:
-            raise ValueError("Gardner: integral_gain requires proportional_gain.")
         for name in ("proportional_gain", "integral_gain"):
             value = getattr(self, name)
             if value is not None:
                 require_finite(value, f"Gardner: {name}", low=0.0, inclusive=True)
+        if self.integral_gain is not None and self.proportional_gain is None:
+            raise ValueError("Gardner: integral_gain requires proportional_gain.")
         if self.method not in ("classical", "power"):
             raise ValueError(
                 f"Gardner: method must be 'classical' or 'power', got {self.method!r}."
@@ -251,12 +259,15 @@ def _track(
         num_cal, max(_CAL_MIN_BLOCK, int(_CAL_DRIFT / (how.max_offset_ppm * 1e-6)))
     )
     offsets = np.arange(_CAL_OFFSETS) / _CAL_OFFSETS
-    curves = _numba().ted_curve(
+    curves, power_curves = _numba().ted_curve(
         xn, pad, float(sps), offsets, block, num_cal // block, power
     )
     if how.joint_channels:
         curves = curves.mean(axis=0, keepdims=True)
-    amplitude, tau0, drift = _fit_s_curve(curves, offsets, block)
+        power_curves = power_curves.mean(axis=0, keepdims=True)
+    amplitude, tau0, drift, polarity = _fit_s_curve(
+        curves, power_curves if power else None, offsets, block
+    )
     if np.any(amplitude < _MIN_CURVE_AMPLITUDE):
         raise ValueError(
             f"Gardner(method={how.method!r}): the detector sees no clock tone "
@@ -278,6 +289,7 @@ def _track(
         np.ascontiguousarray(gains[:, 1]),
         nu_max,
         power,
+        polarity,
         rows != C,
         n,
         int(n / sps * 1.1) + 4,
@@ -294,18 +306,24 @@ def _track(
 
 
 def _fit_s_curve(
-    curves: np.ndarray, offsets: np.ndarray, block: int
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """S-curve amplitude ``A``, strobe phase ``τ0`` of symbol 0 and timing
-    drift ``ε`` (symbol periods per symbol) per row, from the block means
-    ``(R, B, J)`` of :func:`ted_curve`.
+    curves: np.ndarray,
+    power_curves: np.ndarray | None,
+    offsets: np.ndarray,
+    block: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """S-curve amplitude ``A``, strobe phase ``τ0`` of symbol 0, timing
+    drift ``ε`` (symbol periods per symbol) and detector sign ``±1`` per row,
+    from the block means ``(R, B, J)`` of :func:`ted_curve`.
 
     Block ``b``'s first harmonic ``e(τ) = -A sin(2π(τ - τ_b))`` is the
     phasor ``A e^{2πiτ_b}``.  Under a clock offset ``τ_b`` drifts by ``ε``
     per symbol.  The phasors are summed coherently along the drift that
     maximizes the sum, searched over the unambiguous ``±0.5`` cycle per
     block on a grid of ``1/(16 B)`` (under 1 % loss at the last block); the
-    loss within a block, ``sinc(ε · block)``, is divided out.
+    loss within a block, ``sinc(ε · block)``, is divided out.  For the power
+    detector, if the fitted lock phase coincides with the minimum (rather than
+    maximum) of ``E[|x|²]``, polarity flips by ``-1`` and ``τ0`` shifts by
+    0.5 symbol.
     """
     # e(τ) = a cos 2πτ + b sin 2πτ = -A sin(2π(τ - τ_b)): i(a + ib) = A e^{2πiτ_b}
     z = 2j * np.mean(curves * np.exp(2j * np.pi * offsets), axis=-1)
@@ -325,11 +343,22 @@ def _fit_s_curve(
             better = size > best
             cycles[better], best[better] = d[better], size[better]
     drift = cycles / block  # symbol periods per symbol
-    ref = np.mean(z * np.exp(-2j * np.pi * np.outer(cycles, b)), axis=-1)
+    shift = np.exp(-2j * np.pi * np.outer(cycles, b))
+    ref = np.mean(z * shift, axis=-1)
+    polarity = np.ones(z.shape[0], dtype=np.float64)
+    if power_curves is not None:
+        # Power peaks at true symbol instants (P(0) > P(0.5) for rolloff > 0):
+        # if inverted relative to ref, flip detector sign and shift by 0.5 sym.
+        zp = 2.0 * np.mean(power_curves * np.exp(2j * np.pi * offsets), axis=-1)
+        pref = np.mean(zp * shift, axis=-1)
+        contrast = np.real(pref * np.conj(ref)) / np.maximum(np.abs(ref), 1e-30)
+        flip = contrast < -0.05
+        polarity = np.where(flip, -1.0, 1.0)
+        ref = np.where(flip, -ref, ref)
     amplitude = np.abs(ref) / np.sinc(drift * block)
     # block 0 is centred on symbol (block + 1) / 2
     tau0 = np.angle(ref) / (2 * np.pi) - drift * (block + 1) / 2
-    return amplitude, (tau0 + 0.5) % 1.0 - 0.5, drift  # τ0 in [-0.5, 0.5)
+    return amplitude, (tau0 + 0.5) % 1.0 - 0.5, drift, polarity  # τ0 in [-0.5, 0.5)
 
 
 def _first_slip(trajectory: np.ndarray, bandwidth: np.ndarray) -> np.ndarray:

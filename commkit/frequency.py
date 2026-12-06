@@ -14,6 +14,7 @@ what a method estimates.
 """
 
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from types import ModuleType
@@ -28,12 +29,13 @@ from ._array import (
     freeze_host,
     require_finite,
     require_int,
+    require_integer_sps,
     restore_1d,
 )
 from ._peaks import parabolic_peak_offset
 from ._value import _Record, _Value
 from .backend import ArrayType, _to_host, dispatch, to_device
-from .core._signal_input import S, SignalInput, require_integer_sps
+from .core._signal_input import S, SignalInput
 from .core.signal import Signal
 from .logger import logger
 from .math import _derotate, _linear_trend_slope, _next_pow2
@@ -288,6 +290,10 @@ class SpectralPeak:
     overlap: float = 0.5
 
     def __post_init__(self) -> None:
+        for name in ("target_frequency", "search_band"):
+            value = getattr(self, name)
+            if value is not None:
+                require_finite(value, name)
         if (self.target_frequency is None) != (self.search_band is None):
             raise ValueError(
                 "target_frequency and search_band must both be given or both omitted."
@@ -366,8 +372,10 @@ class MthPowerEstimate(FrequencyOffsetEstimate):
     power : int
         Exponent ``M`` used.
     spectrum : ndarray
-        ``|FFT(x^M)|`` over the bins of the search range (all ``nfft`` bins
-        without one), in ascending frequency, ``(K,)`` or ``(C, K)``.
+        ``|FFT((s x)^M)|`` over the bins of the search range (all ``nfft``
+        bins without one), in ascending frequency, ``(K,)`` or ``(C, K)``;
+        ``s`` is the power of two bringing the record's RMS nearest to 1
+        (1 for a unit-power record), so ``x^M`` cannot overflow.
     spectrum_frequencies : numpy.ndarray
         The frequencies of ``spectrum``'s bins in Hz, ``(K,)``, ascending and
         evenly spaced (divide by ``power`` for ``Δf``).
@@ -390,7 +398,8 @@ class MengaliMorelliEstimate(FrequencyOffsetEstimate):
     power : int
         Exponent ``M`` used.
     autocorrelation : ndarray
-        Unbiased autocorrelation at lags ``1 .. L``.
+        Unbiased autocorrelation at lags ``1 .. L`` (of ``(s x)^M`` for
+        ``M > 1``, with the power-of-two ``s`` of ``MthPowerEstimate``).
     """
 
     power: int
@@ -487,6 +496,20 @@ def _resolve_power(power: int | None, constellation: Any, default: int | None) -
     return default
 
 
+def _unit_scaled(x: ArrayType, xp: Any) -> ArrayType:
+    """``x`` times the power of two that brings its RMS nearest to 1.
+
+    The M-th power of ADC counts or of a weak record overflows or underflows
+    float32 (``1e10**4``, ``1e-12**4``); scaling by a power of two first is
+    exact, common to all rows (the channel weights keep their ratios) and
+    1 for a unit-power record, and stays on the device.
+    """
+    rms = xp.sqrt(xp.mean(xp.abs(x) ** 2))
+    tiny = xp.finfo(x.real.dtype).tiny
+    exponent = xp.round(xp.log2(xp.maximum(rms, tiny)))
+    return x * xp.exp2(-exponent).astype(x.real.dtype)
+
+
 def _mth_power(
     x: ArrayType,
     fs: float,
@@ -507,7 +530,7 @@ def _mth_power(
 
     # In the samples' precision: complex128 changed no estimate by more than
     # 0.005 Hz (16-QAM, 2^16 symbols, 15 dB; the error itself is 726 Hz rms).
-    x_m = x**M
+    x_m = _unit_scaled(x, xp) ** M
 
     X_m = _fft.fft(x_m, n=nfft, axis=-1)  # (R, nfft)
     mag = xp.abs(X_m)
@@ -532,12 +555,27 @@ def _mth_power(
     k_next = (k_peak + 1) % nfft
     rows = xp.arange(R)
     if method.interpolation == "jacobsen":
-        X_km1, X_k0, X_kp1 = X_m[rows, k_prev], X_m[rows, k_peak], X_m[rows, k_next]
-        d_vec = 2.0 * X_k0 - X_km1 - X_kp1
-        ok = xp.abs(d_vec) > 1e-30
-        safe_d = xp.where(ok, d_vec, xp.ones_like(d_vec))
-        mu_raw = ((X_km1 - X_kp1) / safe_d).real
-        mu = xp.clip(xp.where(ok, mu_raw, xp.zeros_like(mu_raw)), -0.5, 0.5)
+        L = min(N, nfft)
+        X_km1 = X_m[rows, k_prev].astype(xp.complex128)
+        X_k0 = X_m[rows, k_peak].astype(xp.complex128)
+        X_kp1 = X_m[rows, k_next].astype(xp.complex128)
+        if nfft <= 2:
+            mu = xp.zeros(R, dtype=xp.float64)
+        else:
+            # Generalized zero-padded Candan-Jacobsen 3-bin estimator (arbitrary L <= nfft).
+            c = np.exp(1j * np.pi * (L - 1) / nfft)
+            Ym = X_km1 * np.conj(c)
+            Y0 = X_k0
+            Yp = X_kp1 * c
+            num = math.sin(math.pi / nfft) * (Yp - Ym)
+            den = (
+                math.cos(math.pi / nfft) * (Ym + Yp)
+                - 2.0 * math.cos(math.pi * L / nfft) * Y0
+            )
+            ok = xp.abs(den) > 1e-30
+            safe_den = xp.where(ok, den, xp.ones_like(den))
+            mu_raw = (nfft / math.pi) * xp.arctan((num / safe_den).real)
+            mu = xp.clip(xp.where(ok, mu_raw, xp.zeros_like(mu_raw)), -0.5, 0.5)
     else:
         mu = parabolic_peak_offset(
             mag[rows, k_prev], mag[rows, k_peak], mag[rows, k_next], xp, log=False
@@ -571,8 +609,13 @@ def _mengali_morelli(
 ) -> FrequencyOffsetEstimate:
     xp = dispatch(x)[1]
     R, N = x.shape
+    if N < 2:
+        raise ValueError(
+            f"MengaliMorelli needs at least 2 samples for a lag-1 "
+            f"autocorrelation, got N={N}."
+        )
     M = _resolve_power(method.power, constellation, 1)
-    y = x**M if M > 1 else x
+    y = _unit_scaled(x, xp) ** M if M > 1 else x
     L = method.max_lag if method.max_lag is not None else N // 4
     L = max(1, min(L, N // 2))
 
@@ -804,7 +847,7 @@ def _estimate_frequency_offset(
             value=values,
             weights=weights,
             sampling_rate=fs,
-            block_centers=np.arange(B, dtype=np.float64) * step + length / 2.0,
+            block_centers=np.arange(B, dtype=np.float64) * step + (length - 1) / 2.0,
             block_values=block_values,
             num_samples=N,
         )

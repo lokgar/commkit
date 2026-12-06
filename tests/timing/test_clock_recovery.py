@@ -84,6 +84,30 @@ class TestEstimate:
         assert abs(float(est.value) - ppm) < bound, (float(est.value), bound)
         assert abs(float(np.mean(err[traj.size // 4 :]))) < 0.005  # lock point
 
+    @pytest.mark.parametrize(
+        ("const", "rolloff"),
+        [
+            (Constellation.psk(4), 0.1),
+            (Constellation.psk(4), 0.75),
+            (Constellation.qam(64), 0.75),
+            (Constellation.qam(64), 1.0),
+        ],
+    )
+    def test_power_detector_qpsk_and_high_rolloff_lock_at_zero(
+        self, xp, const, rolloff
+    ):
+        """Power detector works on QPSK and detects/flips S-curve polarity
+        when multi-ring transitions invert at high rolloff."""
+        ppm = 25.0
+        mf = _received(
+            xp, ppm=ppm, rolloff=rolloff, constellation=const, num_symbols=2**15
+        )
+        est = estimate_sampling_clock_offset(mf, Gardner(method="power"))
+        traj = to_numpy(est.trajectory)
+        err = traj - _true_trajectory(traj.size, ppm)
+        assert abs(float(est.value) - ppm) < 1.0
+        assert abs(float(np.mean(err[traj.size // 4 :]))) < 0.02
+
     def test_joint_loop_shares_one_trajectory(self, xp):
         """Two polarizations sampled by one clock: one loop, the same
         trajectory and offset on both channels."""

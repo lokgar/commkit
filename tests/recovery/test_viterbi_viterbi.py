@@ -7,6 +7,7 @@ from commkit import recovery
 from commkit.core import Signal
 from commkit.mapping import Constellation
 from tests.common import scoring
+from tests.common.conversions import to_numpy
 from tests.common.signals import (
     make_test_psk_signal,
     make_test_qam_signal,
@@ -183,3 +184,24 @@ class TestSignalInputViterbiViterbi:
 
         assert not isinstance(phi_sig, Signal)  # phase estimate stays a raw array
         xpt.assert_allclose(phi_sig, phi_arr)
+
+
+@pytest.mark.parametrize("block_size", [16, 64])
+def test_block_phase_has_no_half_symbol_lag(xp, block_size: int) -> None:
+    """On a noiseless QPSK phase ramp the interpolated trajectory has no
+    bias: each block's phase belongs to the mean index b·B + (B - 1)/2 of
+    its symbols (B/2 lagged it by half a symbol, an error of slope/2)."""
+    slope = 2e-3  # rad per symbol
+    n = 4096
+    rng = np.random.default_rng(0)
+    c = Constellation.psk(4)
+    s = c.points[rng.integers(0, 4, n)]
+    truth = slope * np.arange(n)
+    rx = xp.asarray((s * np.exp(1j * truth)).astype(np.complex64))
+    est = recovery.estimate_carrier_phase(
+        rx, recovery.ViterbiViterbi(block_size=block_size), constellation=c
+    )
+    phi = to_numpy(est.value)
+    inner = slice(block_size, n - block_size)  # held ends excluded
+    bias = float(np.mean(phi[inner] - truth[inner]))
+    assert abs(bias) < 0.05 * slope, bias

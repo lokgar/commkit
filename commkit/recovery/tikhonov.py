@@ -145,6 +145,7 @@ class Tikhonov:
                 f"Tikhonov: smoother must be 'rts' or 'steady_state', got {self.smoother!r}."
             )
         require_finite(self.linewidth, "Tikhonov: linewidth", low=0.0)
+        require_finite(self.snr_db, "Tikhonov: snr_db")
         require_int(self.block_size, "Tikhonov: block_size", low=1)
 
 
@@ -176,7 +177,7 @@ def _vv_observation_variance(
     mu = complex(np.sum(weight * z))
     second = complex(np.sum(weight * z * z)) * np.exp(-2j * np.angle(mu))
     power = float(np.sum(weight * np.abs(z) ** 2))
-    return (power - second.real) / (2.0 * block_size * M**2 * abs(mu) ** 2)
+    return float((power - second.real) / (2.0 * block_size * M**2 * abs(mu) ** 2))
 
 
 def _tikhonov(
@@ -232,6 +233,6 @@ def _tikhonov(
     return BlockPhaseEstimate(
         value=phi_full,
         block_centers=np.arange(N_blocks, dtype=np.float64) * block_size
-        + block_size / 2,
+        + (block_size - 1) / 2,
         block_phase=phi_smooth,
     )

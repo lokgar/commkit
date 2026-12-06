@@ -224,10 +224,10 @@ def _extract_pilot_phasor(
     sampling_rate: float,
     tone_frequency: float,
     bandwidth: float,
-    xp,
+    xp: Any,
     search_band: float | None = None,
     refine_tone: bool = True,
-    window: str | tuple = "tukey",
+    window: str | tuple[Any, ...] = "tukey",
     X: ArrayType | None = None,
 ) -> _PilotPhasor:
     """Isolate a CW pilot tone and return its phasor with the carrier removed.
@@ -309,6 +309,14 @@ def _extract_pilot_phasor(
 
     half = int(bandwidth // df)  # bins from center to band edge
     n_win = 2 * half + 1
+    # The passband and a guard band of its width on either side (the noise
+    # floor) must fit in the record without wrapping onto each other.
+    if 3 * n_win > N:
+        raise ValueError(
+            f"pilot tone bandwidth={bandwidth:g} Hz spans {n_win} bins, too many "
+            f"for a record of {N} samples (at most {(N // 3 - 1) // 2 * df:g} Hz): "
+            "narrow the bandwidth or pass a longer record."
+        )
     try:
         win_cpu = np.asarray(get_window(window, n_win, fftbins=False), dtype=np.float64)
     except (ValueError, TypeError) as exc:
@@ -325,8 +333,11 @@ def _extract_pilot_phasor(
     # Per-channel in-band tone power and additive-noise power, via Parseval
     # (mean|z|² = ΣΣ|X·W|²/N²).  The noise floor is the median |X|² of a guard
     # band one window-width outside the passband (local, so a neighboring tone
-    # on the other channel does not inflate it).  Batched over channels on the
-    # gathered bins only - no dense (C, N) window/power arrays, one transfer.
+    # on the other channel does not inflate it), over ln 2: the |X|² of
+    # Gaussian noise are exponential, whose median is ln 2 times the mean.
+    # Through the window the noise keeps ΣW² of the bins' floor (its
+    # equivalent noise bandwidth).  Batched over channels on the gathered
+    # bins only - no dense (C, N) window/power arrays, one transfer.
     win64 = xp.asarray(win_cpu)  # (n_win,) float64 on device
     pow_b = xp.abs(Xb).astype(xp.float64) ** 2  # (C, n_win)
     guard_off = np.arange(half + 1, half + 1 + n_win)
@@ -341,8 +352,8 @@ def _extract_pilot_phasor(
         % N
     )  # (C, 2·n_win)
     pow_guard = xp.abs(X[rows, xp.asarray(guard_np)]).astype(xp.float64) ** 2
-    floor_psd = xp.median(pow_guard, axis=-1)  # (C,)
-    noise_dev = floor_psd * (n_win / (N * N))
+    floor_psd = xp.median(pow_guard, axis=-1) / np.log(2.0)  # (C,)
+    noise_dev = floor_psd * (float(np.sum(win_cpu**2)) / (N * N))
     win_tot = xp.sum(pow_b * win64**2, axis=-1)  # (C,)
     sig_dev = xp.maximum(win_tot / (N * N) - noise_dev, 1e-30)
     stats = to_device(xp.stack([sig_dev, noise_dev]), "cpu")  # one transfer
@@ -417,12 +428,15 @@ class PilotTone:
     bandwidth: float
     search_band: float | None = None
     refine: bool = True
-    window: str | tuple = "tukey"
+    window: str | tuple[Any, ...] = "tukey"
     remove_frequency_offset: bool = True
     joint_channels: bool = False
 
     def __post_init__(self) -> None:
+        require_finite(self.frequency, "frequency")
         require_finite(self.bandwidth, "bandwidth", low=0.0)
+        if self.search_band is not None:
+            require_finite(self.search_band, "search_band", low=0.0)
 
 
 def _pilot_tone(
@@ -490,7 +504,9 @@ def _pilot_tone(
     )
 
 
-def _lowpass_fft(z: ArrayType, sampling_rate: float, cutoff: float, xp) -> ArrayType:
+def _lowpass_fft(
+    z: ArrayType, sampling_rate: float, cutoff: float, xp: Any
+) -> ArrayType:
     """Zero-phase brick-wall low-pass of a complex stream: FFT, mask, IFFT.
 
     Isolates the slow inter-tone differential phasor; zero phase, so the
@@ -554,7 +570,7 @@ class PilotTones:
     snr_gate_db: float = 3.0
     coherence_gate: float = 0.3
     refine: bool = True
-    window: str | tuple = "tukey"
+    window: str | tuple[Any, ...] = "tukey"
 
     def __post_init__(self) -> None:
         frequencies = tuple(float(f) for f in self.frequencies)
@@ -631,7 +647,15 @@ def _pilot_tones(
         )
         ph, s_c, n_c = tone.phasor, tone.sig_power, tone.noise_power
         if per_tone_channel is None:
-            z_k = xp.sum(ph, axis=0)  # joint across channels (pre-demux)
+            # Joint across channels (pre-demux): each channel sees the tone
+            # through its own channel phase, so rotate every channel onto
+            # the strongest one before the sum, which could cancel otherwise.
+            # The product with the strongest channel removes the common phase
+            # noise and keeps that static phase.
+            strongest = int(np.argmax(s_c))
+            lag = xp.sum(ph * xp.conj(ph[strongest]), axis=-1)  # (C,)
+            align = xp.conj(lag) / xp.maximum(xp.abs(lag), 1e-30)
+            z_k = xp.sum(ph * align.astype(ph.dtype)[:, None], axis=0)
             s_k, n_k = float(np.sum(s_c)), float(np.sum(n_c))
         else:
             ch = int(per_tone_channel[k])
@@ -696,8 +720,10 @@ def _pilot_tones(
                 )
                 delta.append(xp.angle(c_k).astype(xp.float64))
                 continue
+        # MRC weight 1/σ_k², relative to the smallest σ² so a noiseless tone
+        # (σ² floored at 1e-30) cannot overflow complex64.
         contrib = z_tones[k] * xp.conj(c_k)
-        contrib /= noise[k]
+        contrib *= min(noise) / noise[k]
         z_comb += contrib
         used.append(k)
         delta.append(xp.angle(c_k).astype(xp.float64))
