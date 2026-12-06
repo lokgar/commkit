@@ -327,14 +327,14 @@ class TestNPZDeviceHandling:
         p = tmp_path / "sig_gpu.npz"
         save_npz(sig, p)
         sig_gpu = load_npz(p, device="gpu")
-        assert sig_gpu.backend == "GPU"
+        assert sig_gpu.device == "gpu"
         xpt.assert_array_equal(to_numpy(sig.samples), to_numpy(sig_gpu.samples))
 
     def test_default_device_is_cpu(self, tmp_path: Any) -> None:
         """load_npz loads to the CPU unless a device is requested, GPU or not."""
         p = tmp_path / "default.npz"
         save_npz(_siso_signal(), p)
-        assert load_npz(p).backend == "CPU"
+        assert load_npz(p).device == "cpu"
 
     def test_invalid_device_raises_before_loading(self, tmp_path: Any) -> None:
         with pytest.raises(ValueError, match="device"):
@@ -681,3 +681,56 @@ def test_frame_constellations_roundtrip(tmp_path: Any) -> None:
     loaded = load_npz(tmp_path / "f.npz")
     assert loaded.frame == frame
     np.testing.assert_array_equal(loaded.frame.payload_symbols, frame.payload_symbols)
+
+
+class TestNPZReviewFixes:
+    """Type check, suffix, archive version and malformed archives."""
+
+    def test_rejects_a_non_signal(self, tmp_path: Any) -> None:
+        with pytest.raises(TypeError, match="Signal"):
+            save_npz(np.zeros(4), tmp_path / "x")
+
+    def test_upper_case_suffix(self, tmp_path: Any) -> None:
+        sig = make_test_qam_signal()
+        save_npz(sig, tmp_path / "CAP.NPZ")
+        assert (tmp_path / "CAP.NPZ").exists()
+        assert load_npz(tmp_path / "CAP.NPZ") == sig
+
+    def test_newer_and_malformed_archives(self, tmp_path: Any) -> None:
+        sig = make_test_qam_signal()
+        save_npz(sig, tmp_path / "a")
+        data = dict(np.load(tmp_path / "a.npz"))
+        meta = json.loads(str(data["__metadata__"]))
+        assert meta["format_version"] == 1
+        meta["format_version"] = 99
+        np.savez(
+            tmp_path / "new", **{**data, "__metadata__": np.array(json.dumps(meta))}
+        )
+        with pytest.raises(ValueError, match="format"):
+            load_npz(tmp_path / "new.npz")
+        del data["reference_symbols"], data["reference_bits"]
+        meta["format_version"] = 1
+        meta["reference_code"] = {"type": "LinearBlockCode", "fields": {}}
+        np.savez(tmp_path / "bad", samples=data["samples"], other=np.zeros(1))
+        with pytest.raises(ValueError, match="not a Signal archive"):
+            load_npz(tmp_path / "bad.npz")
+
+    def test_rate_one_code_roundtrip(self, tmp_path: Any) -> None:
+        bits = np.zeros(8, dtype=np.int8)
+        code = LinearBlockCode(generator=np.eye(2, dtype=int))
+        ref = commkit.core.Reference(
+            symbols=np.zeros(4, np.complex64), bits=bits, info_bits=bits, code=code
+        )
+        sig = Signal(
+            samples=np.zeros(4, np.complex64),
+            sampling_rate=1.0,
+            symbol_rate=1.0,
+            reference=ref,
+        )
+        save_npz(sig, tmp_path / "r1")
+        assert load_npz(tmp_path / "r1.npz").reference.code == code
+
+    def test_cw_capture_without_symbol_rate(self, tmp_path: Any) -> None:
+        sig = Signal(samples=np.ones(16, np.complex64), sampling_rate=1e9)
+        save_npz(sig, tmp_path / "cw")
+        assert load_npz(tmp_path / "cw.npz").symbol_rate is None

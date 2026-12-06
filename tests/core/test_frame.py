@@ -792,3 +792,61 @@ class TestFrameDevice:
             SingleCarrierFrame(payload_num_symbols=10).to_signal(
                 symbol_rate=1e6, sps=1, device="tpu"
             )
+
+
+class TestFrameReviewFixes:
+    """replace(), value equality of the payload size, unit validation and
+    real (PAM) frames."""
+
+    CODE = LinearBlockCode.hamming(3)
+
+    def test_replace_resizes_a_block_sized_frame(self) -> None:
+        f = SingleCarrierFrame(
+            payload_constellation=Constellation.qam(16),
+            payload_code=self.CODE,
+            payload_blocks=4,
+        )
+        g = f.replace(payload_blocks=8)
+        assert g.payload_num_symbols == 2 * f.payload_num_symbols
+        h = f.replace(payload_num_symbols=14)
+        assert h.payload_blocks is None and h.payload_num_symbols == 14
+        with pytest.raises(ValueError):
+            dataclasses.replace(f, payload_blocks=8)  # the conflict replace() avoids
+
+    def test_size_given_either_way_compares_equal(self) -> None:
+        by_blocks = SingleCarrierFrame(
+            payload_constellation=Constellation.qam(16),
+            payload_code=self.CODE,
+            payload_blocks=4,
+            payload_rng=1,
+        )
+        by_symbols = SingleCarrierFrame(
+            payload_constellation=Constellation.qam(16),
+            payload_code=self.CODE,
+            payload_num_symbols=by_blocks.payload_num_symbols,
+            payload_rng=1,
+        )
+        assert by_blocks == by_symbols and hash(by_blocks) == hash(by_symbols)
+
+    def test_unknown_unit_raises(self) -> None:
+        f = SingleCarrierFrame(payload_num_symbols=16)
+        with pytest.raises(ValueError, match="unit"):
+            f.get_structure_map(unit="bad")
+
+    @pytest.mark.parametrize("periodic", [False, True])
+    def test_pam_frame_is_real(self, periodic: bool) -> None:
+        f = SingleCarrierFrame(
+            payload_num_symbols=64,
+            payload_constellation=Constellation.pam(4),
+            preamble=Preamble(num_symbols=13),
+            guard_num_symbols=4,
+        )
+        sig = f.to_signal(
+            sps=2, symbol_rate=1e9, pulse=RRC(rolloff=0.2), periodic=periodic
+        )
+        assert sig.samples.dtype == np.float32
+        assert float(np.mean(sig.samples**2)) * 2 == pytest.approx(1.0, rel=1e-5)
+        zc = dataclasses.replace(
+            f, preamble=Preamble(sequence_type="zc", num_symbols=13)
+        )
+        assert zc.to_signal(sps=2, symbol_rate=1e9).samples.dtype == np.complex64

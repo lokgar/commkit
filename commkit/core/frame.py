@@ -8,13 +8,14 @@ cuts the payload out of a frame Signal at one sample per symbol.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
-from .._array import freeze_host, require_int
+from .._array import freeze_host, require_finite, require_int, require_integer_sps
 from .._circular import convolve_periodic
 from .._value import _Value
 from ..backend import ArrayType, dispatch, require_device, to_device
@@ -22,7 +23,7 @@ from ..logger import logger
 from ..mapping.constellation import Constellation
 from ..math import db_to_linear, normalize
 from . import generation
-from ._signal_input import _same_value, require_integer_sps
+from ._signal_input import _same_value
 from .preamble import Preamble
 from .signal import Reference, Signal
 
@@ -165,7 +166,9 @@ class SingleCarrierFrame:
     payload_constellation: Constellation = field(default_factory=_qpsk)
     payload_rng: int | np.random.Generator | None = None
     payload_code: Any = None
-    payload_blocks: int | None = None
+    # How the length was given does not change the frame: one sized by
+    # payload_blocks equals one given the payload_num_symbols they fill.
+    payload_blocks: int | None = field(default=None, compare=False)
     payload_pad: bool = False
 
     preamble: Preamble | None = None
@@ -215,6 +218,11 @@ class SingleCarrierFrame:
         require_int(self.pilot_block_num_symbols, "pilot_block_num_symbols", low=0)
         require_int(self.guard_num_symbols, "guard_num_symbols", low=0)
         require_int(self.num_channels, "num_channels", low=1)
+        require_finite(self.pilot_gain_db, "pilot_gain_db")
+        if not isinstance(self.payload_pad, bool):
+            raise TypeError(
+                f"payload_pad must be a bool, got {type(self.payload_pad).__name__}."
+            )
         for name in ("payload_constellation", "pilot_constellation"):
             if not isinstance(getattr(self, name), Constellation):
                 raise TypeError(
@@ -380,6 +388,55 @@ class SingleCarrierFrame:
         mask = np.tile(period, self.payload_num_symbols // (self.pilot_period - block))
         return mask, mask.size
 
+    def replace(self, **changes: Any) -> SingleCarrierFrame:
+        """Return a copy with ``changes`` applied, the payload length re-derived.
+
+        ``dataclasses.replace`` passes the ``payload_num_symbols`` that
+        ``payload_blocks`` resolved alongside it, so changing the code or the
+        number of blocks would conflict.  Here giving one of the two sizes
+        drops the other, and a frame sized by ``payload_blocks`` keeps being
+        sized by them (for a new ``payload_code``, say).
+        """
+        if "payload_num_symbols" in changes:
+            changes.setdefault("payload_blocks", None)
+        elif "payload_blocks" in changes or self.payload_blocks is not None:
+            changes["payload_num_symbols"] = None
+        return dataclasses.replace(self, **changes)
+
+    def _with_stored(
+        self,
+        *,
+        payload_symbols: np.ndarray,
+        payload_bits: np.ndarray,
+        payload_info_bits: np.ndarray | None,
+        payload_reference_code: Any,
+        pilot_symbols: np.ndarray | None,
+        pilot_bits: np.ndarray | None,
+    ) -> SingleCarrierFrame:
+        """This frame with its payload and pilots taken from stored arrays
+        (:func:`commkit.io.load_npz`) instead of generated again.
+
+        ``payload_info_bits`` is ``None`` for a uniform uncoded payload,
+        whose source bits are its bits.
+        """
+        stored = {
+            "payload_symbols": payload_symbols,
+            "payload_bits": payload_bits,
+            "payload_info_bits": payload_bits
+            if payload_info_bits is None
+            else payload_info_bits,
+            "pilot_symbols": pilot_symbols,
+            "pilot_bits": pilot_bits,
+        }
+        for key, arr in stored.items():
+            if arr is not None:
+                arr.setflags(write=False)
+                self._cache[key] = arr
+        self._cache["payload_reference_code"] = (
+            None if payload_info_bits is None else payload_reference_code
+        )
+        return self
+
     def _ensure_payload_generated(self) -> None:
         """Generate and cache the payload bits and symbols with ``generate()``."""
         if self._cache.get("payload_bits") is not None:
@@ -495,8 +552,25 @@ class SingleCarrierFrame:
         return self._cache.get("pilot_symbols")
 
     @property
+    def _real(self) -> bool:
+        """Whether every section is real: PAM payload and pilots, a Barker
+        preamble or none (an intensity-modulation frame)."""
+        return (
+            not self.payload_constellation.is_complex
+            and (
+                self.pilot_pattern == "none" or not self.pilot_constellation.is_complex
+            )
+            and (self.preamble is None or self.preamble.sequence_type == "barker")
+        )
+
+    @property
+    def _dtype(self) -> str:
+        return "float32" if self._real else "complex64"
+
+    @property
     def body_symbols(self) -> ArrayType:
-        """The body: payload and pilot symbols interleaved (host complex64).
+        """The body: payload and pilot symbols interleaved (host complex64,
+        float32 for a real frame: PAM sections and a Barker preamble or none).
 
         The pilots carry ``pilot_gain_db``, so they differ from
         :attr:`pilot_symbols` when it is not zero.  ``(L,)`` or
@@ -504,7 +578,7 @@ class SingleCarrierFrame:
         """
         mask, body_num_symbols = self._generate_pilot_mask()
         channels = (self.num_channels,) if self.num_channels > 1 else ()
-        body = np.zeros((*channels, body_num_symbols), dtype="complex64")
+        body = np.zeros((*channels, body_num_symbols), dtype=self._dtype)
         if self.pilot_pattern != "none":
             pilot_symbols = self.pilot_symbols
             assert pilot_symbols is not None
@@ -579,6 +653,11 @@ class SingleCarrierFrame:
             ``include_preamble=True``; ``guard`` with ``include_preamble=True``
             or a zero guard (the others are ``None``).
         """
+        if unit not in ("symbols", "samples"):
+            raise ValueError(
+                f"get_structure_map(): unit must be 'symbols' or 'samples', got "
+                f"{unit!r}."
+            )
         if unit == "samples":
             sps = require_integer_sps(sps, "get_structure_map()")
         mask, body_num_symbols = self._generate_pilot_mask()
@@ -724,7 +803,8 @@ class SingleCarrierFrame:
         Returns
         -------
         Signal
-            complex64 samples, ``(N,)`` or ``(num_channels, N)``, with
+            complex64 samples (float32 for a real frame, see
+            :attr:`body_symbols`), ``(N,)`` or ``(num_channels, N)``, with
             ``frame`` set to this frame.  ``constellation`` and ``reference``
             are not set: they belong to the payload, which
             :func:`extract_payload` returns as a plain Signal.
@@ -748,6 +828,9 @@ class SingleCarrierFrame:
         :func:`extract_payload`.
         """
         sps = require_integer_sps(sps, "SingleCarrierFrame.to_signal()")
+        require_finite(
+            symbol_rate, "SingleCarrierFrame.to_signal(): symbol_rate", low=0.0
+        )
         device = require_device(device, "SingleCarrierFrame.to_signal()")
         pulse_obj = generation._pulse_object(pulse)
         logger.info(
@@ -796,6 +879,8 @@ class SingleCarrierFrame:
                 sps=sps, symbol_rate=symbol_rate, pulse=pulse, device=device
             )
             preamble_samples = preamble_signal.samples
+            if self._real:  # a Barker sequence, real in a complex64 array
+                preamble_samples = xp.ascontiguousarray(preamble_samples.real)
             # (L*sps,) for SISO  or  (num_channels, L*sps) for MIMO - shape driven by preamble.num_channels
 
             # I/Q peak normalization - axis=-1 works for both 1-D and 2-D
@@ -816,10 +901,10 @@ class SingleCarrierFrame:
                 zeros: ArrayType
                 if self.num_channels > 1:
                     zeros = xp.zeros(
-                        (self.num_channels, guard_num_samples), dtype="complex64"
+                        (self.num_channels, guard_num_samples), dtype=samples.dtype
                     )
                 else:
-                    zeros = xp.zeros(guard_num_samples, dtype="complex64")
+                    zeros = xp.zeros(guard_num_samples, dtype=samples.dtype)
                 samples = xp.concatenate([samples, zeros], axis=-1)
             elif self.guard_type == "cp":
                 cp_slice = samples[..., -guard_num_samples:]
@@ -872,6 +957,8 @@ class SingleCarrierFrame:
         stream = body * dac_peak_gain(body)
         if self.preamble is not None:
             preamble = to_device(self.preamble.symbols, device)
+            if self._real:  # a Barker sequence, real in a complex64 array
+                preamble = xp.ascontiguousarray(preamble.real)
             preamble = preamble * dac_peak_gain(preamble)
             if self.num_channels > 1 and preamble.ndim == 1:
                 # A one-channel preamble is broadcast to every channel.
@@ -889,7 +976,7 @@ class SingleCarrierFrame:
                     [stream[..., -self.guard_num_symbols :], stream], axis=-1
                 )
 
-        stream = stream.astype("complex64", copy=False)
+        stream = stream.astype(self._dtype, copy=False)
         return generation.shape_pulse(stream, sps=sps, pulse=taps, periodic=True)
 
 

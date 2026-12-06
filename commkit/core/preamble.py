@@ -13,11 +13,10 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .._array import require_int
+from .._array import require_int, require_integer_sps
 from .._sequences import barker_sequence, zadoff_chu_sequence, zc_mimo_root
 from ..backend import ArrayType, require_device, to_device
 from . import generation
-from ._signal_input import require_integer_sps
 from .signal import Signal
 
 if TYPE_CHECKING:
@@ -42,8 +41,8 @@ class Preamble:
         Length in symbols.  Barker: one of 2, 3, 4, 5, 7, 11, 13.  ZC: any
         length; a prime gives the ideal cross-correlation between roots.
     root : int, default 1
-        ZC root index ``u``, in ``[1, num_symbols)`` and coprime to ``num_symbols``;
-        ignored for Barker.
+        ZC root index ``u``, in ``[1, num_symbols)`` and coprime to ``num_symbols``.
+        A Barker preamble has no root and keeps 1 (another value raises).
     num_channels : int, default 1
         Number of channels.  ZC preambles get a distinct root per channel
         (``zc_mimo_root``); a Barker preamble repeats the same sequence.
@@ -51,7 +50,7 @@ class Preamble:
 
     sequence_type: str = "barker"
     num_symbols: int
-    # ZC root index, 1 <= root < num_symbols; ignored for Barker sequences.
+    # ZC root index, 1 <= root < num_symbols; a Barker sequence keeps 1.
     root: int = 1
     # Number of channels.  ZC preambles get a unique root per channel
     # (zc_mimo_root); Barker broadcasts the same sequence.
@@ -82,6 +81,13 @@ class Preamble:
         require_int(self.num_symbols, "num_symbols", low=1)
         require_int(self.root, "root", low=1)
         require_int(self.num_channels, "num_channels", low=1)
+        # A root that changed nothing would still make two equal Barker
+        # preambles compare unequal.
+        if self.sequence_type == "barker" and self.root != 1:
+            raise ValueError(
+                f"root applies to Zadoff-Chu preambles only; a Barker preamble "
+                f"keeps root=1, got {self.root}."
+            )
 
         symbols: np.ndarray
         if self.sequence_type == "barker":

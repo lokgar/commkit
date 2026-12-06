@@ -6,8 +6,8 @@ unwraps the argument once, resolves what the function needs from the
 Signal through one typed method per field, and returns results through
 :meth:`SignalInput.wrap`.  :data:`S` is the TypeVar of a transform's
 argument and result.  Also :func:`reference_of` (the :class:`Reference` of
-a Signal passed as a reference argument), :func:`require_value` (a value
-that must be there) and :func:`require_integer_sps`.
+a Signal passed as a reference argument) and :func:`require_value` (a
+value that must be there); integer SPS go through ``_array.require_integer_sps``.
 
 Two rules, the same for every field.  A **property** of the samples
 (``sampling_rate``, ``symbol_rate``, ``sps``, ``center_frequency``,
@@ -27,11 +27,13 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, cast, overload
 
 import numpy as np
 
+from .._array import require_integer_sps
+
 if TYPE_CHECKING:
     from ..backend import ArrayType
     from ..filtering.pulses import Pulse
     from ..mapping import Constellation
-    from .signal import Signal
+    from .signal import Reference, Signal
 
 #: Type of a transform's waveform argument and result: ``def f(x: S) -> S``
 #: returns a Signal for a Signal and an array for an array.  CuPy has no type
@@ -121,16 +123,22 @@ class SignalInput(Generic[S]):
 
     # -- properties of the samples: a conflicting argument raises ----------
 
-    def _property(self, field: str, supplied: Any) -> Any:
+    def _property(self, field: str, supplied: Any, required: bool) -> Any:
+        if supplied is not None:
+            supplied = _checked_property(field, supplied, self.function_name)
         if self._signal is None:
-            if supplied is None:
+            if supplied is None and required:
                 raise ValueError(
                     f"{self.function_name} requires {field} for array input."
                 )
             return supplied
         value = getattr(self._signal, field)
         if value is None:
-            raise ValueError(f"{self.function_name}: Signal has no {field}.")
+            if required:
+                # sps is derived: name the missing rate.
+                missing = "symbol_rate" if field == "sps" else field
+                raise ValueError(f"{self.function_name}: Signal has no {missing}.")
+            return supplied
         if supplied is not None and not _same_value(supplied, value):
             raise ValueError(
                 f"{self.function_name}: {field}={supplied!r} conflicts with the "
@@ -138,30 +146,67 @@ class SignalInput(Generic[S]):
             )
         return value
 
-    def sampling_rate(self, supplied: float | None = None) -> float:
-        """The sampling rate in Hz (a property of the samples)."""
-        return float(self._property("sampling_rate", supplied))
+    @overload
+    def sampling_rate(
+        self, supplied: float | None = None, *, required: Literal[True] = True
+    ) -> float: ...
+    @overload
+    def sampling_rate(
+        self, supplied: float | None = None, *, required: bool
+    ) -> float | None: ...
+    def sampling_rate(
+        self, supplied: float | None = None, *, required: bool = True
+    ) -> float | None:
+        """The sampling rate in Hz (a property of the samples).
 
-    def symbol_rate(self, supplied: float | None = None) -> float:
-        """The symbol rate in Hz (a property of the samples)."""
-        return float(self._property("symbol_rate", supplied))
+        ``required=False`` returns ``None`` instead of raising when neither
+        the argument nor the Signal has one (a conflict still raises): for a
+        function that needs the rate only on some paths.
+        """
+        return _float_or_none(self._property("sampling_rate", supplied, required))
 
-    def sps(self, supplied: float | None = None) -> float:
-        """The samples per symbol (a property of the samples)."""
-        return float(self._property("sps", supplied))
+    @overload
+    def symbol_rate(
+        self, supplied: float | None = None, *, required: Literal[True] = True
+    ) -> float: ...
+    @overload
+    def symbol_rate(
+        self, supplied: float | None = None, *, required: bool
+    ) -> float | None: ...
+    def symbol_rate(
+        self, supplied: float | None = None, *, required: bool = True
+    ) -> float | None:
+        """The symbol rate in Hz (a property of the samples); see
+        :meth:`sampling_rate` for ``required``."""
+        return _float_or_none(self._property("symbol_rate", supplied, required))
+
+    @overload
+    def sps(
+        self, supplied: float | None = None, *, required: Literal[True] = True
+    ) -> float: ...
+    @overload
+    def sps(self, supplied: float | None = None, *, required: bool) -> float | None: ...
+    def sps(
+        self, supplied: float | None = None, *, required: bool = True
+    ) -> float | None:
+        """The samples per symbol (a property of the samples); see
+        :meth:`sampling_rate` for ``required``."""
+        return _float_or_none(self._property("sps", supplied, required))
 
     def integer_sps(self, supplied: float | None = None) -> int:
         """The samples per symbol as a positive ``int``, see
         :func:`require_integer_sps`; a fractional value raises."""
+        if supplied is not None:
+            supplied = require_integer_sps(supplied, self.function_name)
         return require_integer_sps(self.sps(supplied), self.function_name)
 
     def center_frequency(self, supplied: float | None = None) -> float:
         """The carrier frequency in Hz, 0 for baseband (a property)."""
-        return float(self._property("center_frequency", supplied))
+        return float(self._property("center_frequency", supplied, True))
 
     def domain(self, supplied: str | None = None) -> str:
-        """The domain, ``"DIG"``, ``"RF"`` or ``"OPT"`` (a property)."""
-        return cast(str, self._property("domain", supplied))
+        """The domain, ``"DIG"``, ``"RF"`` or ``"OPT"`` (a property, any case)."""
+        return cast(str, self._property("domain", supplied, True))
 
     def wavelength_nm(self, supplied: float | None = None) -> float:
         """The carrier wavelength in nm of an optical process (a property).
@@ -304,6 +349,31 @@ class SignalInput(Generic[S]):
             )
         return None
 
+    @overload
+    def reference(self, *, required: Literal[True], purpose: str = "") -> Reference: ...
+    @overload
+    def reference(
+        self, *, required: bool = False, purpose: str = ""
+    ) -> Reference | None: ...
+    def reference(
+        self, *, required: bool = False, purpose: str = ""
+    ) -> Reference | None:
+        """The Signal's :class:`Reference`, or ``None`` (always for arrays).
+
+        ``required=True`` raises ``ValueError`` without one, naming what it
+        is needed for (``purpose``).
+        """
+        value = None if self._signal is None else self._signal.reference
+        if value is None and required:
+            raise ValueError(
+                f"{self.function_name} needs a Signal with a reference{purpose}."
+            )
+        return value
+
+    def frame(self) -> Any:
+        """The Signal's frame (a ``SingleCarrierFrame``), or ``None``."""
+        return None if self._signal is None else self._signal.frame
+
     # -- the samples in and out ---------------------------------------------
 
     def symbols(self) -> ArrayType:
@@ -356,7 +426,31 @@ def reference_of(value: Any) -> Any:
     return value.reference if isinstance(value, Signal) else value
 
 
+def _float_or_none(value: Any) -> float | None:
+    return None if value is None else float(value)
+
+
+def _checked_property(field: str, value: Any, function_name: str) -> Any:
+    """A supplied property value, validated as the Signal field would be."""
+    from .._array import require_finite
+
+    if field == "domain":
+        if not isinstance(value, str) or value.upper() not in ("DIG", "RF", "OPT"):
+            raise ValueError(
+                f"{function_name}: domain must be 'DIG', 'RF' or 'OPT', got {value!r}."
+            )
+        return value.upper()
+    if field == "center_frequency":
+        return require_finite(
+            value, f"{function_name}: {field}", low=0.0, inclusive=True
+        )
+    return require_finite(value, f"{function_name}: {field}", low=0.0)
+
+
 def _same_value(a: Any, b: Any) -> bool:
+    # True is not 1.0: a bool is never a numeric property.
+    if isinstance(a, bool | np.bool_) or isinstance(b, bool | np.bool_):
+        return type(a) is type(b) and bool(a == b)
     try:
         return bool(np.isclose(float(a), float(b), rtol=_PROPERTY_RTOL, atol=0.0))
     except (TypeError, ValueError):
@@ -383,26 +477,3 @@ def require_value(
             f"{type(value).__name__}."
         )
     return value
-
-
-def require_integer_sps(value: float, function_name: str) -> int:
-    """Validate a positive integral SPS and return it as ``int``.
-
-    Values within a relative 1e-9 of an integer are accepted, since an SPS
-    computed as ``sampling_rate / symbol_rate`` carries rounding error.  A
-    genuinely fractional SPS (1.5) raises; it is never truncated.
-    """
-    if isinstance(value, bool) or not isinstance(
-        value, int | float | np.integer | np.floating
-    ):
-        raise TypeError(f"{function_name}: sps must be a number, got {value!r}.")
-    if not np.isfinite(value) or value < 1:
-        raise ValueError(
-            f"{function_name} requires sps to be a positive integer; got {value!r}."
-        )
-    nearest = round(float(value))
-    if abs(value - nearest) > _PROPERTY_RTOL * nearest:
-        raise ValueError(
-            f"{function_name} requires sps to be a positive integer; got {value!r}."
-        )
-    return int(nearest)

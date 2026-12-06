@@ -14,7 +14,7 @@ from commkit import (
     plotting,
     spectral,
 )
-from commkit.core import Reference, Signal
+from commkit.core import Reference, Signal, SingleCarrierFrame
 from commkit.filtering import RRC, Gaussian, Rect
 from commkit.mapping import Constellation
 from tests.common.conversions import device_of, to_numpy
@@ -227,7 +227,7 @@ class TestSignalProperties:
         assert s.duration == 10.0
 
         # backend
-        assert s.backend in ("CPU", "GPU")
+        assert s.device in ("cpu", "gpu")
 
     def test_signal_duration_mimo(self, xp):
         """Verify duration property for MIMO (2D) signal."""
@@ -369,7 +369,7 @@ class TestSignalCloningAndProvenance:
         assert s_copy.samples is not s.samples
         assert s_copy.reference.bits is not s.reference.bits
         xpt.assert_array_equal(s_copy.reference.bits, s.reference.bits)
-        assert s_copy.backend == s.backend
+        assert s_copy.device == s.device
 
     def test_signal_replace_shares_unchanged_fields(self, xp):
         """replace() shares unchanged arrays and leaves the original untouched."""
@@ -427,7 +427,7 @@ class TestSignalCloningAndProvenance:
 
     def test_signal_replace_samples_shares_provenance(self, xp, xpt):
         """Replacing the samples copies neither the old samples nor provenance."""
-        frame = {"cached": xp.arange(4)}
+        frame = SingleCarrierFrame(payload_num_symbols=4)
         s = Signal(
             samples=xp.arange(8, dtype=xp.float32),
             sampling_rate=2.0,
@@ -841,7 +841,9 @@ class TestSignalResolutionAndMetrics:
             symbol_rate=orig.symbol_rate,
             constellation=Constellation.psk(4),
             reference=Reference(
-                symbols=orig.reference.symbols[..., : result.y_hat.shape[-1]]
+                symbols=xp.asarray(
+                    orig.reference.symbols[..., : result.y_hat.shape[-1]]
+                )
             ),
         )
         rx = multirate.decimate_to_symbol_rate(rx)
@@ -877,7 +879,9 @@ class TestSignalResolutionAndMetrics:
             symbol_rate=orig.symbol_rate,
             constellation=Constellation.psk(4),
             reference=Reference(
-                symbols=orig.reference.symbols[..., : result.y_hat.shape[-1]]
+                symbols=xp.asarray(
+                    orig.reference.symbols[..., : result.y_hat.shape[-1]]
+                )
             ),
         )
         rx = multirate.decimate_to_symbol_rate(rx)
@@ -916,7 +920,7 @@ class TestSignalResolutionAndMetrics:
             reference=Reference(
                 symbols=orig.reference.symbols[..., : result.y_hat.shape[-1]],
                 bits=orig.reference.bits[..., : result.y_hat.shape[-1] * 2],
-            ),
+            ).to("cpu" if xp is np else "gpu"),
         )
         rx = multirate.decimate_to_symbol_rate(rx)
 
@@ -1043,3 +1047,94 @@ class TestSignalDeviceAndPlotting:
 
         result = plotting.plot_constellation(sig, overlay_reference=True, show=False)
         assert result is not None
+
+
+class TestSignalReviewFixes:
+    """Container fixes of the 2026-12 review: clone, validation, display."""
+
+    def test_clone_copies_data_and_shares_frozen_description(self) -> None:
+        sig = generate(Constellation.qam(16), num_symbols=32, symbol_rate=1e9, rng=0)
+        copy = sig.clone()
+        assert copy == sig
+        assert copy.samples is not sig.samples
+        assert copy.reference.symbols is not sig.reference.symbols
+        assert copy.reference.info_bits is copy.reference.bits
+        assert copy.constellation is sig.constellation
+        assert not copy.constellation.points.flags.writeable
+
+    def test_copies_of_value_objects_stay_read_only(self) -> None:
+        import copy
+        import pickle
+
+        from commkit.coding import LinearBlockCode
+
+        c = Constellation.qam(16)
+        code = LinearBlockCode.hamming(3)
+        for dup in (copy.deepcopy(c), pickle.loads(pickle.dumps(c))):
+            assert dup == c and not dup.points.flags.writeable
+        for dup in (copy.deepcopy(code), pickle.loads(pickle.dumps(code))):
+            assert dup == code and not dup.generator.flags.writeable
+
+    def test_rate_one_code_keeps_its_code(self) -> None:
+        """A rate-1 code whose source bits are the air bits stays attached."""
+        from commkit.coding import LinearBlockCode
+
+        bits = np.zeros(8, dtype=np.int8)
+        code = LinearBlockCode(generator=np.eye(2, dtype=int))
+        ref = Reference(symbols=np.zeros(4), bits=bits, info_bits=bits, code=code)
+        assert ref.to("cpu").code == code
+        assert ref.head(2).code == code
+
+    def test_optional_symbol_rate(self) -> None:
+        sig = Signal(samples=np.zeros(16, np.complex64), sampling_rate=1e9)
+        assert sig.symbol_rate is None and sig.sps is None
+        assert "Symbol rate" in str(sig)
+        with pytest.raises(ValueError, match="no symbol_rate"):
+            multirate.decimate_to_symbol_rate(sig)
+
+    def test_device_and_num_samples(self) -> None:
+        sig = Signal(samples=np.zeros((2, 10), np.complex64), sampling_rate=1.0)
+        assert sig.device == "cpu" and sig.num_samples == 10
+
+    def test_short_wide_capture_is_valid(self) -> None:
+        """(64, 32): 64 channels of 32 samples, not a transposed record."""
+        Signal(samples=np.zeros((64, 32)), sampling_rate=1.0)
+        with pytest.raises(ValueError, match="looks like"):
+            Signal(samples=np.zeros((1000, 2)), sampling_rate=1.0)
+
+    def test_frame_and_reference_validated(self) -> None:
+        with pytest.raises(TypeError, match="frame"):
+            Signal(samples=np.zeros(4), sampling_rate=1.0, frame="oops")
+        ref = Reference(symbols=np.zeros((2, 4)))
+        with pytest.raises(ValueError, match="different channels"):
+            Signal(
+                samples=np.zeros(8), sampling_rate=2.0, symbol_rate=1.0, reference=ref
+            )
+
+    @pytest.mark.gpu_only
+    def test_reference_device_matches_samples(self, xp) -> None:
+        ref = Reference(symbols=np.zeros(4, np.complex64))
+        with pytest.raises(ValueError, match="same device"):
+            Signal(
+                samples=xp.zeros(4, xp.complex64),
+                sampling_rate=1.0,
+                symbol_rate=1.0,
+                reference=ref,
+            )
+
+    def test_empty_coded_reference_prints(self) -> None:
+        from commkit.coding import LinearBlockCode
+
+        ref = Reference(
+            symbols=np.zeros(0, np.complex64),
+            bits=np.zeros(0, np.int8),
+            info_bits=np.zeros(0, np.int8),
+            code=LinearBlockCode.hamming(3),
+        )
+        sig = Signal(
+            samples=np.zeros(0, np.complex64),
+            sampling_rate=1.0,
+            symbol_rate=1.0,
+            reference=ref,
+        )
+        assert "Code block" in str(sig)
