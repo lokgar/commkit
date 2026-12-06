@@ -83,7 +83,7 @@ Ratios of new to 3.11.0 time on the reference machine (RTX 4070 Ti, Ryzen 7 7800
 - Simplifications: shared inline-CPR setup for `lms`/`rls`, `plot_filter_response` split into panels, `as_2d`/`restore_1d` at every SISO/MIMO promotion, dead helpers, parameters and shims removed.
 - Contract tests: builders for 12 more data functions (helpers included in the mutation and foreign-array checks), MIMO equalizer results, value-object scalar validation (83 cases), warnings allowed per row with a reason instead of globally.
 - `precision_trace` follows NumPy array functions and watches constructors and SciPy spectra; `transfer_trace` catches `tolist`, list uploads and copies inside library helpers, and lists scalar syncs. `TestDeviceReduction` covers every sample-rate plot.
-- `scripts/sanitize.sh` runs from any directory and covers DBP and `math`; benchmarks record into the running Python's directory and skip the Numba warm-up on smoke runs; `publish.yml` on `setup-uv@v5`; `bump-my-version` refuses a dirty tree.
+- `scripts/sanitize.sh` runs from any directory, covers DBP and `math`, kills a hung target after `SANITIZE_TIMEOUT` and reports it, keeps one log per target in `SANITIZE_LOGS` and reruns chosen files with `SANITIZE_FILES`; benchmarks record into the running Python's directory and skip the Numba warm-up on smoke runs; `publish.yml` on `setup-uv@v5`; `bump-my-version` refuses a dirty tree.
 
 ## [3.11.0] - 2026-11-24
 
