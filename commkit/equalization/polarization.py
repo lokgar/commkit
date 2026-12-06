@@ -408,13 +408,17 @@ class PolarizationTones:
     amplitude of tone ``f_j`` in received channel ``i`` is
     ``T[i, j] = J[i, j] · α_j``, with ``α_j`` the transmitted tone amplitude
     of stream ``j``.  The measured matrix of tone phasors is therefore
-    ``T = J · diag(α)``, and ``W = pinv(T)`` unmixes::
+    ``T = J · diag(α)``.  Its columns are scaled to unit norm, which removes
+    the tone amplitudes without a measurement on the data, and
+    ``W = pinv(T diag(1/‖T_j‖))`` unmixes::
 
-        W r = diag(1/α) · J^{-1} J s = diag(1/α) · s,
+        W r = diag(‖J_j‖ · e^{-j∠α_j}) · s,
 
-    which recovers each stream up to a complex scale ``1/α_j`` (removed by
-    ``correct_polarization(normalize=True)`` and the downstream CPR).  Each
-    tone labels its stream, so output row ``j`` is always the stream of
+    each stream at the amplitude it arrives with (``‖J_j‖ = 1``, its
+    transmitted amplitude, for a lossless channel, where ``W`` is unitary)
+    and a constant phase that the carrier recovery removes.  The output
+    stays in the input's units, and ``W`` seeds a butterfly equalizer at the
+    right scale.  Each tone labels its stream, so output row ``j`` is always the stream of
     ``tone_frequencies[j]``: there is no permutation ambiguity, unlike after
     blind equalization (see :func:`commkit.recovery.resolve_channel_permutation`).
 
@@ -606,7 +610,7 @@ def _estimate_tones(
         f_used = f_tones
 
     if track_bandwidth is None:
-        T = _tone_phasor_matrix(xw, f_used, sampling_rate)  # (C, K) complex128
+        T = _unit_columns(_tone_phasor_matrix(xw, f_used, sampling_rate), xp)
         # pinv covers the over-determined C > K case and equals the inverse
         # when square.
         W = xp.linalg.pinv(T)  # (K, C)
@@ -630,7 +634,7 @@ def _estimate_tones(
     grid_np, grid, grid_step = _inversion_grid(
         grid_step, track_bandwidth, sampling_rate, N, xp
     )
-    Tg = _tracked_jones(xw, h, f_used, grid_np, grid, sampling_rate)
+    Tg = _unit_columns(_tracked_jones(xw, h, f_used, grid_np, grid, sampling_rate), xp)
     Wg = _regularized_inverse(Tg, xp)
     G = int(grid_np.shape[0])
     logger.info(
@@ -763,6 +767,17 @@ def _tracked_jones(
     return xp.moveaxis(T_t[:, :, grid], 2, 0).astype(xp.complex128)  # (G, C, K)
 
 
+def _unit_columns(T: ArrayType, xp: Any) -> ArrayType:
+    """Tone-phasor matrices ``(..., C, K)`` with unit-norm columns.
+
+    Column ``j`` is ``J_j · α_j``: dividing by its norm removes the tone
+    amplitude ``|α_j|`` (and, at the edges of a track, the zero padding the
+    tracking filter averaged in), so the inverse is the channel's own.
+    """
+    norm = xp.linalg.norm(T, axis=-2, keepdims=True)
+    return T / xp.where(norm > 0, norm, 1.0)
+
+
 def _regularized_inverse(Tg: ArrayType, xp: Any) -> ArrayType:
     """Left inverses ``(G, K, C)`` of the ``(G, C, K)`` Jones stack.
 
@@ -784,7 +799,6 @@ def correct_polarization(
     how: PolarizationEstimate | PolarizationMethod | ArrayType,
     *,
     sampling_rate: float | None = None,
-    normalize: bool = True,
     trim_edges: bool = False,
 ) -> S:
     """Unmix polarizations: ``y[:, n] = W(n) · x[:, n]``.
@@ -803,11 +817,6 @@ def correct_polarization(
         Sampling rate in Hz, for a method ``how``.  Taken from the Signal;
         required for array input with a method.  A value that disagrees with
         the Signal raises.
-    normalize : bool, default True
-        Rescale each output row to the mean input power per channel, which
-        removes the tone-amplitude scale of a tone estimate and keeps the
-        library's power convention.  With ``trim_edges=True`` the power is
-        measured over the retained samples.
     trim_edges : bool, default False
         Drop the ``how.edge`` samples at each end, where a tracked estimate
         averaged in the zero padding of its tracking filter and leaves
@@ -820,7 +829,8 @@ def correct_polarization(
     ndarray or Signal
         Demultiplexed streams, ``(K, N)``: one row per transmitted stream,
         row ``j`` the stream of the estimate's ``tone_frequencies[j]``.  Same
-        complex dtype and device as the input.
+        complex dtype and device as the input, in the input's units: the
+        matrices are applied as given, never rescaled by a measured power.
 
     Raises
     ------
@@ -873,12 +883,6 @@ def correct_polarization(
         )
     valid = slice(guard, N - guard)
     demuxed = demuxed[:, valid]
-    if normalize:
-        x_kept = x[:, valid]
-        # Single-pass BLAS reduction - no full-record |x|² temporary.
-        p_in = xp.vdot(x_kept, x_kept).real / x_kept.size
-        p_out = xp.mean(xp.abs(demuxed) ** 2, axis=-1, keepdims=True)  # (K, 1)
-        demuxed = demuxed * xp.sqrt(p_in / xp.where(p_out > 0, p_out, 1.0))
     return inp.wrap(demuxed.astype(x.dtype, copy=False))
 
 

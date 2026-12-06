@@ -168,8 +168,8 @@ class TestApplyTaps:
         data = xp.ones(n, dtype=xp.complex64)
         sig = Signal(samples=data, sampling_rate=sps * 1e6, symbol_rate=1e6)
 
-        out_sig = equalization.apply_taps(sig, weights, normalize=False)
-        out_arr = equalization.apply_taps(data, weights, sps=sps, normalize=False)
+        out_sig = equalization.apply_taps(sig, weights)
+        out_arr = equalization.apply_taps(data, weights, sps=sps)
 
         assert isinstance(out_sig, Signal)
         assert out_sig.sampling_rate == 1e6
@@ -215,7 +215,6 @@ class TestApplyTaps:
             xp.asarray(x),
             xp.asarray(w),
             sps=sps,
-            normalize=False,
             pad_mode="zeros" if prefix is not None else pad_mode,
             samples_prefix=None if prefix is None else xp.asarray(prefix),
         )

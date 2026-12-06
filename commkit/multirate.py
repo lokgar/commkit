@@ -27,7 +27,6 @@ from ._array import require_finite, require_int
 from .backend import ArrayType, dispatch, to_device
 from .core._signal_input import S, SignalInput
 from .logger import logger
-from .math import normalize as _normalize
 
 __all__ = ["decimate", "decimate_to_symbol_rate", "resample", "upsample"]
 
@@ -37,7 +36,6 @@ def decimate_to_symbol_rate(
     *,
     sps: int | None = None,
     offset: int = 0,
-    normalize: bool | None = None,
 ) -> S:
     """Decimate an oversampled signal to the symbol rate by direct slicing.
 
@@ -57,41 +55,34 @@ def decimate_to_symbol_rate(
     offset : int, default 0
         Sampling phase in samples, ``0 <= offset < sps``, chosen at the eye
         center.
-    normalize : bool, optional
-        Rescale the output to unit average power ``mean(|x|²) = 1``.
-        Defaults to ``True`` for Signal input and ``False`` for arrays.
 
     Returns
     -------
     ndarray or Signal
-        Symbols at one sample per symbol, ``(..., ceil((N - offset) / sps))``.
+        Symbols at one sample per symbol, ``(..., ceil((N - offset) / sps))``,
+        in the input's units: after a matched filter at unit energy the
+        symbols of a normalized waveform are on the constellation's scale,
+        and the blocks that compare with a constellation fit its scale
+        themselves (:func:`~commkit.equalization.estimate_gain`).
     """
     inp = SignalInput(samples, "decimate_to_symbol_rate()")
     sps_int = inp.integer_sps(sps)
     offset = require_int(
         offset, "decimate_to_symbol_rate(): offset", low=0, high=sps_int - 1
     )
+    result = _decimate_to_symbol_rate_array(inp.samples, sps_int, offset)
     if inp.signal is None:
-        return inp.wrap(
-            _decimate_to_symbol_rate_array(
-                inp.samples, sps_int, offset, bool(normalize)
-            )
-        )
-    do_norm = True if normalize is None else normalize
-    result = _decimate_to_symbol_rate_array(inp.samples, sps_int, offset, do_norm)
+        return inp.wrap(result)
     return inp.wrap(result, sampling_rate=inp.symbol_rate())
 
 
 def _decimate_to_symbol_rate_array(
-    samples: ArrayType, sps: int, offset: int, normalize: bool
+    samples: ArrayType, sps: int, offset: int
 ) -> ArrayType:
     """Array-only direct symbol-rate decimation along the last axis."""
     logger.debug("Downsampling to symbols: sps=%s, offset=%s", sps, offset)
     arr, _, _ = dispatch(samples)
-    out = arr[..., offset::sps]
-    if normalize:
-        out = _normalize(out, mode="average_power", axis=-1)
-    return out
+    return arr[..., offset::sps]
 
 
 def upsample(

@@ -79,9 +79,7 @@ METADATA_PROPAGATION_TABLE = (
     MetadataCase(
         "symbol_rate_equalizer",
         ("sps", "symbol_rate"),
-        lambda sig, xp: equalization.apply_taps(
-            sig, _identity_taps(xp), normalize=False
-        ),
+        lambda sig, xp: equalization.apply_taps(sig, _identity_taps(xp)),
         1e6,
     ),
 )
@@ -245,9 +243,7 @@ class TestPipelineSPSValidation:
         [
             lambda sig, xp: multirate.decimate_to_symbol_rate(sig),
             lambda sig, xp: Rect().taps(sig.sps),
-            lambda sig, xp: equalization.apply_taps(
-                sig, _identity_taps(xp), normalize=False
-            ),
+            lambda sig, xp: equalization.apply_taps(sig, _identity_taps(xp)),
             lambda sig, xp: equalization.cma(sig, num_taps=5),
             lambda sig, xp: equalization.rde(sig, num_taps=5),
             lambda sig, xp: equalization.lms(sig, num_taps=5),
@@ -312,12 +308,8 @@ class TestPipelineSPSValidation:
         xpt.assert_array_equal(
             multirate.decimate_to_symbol_rate(samples, sps=2.0), samples[::2]
         )
-        actual = equalization.apply_taps(
-            samples, _identity_taps(xp), sps=2.0, normalize=False
-        )
-        expected = equalization.apply_taps(
-            samples, _identity_taps(xp), sps=2, normalize=False
-        )
+        actual = equalization.apply_taps(samples, _identity_taps(xp), sps=2.0)
+        expected = equalization.apply_taps(samples, _identity_taps(xp), sps=2)
         xpt.assert_array_equal(actual, expected)
 
     @pytest.mark.parametrize("sps", [0, -1, 1.5, float("nan"), float("inf")])

@@ -407,21 +407,6 @@ class TestAddPilotTone:
         ym = spectral.add_pilot_tone(mimo, sampling_rate=fs, frequency=30.0)
         assert ym.shape == mimo.shape
 
-    def test_renormalize_preserves_power(self, xp: Any) -> None:
-        """renormalize=True restores each channel's original mean power."""
-        fs = 100.0
-        mimo = xp.stack([self._signal(xp), 2 * self._signal(xp, seed=1)])
-        p_in = xp.mean(xp.abs(mimo) ** 2, axis=-1)
-        y = spectral.add_pilot_tone(
-            mimo,
-            sampling_rate=fs,
-            frequency=30.0,
-            power_ratio_db=-6.0,
-            renormalize=True,
-        )
-        p_out = xp.mean(xp.abs(y) ** 2, axis=-1)
-        assert bool(xp.allclose(p_in, p_out, rtol=1e-4))
-
     def test_invalid_frequency_raises(self, xp: Any) -> None:
         """Tone frequency outside (-fs/2, fs/2) raises ValueError."""
         fs = 100.0

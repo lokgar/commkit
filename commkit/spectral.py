@@ -195,7 +195,6 @@ def add_pilot_tone(
     sampling_rate: float | None = None,
     power_ratio_db: float | Sequence[float] = -15.0,
     phase_init: float = 0.0,
-    renormalize: bool = False,
 ) -> S:
     r"""Add a continuous-wave (CW) pilot tone to a baseband waveform.
 
@@ -234,16 +233,13 @@ def add_pilot_tone(
         a known phase reference; it appears as a constant offset in the
         recovered phase and is absorbed by the usual post-CPR ambiguity
         resolution.
-    renormalize : bool, default False
-        Rescale each channel after adding the tone so that its mean power
-        matches the input (keeping ``E[|x|²] = 1/sps``).  Otherwise the power
-        rises by the factor ``1 + 10^(PSR/10)``.
-
     Returns
     -------
     ndarray or Signal
         Samples with the pilot tone added, same shape, dtype and device as
-        the input.  The tones sit at
+        the input.  The power rises by the factor ``1 + 10^(PSR/10)``: the
+        data keep their power and the tone adds its own (rescale with
+        :func:`commkit.math.normalize` to fix a total power).  The tones sit at
         ``grid_frequency(frequency, sampling_rate=fs, num_samples=N)``, not at
         the requested values; pass that to the receiver.
 
@@ -358,22 +354,13 @@ def add_pilot_tone(
     amp = xp.sqrt(p_signal * psr_lin / p_tone)  # (C, 1)
     out = x + amp.astype(x.dtype) * tone  # (C, N)
 
-    if renormalize:
-        # Restore each channel to its original mean power (leave zero channels zero).
-        p_out = xp.mean(xp.abs(out) ** 2, axis=-1, keepdims=True)  # (C, 1)
-        safe = xp.where(p_out > 0, p_out, 1.0)
-        scale = xp.where(p_out > 0, xp.sqrt(p_signal / safe), 1.0)
-        out = out * scale.astype(x.dtype)
-
     f_log = f"{actual[0]:.3g} Hz" if scalar_input else f"{actual} Hz"
     psr_log = f"{psr_req[0]:.1f} dB" if scalar_power else f"{psr_req} dB"
     logger.info(
-        "add_pilot_tone: f_p=%s, PSR=%s, phase_init=%.3g rad, "
-        "renormalize=%s [C=%s, N=%s]",
+        "add_pilot_tone: f_p=%s, PSR=%s, phase_init=%.3g rad [C=%s, N=%s]",
         f_log,
         psr_log,
         phase_init,
-        renormalize,
         C,
         N,
     )

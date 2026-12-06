@@ -254,7 +254,6 @@ def apply_taps(
     weights: ArrayType,
     *,
     sps: int | None = None,
-    normalize: bool = True,
     input_norm_factor: float | np.ndarray | None = None,
     samples_prefix: ArrayType | None = None,
     pad_mode: str = "zeros",
@@ -282,14 +281,15 @@ def apply_taps(
     sps : int, optional
         Samples per symbol, an integer.  Taken from the Signal; required for
         array input.  A value that disagrees with the Signal raises.
-    normalize : bool, default True
-        Divide each channel of ``samples`` by its RMS first (unit mean
-        power), as the adaptive equalizers do.  ``False`` when the caller has already scaled the
-        input as in the run that produced ``weights``.
     input_norm_factor : float or array_like, optional
-        Normalization factor to divide by instead of measuring one (with
-        ``normalize=True``), typically ``EqualizerResult.input_norm_factor``
-        of the run that produced ``weights``.
+        Divide ``samples`` (and ``samples_prefix``) by this factor first:
+        the ``EqualizerResult.input_norm_factor`` of the run that produced
+        ``weights``, whose taps were learned on input divided by it.  A
+        ``float`` for SISO, ``(C,)`` for MIMO.  An exact known factor, so
+        another capture (vacuum noise for a calibration) goes through the
+        taps on the run's scale.  By default the taps are applied to the
+        samples as given, in their own units: nothing is measured or
+        rescaled.
     samples_prefix : array_like, optional
         Input samples that precede ``samples`` (e.g. the end of the previous
         record), at least ``num_taps // 2`` per channel: its last
@@ -333,7 +333,7 @@ def apply_taps(
     n_sym = N // sps
 
     _at_eq_norm = None
-    if normalize:
+    if input_norm_factor is not None:
         x, _at_eq_norm = _normalize_inputs(x, input_norm_factor=input_norm_factor)
 
     if weights.ndim != 3 or weights.shape[:2] != (C, C):
