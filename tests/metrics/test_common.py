@@ -1,6 +1,7 @@
 """Tests for the metrics' metrics of Signals and their input resolution (metrics/_common.py)."""
 
 import dataclasses
+import logging
 from typing import Any
 
 import numpy as np
@@ -163,13 +164,18 @@ class TestLowSNRScale:
         assert metrics.gmi(sig, noise_var=nv) == pytest.approx(true_gmi, rel=0.04)
         assert true_mi <= np.log2(1 + 10 ** (self.SNR_DB / 10)) + 0.01
 
-    def test_rotation_is_not_corrected(self, xp: Any) -> None:
+    def test_rotation_is_not_corrected(self, xp: Any, caplog: Any) -> None:
         """Only the gain's magnitude is used: a pi rotation stays an error,
-        |-s - n - s|^2 = 4 + nv, instead of being undone (SNR_DB)."""
+        |-s - n - s|^2 = 4 + nv, instead of being undone (SNR_DB), and each
+        metric warns about it."""
         sig, _, nv = self._rx(xp, Constellation.qam(16))
         flipped = sig.replace(samples=-sig.samples)
-        assert metrics.snr(flipped) == pytest.approx(-10 * np.log10(4 + nv), abs=0.15)
-        assert metrics.evm(flipped) == pytest.approx(100 * np.sqrt(4 + nv), rel=0.02)
+        with caplog.at_level(logging.WARNING, logger="commkit"):
+            snr = metrics.snr(flipped)
+            evm = metrics.evm(flipped)
+        assert snr == pytest.approx(-10 * np.log10(4 + nv), abs=0.15)
+        assert evm == pytest.approx(100 * np.sqrt(4 + nv), rel=0.02)
+        assert caplog.text.count("rotated against the reference") == 2
 
 
 class TestReferenceOnConstellation:

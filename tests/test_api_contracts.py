@@ -775,6 +775,14 @@ ROWS: list[Row] = [
         symbols=True,
     ),
     Row(
+        "commkit.metrics.quality.esn0",
+        METRIC,
+        call=lambda c, x: _a(
+            x, sampling_rate=FS, symbol_rate=RS, signal_band=0.3 * RS, nperseg=64
+        ),
+        conflict=FS_CONFLICT,
+    ),
+    Row(
         "commkit.metrics.quality.evm",
         METRIC,
         data=2,
