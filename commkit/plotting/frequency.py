@@ -43,7 +43,7 @@ def _plot_mm_autocorrelation(
     annotations: bool = True,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
-    ax=None,
+    ax: Any | None = None,
     show: bool = False,
     title: str = "FOE - Mengali-Morelli",
     max_points: int = 4000,
@@ -122,7 +122,7 @@ def _plot_mth_power_spectrum(
     quantity: str | None = None,
     label: str | None = None,
     annotations: bool = True,
-    ax=None,
+    ax: Any | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
     legend: bool | None = None,
@@ -182,7 +182,7 @@ def _plot_blockwise(
     legend: bool | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
-    ax=None,
+    ax: Any | None = None,
     show: bool = False,
     title: str = "Block-wise FOE",
     max_points: int = 4000,
@@ -277,7 +277,7 @@ def plot_frequency_offset_estimate(
     legend: bool | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
-    ax=None,
+    ax: Any | None = None,
     show: bool = False,
     title: str | None = None,
     max_points: int = 4000,
@@ -360,7 +360,7 @@ def plot_frequency_offset_estimate(
             f"{name}: a {type(estimate).__name__} draws {', '.join(_PANELS[kind])}, "
             f"got quantity={quantity!r}."
         )
-    common = dict(
+    common: dict[str, Any] = dict(
         quantity=quantity,
         label=label,
         legend=legend,

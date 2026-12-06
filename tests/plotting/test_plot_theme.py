@@ -172,22 +172,28 @@ class TestDeviceReduction:
     #: most 1000 rows (max_rows) of 256 bins (nperseg).
     LIMITS: dict[str, int] = {
         "constellation": 300 * 300,
+        "constellation channels": 300 * 300,
+        "constellation overlay": 300 * 300,
         "eye": 500 * 500,
+        #: At most 5000 traces of 2 sps + 1 samples.
+        "eye lines": 5000 * 17,
         "spectrogram": 1000 * 256,
     }
 
     @staticmethod
     def _cases(xp: Any, n: int) -> dict[str, Any]:
-        from commkit import plotting
+        from commkit import Constellation, generate, plotting
         from commkit.analysis import FrequencyDrift
         from commkit.equalization import EqualizerResult
         from commkit.frequency import (
             BlockwiseFrequencyEstimate,
             MengaliMorelliEstimate,
             MthPowerEstimate,
+            PilotSlopeEstimate,
         )
         from commkit.recovery import (
             BlockPhaseEstimate,
+            PilotInterpolationEstimate,
             PilotTone,
             PilotToneEstimate,
             PilotTonesEstimate,
@@ -206,6 +212,11 @@ class TestDeviceReduction:
         bits = xp.asarray(rng.integers(0, 2, n).astype(np.int8))
         value = xp.asarray([1.0, 2.0])
         fs = 1e9
+        pilots = np.arange(0, n, 64)  # a pilot every 64 symbols
+        taps = xp.asarray(rng.standard_normal((2, 2, 8)).astype(np.float32))
+        signal = generate(
+            Constellation.qam(16), num_symbols=n, symbol_rate=fs, rng=0, device="gpu"
+        )
         return {
             "trajectory": lambda: plotting.plot_carrier_phase_trajectory(phase),
             "block phase": lambda: plotting.plot_carrier_phase_estimate(
@@ -294,17 +305,69 @@ class TestDeviceReduction:
                     phase_trajectory=phase,
                 )
             ),
+            "pilot interpolation": lambda: plotting.plot_carrier_phase_estimate(
+                PilotInterpolationEstimate(
+                    value=phase, pilot_indices=pilots, pilot_phase=phase[:, pilots]
+                )
+            ),
+            "pilot slope": lambda: plotting.plot_frequency_offset_estimate(
+                PilotSlopeEstimate(
+                    value=value,
+                    weights=value,
+                    sampling_rate=fs,
+                    pilot_phase=phase[:, pilots],
+                    pilot_indices=pilots,
+                ),
+            ),
+            "channel correction": lambda: plotting.plot_channel_correction(
+                taps, noise_var=0.01
+            ),
             "constellation": lambda: plotting.plot_constellation(samples[0]),
+            "constellation channels": lambda: plotting.plot_constellation(samples),
+            "constellation overlay": lambda: plotting.plot_constellation(
+                signal, overlay_ideal=True, overlay_reference=True
+            ),
             "eye": lambda: plotting.plot_eye_diagram(real_wave, sps=8),
+            "eye lines": lambda: plotting.plot_eye_diagram(
+                real_wave, sps=8, kind="line"
+            ),
             "spectrogram": lambda: plotting.plot_spectrogram(
                 samples[0], sampling_rate=fs, nperseg=256
             ),
         }
 
+    @classmethod
+    def _draw(cls, xp: Any, n: int, case: str) -> Any:
+        """The drawing of ``case``; its analysis inputs computed beforehand,
+        so the recording sees only the plot."""
+        if case != "phase characterization":
+            return cls._cases(xp, n)[case]
+        from commkit import analysis, plotting
+        from commkit.analysis import IncrementSlope
+
+        fs = 1e9
+        rng = np.random.default_rng(0)
+        phi = xp.asarray(np.cumsum(rng.standard_normal((2, n)), axis=-1) * 1e-2)
+        drift_phase, _ = analysis.separate_drift_phase_noise(
+            phi, sampling_rate=fs, cutoff=1e7
+        )
+        drift = analysis.frequency_drift(drift_phase, sampling_rate=fs)
+        linewidth = analysis.estimate_linewidth(phi, IncrementSlope(), sampling_rate=fs)
+        allan = analysis.allan_deviation(drift.df, sampling_rate=fs)
+        return lambda: plotting.plot_carrier_phase_characterization(
+            phi,
+            drift=drift,
+            linewidth=linewidth,
+            allan=allan,
+            sampling_rate=fs,
+            drift_phase=drift_phase,
+        )
+
     @pytest.mark.gpu_only
     @pytest.mark.parametrize(
         "case",
         [
+            "phase characterization",
             "trajectory",
             "block phase",
             "decomposition",
@@ -315,12 +378,18 @@ class TestDeviceReduction:
             "timing",
             "pilot tone",
             "pilot tones",
+            "pilot interpolation",
+            "pilot slope",
+            "channel correction",
             "waveform",
             "psd",
             "llr distribution",
             "equalizer",
             "constellation",
+            "constellation channels",
+            "constellation overlay",
             "eye",
+            "eye lines",
             "spectrogram",
         ],
     )  # fmt: skip
@@ -329,7 +398,7 @@ class TestDeviceReduction:
 
         limit = self.LIMITS.get(case, self.TRACE)
         for n in self.LENGTHS:
-            draw = self._cases(xp, n)[case]
+            draw = self._draw(xp, n, case)
             with recording() as copies:
                 draw()
             plt.close("all")

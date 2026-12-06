@@ -303,7 +303,7 @@ def plot_constellation(
             else to_device(xp_ref.unique(ref), "cpu")
         )
 
-        def _scatter_source(axis, symbols):
+        def _scatter_source(axis: Any, symbols: Any) -> None:
             axis.scatter(
                 symbols.real,
                 symbols.imag,

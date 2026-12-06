@@ -13,6 +13,7 @@ import matplotlib.font_manager as fm
 import matplotlib.pyplot as plt
 import numpy as np
 
+from .._array import as_2d
 from ..backend import _to_host, get_array_module
 from ..logger import logger
 
@@ -231,7 +232,11 @@ def _density_image(h: np.ndarray) -> np.ndarray:
     return np.ma.masked_less_equal(h, 1e-6 * float(np.max(h)) if h.size else 0.0)
 
 
-def _get_axis(ax):
+# What a plot returns when not shown: ``(fig, ax)`` or ``(fig, axes)``.
+_Result = TypeVar("_Result", bound=tuple[Any, Any])
+
+
+def _get_axis(ax: Any) -> tuple[Any, Any]:
     """Return ``(fig, axi)`` for one ``Axes``, creating them when needed.
 
     With ``ax=None`` a new 1x1 figure at the theme's default size is
@@ -247,7 +252,9 @@ def _get_axis(ax):
     return fig, axi
 
 
-def _select(quantity, choices, **single_only) -> tuple[str, ...]:
+def _select(
+    quantity: str | None, choices: tuple[str, ...], **single_only: Any
+) -> tuple[str, ...]:
     """Panels a multi-panel plot draws: all ``choices``, or the one ``quantity``.
 
     Raises ``ValueError`` for a ``quantity`` not in ``choices``, and for an
@@ -266,7 +273,7 @@ def _select(quantity, choices, **single_only) -> tuple[str, ...]:
     return (quantity,)
 
 
-def _panel_grid(ax, rows: int, cols: int):
+def _panel_grid(ax: Any, rows: int, cols: int) -> tuple[Any, np.ndarray]:
     """Return ``(fig, axes)``, ``axes`` a ``(rows, cols)`` object array.
 
     With ``ax=None`` a new figure: one Axes at the theme's default size for a
@@ -291,7 +298,9 @@ def _panel_grid(ax, rows: int, cols: int):
     return fig, axes
 
 
-def _series_label(label, part=None, default=None):
+def _series_label(
+    label: str | None, part: str | None = None, default: str | None = None
+) -> str | None:
     """Legend entry of one curve: ``label`` prefixed to ``part``.
 
     ``part`` names the curve within the plot (a channel, a bit, a tap) and
@@ -302,7 +311,14 @@ def _series_label(label, part=None, default=None):
     return part or default
 
 
-def _finish(result, show: bool, *, xlim=None, ylim=None, legend=None):
+def _finish(
+    result: _Result,
+    show: bool,
+    *,
+    xlim: tuple[float, float] | None = None,
+    ylim: tuple[float, float] | None = None,
+    legend: bool | None = None,
+) -> _Result | None:
     """Show-or-return: call ``plt.show()`` and return ``None``, or return ``result``.
 
     ``result`` is whatever the caller wants returned when ``show=False``
@@ -454,26 +470,25 @@ def _square_figsize(n: int = 1) -> tuple[float, float]:
     return (h * n, h * n)
 
 
-def _decimate_minmax(
-    x: np.ndarray, y: np.ndarray, max_points: int = 4000
-) -> tuple[np.ndarray, np.ndarray]:
+def _decimate_minmax(x: Any, y: Any, max_points: int | None = 4000) -> tuple[Any, Any]:
     """Down-sample a line for fast plotting while preserving its envelope.
 
-    Buckets the data and keeps both the minimum and the maximum of each
-    bucket (in x order), so sharp features (spectral peaks, window edges,
-    glitches) survive, unlike plain striding.  Matplotlib renders every vertex, so for
-    long oversampled records (N ≳ 10⁵) plotting the raw trace is the dominant
-    cost; reducing to a few thousand points is visually identical but orders of
-    magnitude faster.
+    Cuts the data into at most ``max_points // 2`` buckets of equal width
+    (the last one shorter) and keeps the minimum and the maximum of each,
+    in x order, so sharp features (spectral peaks, window edges, glitches)
+    survive, unlike plain striding, and no sample is left out.  Matplotlib
+    renders every vertex, so for long oversampled records (N ≳ 10⁵)
+    plotting the raw trace is the dominant cost; reducing to a few thousand
+    points is visually identical but orders of magnitude faster.
 
     Parameters
     ----------
     x, y : ndarray
         1-D arrays of equal length, on one device (NumPy or CuPy): a GPU
         trace is reduced there, so only the plotted points are transferred.
-    max_points : int, default 4000
-        Approximate cap on the number of plotted points.  Returned length is
-        ``≈ max_points`` (``2`` per bucket).  Pass ``<= 0`` to disable.
+    max_points : int or None, default 4000
+        Cap on the number of plotted points (``2`` per bucket, at most
+        ``max_points + 2`` in all); ``None`` or ``<= 0`` disables it.
 
     Returns
     -------
@@ -483,14 +498,19 @@ def _decimate_minmax(
     """
     xp = get_array_module(y)
     n = len(y)
-    if max_points <= 0 or n <= max_points:
+    if max_points is None or max_points <= 0 or n <= max_points:
         return x, y
 
-    n_buckets = max(1, max_points // 2)
-    bucket = n // n_buckets
-    trimmed = n_buckets * bucket
-    yr = y[:trimmed].reshape(n_buckets, bucket)
-    xr = x[:trimmed].reshape(n_buckets, bucket)
+    width = -(-n // max(1, max_points // 2))  # ceil
+    n_buckets = -(-n // width)
+    pad = n_buckets * width - n
+    if pad:
+        # Repeat the last point into the short bucket: its extrema and their
+        # first positions are unchanged.
+        x = xp.concatenate([x, xp.repeat(x[-1:], pad)])
+        y = xp.concatenate([y, xp.repeat(y[-1:], pad)])
+    yr = y.reshape(n_buckets, width)
+    xr = x.reshape(n_buckets, width)
 
     rows = xp.arange(n_buckets)
     i_min = yr.argmin(axis=1)
@@ -504,33 +524,35 @@ def _decimate_minmax(
     y_out[0::2] = xp.where(first_is_min, yr[rows, i_min], yr[rows, i_max])
     x_out[1::2] = xp.where(first_is_min, xr[rows, i_max], xr[rows, i_min])
     y_out[1::2] = xp.where(first_is_min, yr[rows, i_max], yr[rows, i_min])
-
-    if trimmed < n:  # keep the tail the reshape dropped
-        x_out = xp.concatenate([x_out, x[trimmed:]])
-        y_out = xp.concatenate([y_out, y[trimmed:]])
     return x_out, y_out
 
 
 def _device_channels(a: Any) -> Any:
     """``a`` as a 2-D array on its own device, ``(N,)`` promoted to ``(1, N)``."""
-    xp = get_array_module(a)
-    a = xp.asarray(a)
-    return a[None, :] if a.ndim == 1 else a
+    return as_2d(get_array_module(a).asarray(a))[0]
 
 
 def _trace(
-    y: Any, max_points: int, *, x0: float = 0.0, dx: float = 1.0, x: Any = None
+    y: Any,
+    max_points: int | None,
+    *,
+    x0: float = 0.0,
+    dx: float = 1.0,
+    x: Any = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Host points of the 1-D trace ``y`` (on any device), ready to draw.
 
     The abscissa is ``x0 + dx * index``, or ``x`` on ``y``'s device.  A trace
-    longer than ``max_points`` is reduced to its min/max envelope
-    (:func:`_decimate_minmax`) on its device, so only the drawn points are
-    transferred.
+    longer than ``max_points`` (``None`` or ``<= 0``: no limit) is reduced to
+    its min/max envelope (:func:`_decimate_minmax`) on its device, so only
+    the drawn points are transferred.
     """
     xp = get_array_module(y)
+    n = y.shape[-1]
     if x is None:
-        x = xp.arange(y.shape[-1], dtype=np.float64) * dx + x0
+        if max_points is None or max_points <= 0 or n <= max_points:
+            return np.arange(n) * dx + x0, _to_host(y)
+        x = xp.arange(n, dtype=np.float64) * dx + x0
     x, y = _decimate_minmax(x, y, max_points)
     return _to_host(x), _to_host(y)
 
@@ -635,18 +657,13 @@ class _SIAxisFormatter(mpl.ticker.Formatter):
         return text.replace("-", "\N{MINUS SIGN}") + self._suffix
 
 
-def _set_eng_formatter(ax, which: str) -> None:
+def _set_eng_formatter(ax: Any, which: str) -> None:
     """Show an axis in SI-prefixed units: the prefix in the axis label's
     ``[unit]``, plain numbers on the ticks (see :class:`_SIAxisFormatter`)."""
     if which in ("x", "both"):
         ax.xaxis.set_major_formatter(_SIAxisFormatter())
     if which in ("y", "both"):
         ax.yaxis.set_major_formatter(_SIAxisFormatter())
-
-
-def _as_channels(arr) -> np.ndarray:
-    """Bring to CPU and promote ``(N,)`` -> ``(1, N)``."""
-    return np.atleast_2d(_to_host(arr))
 
 
 _R = TypeVar("_R")
