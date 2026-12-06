@@ -32,7 +32,7 @@ import importlib as _importlib
 from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any as _Any
 
-__version__ = "3.11.0"
+__version__ = "3.12.0"
 
 from .backend import PrecisionWarning
 from .core import (
