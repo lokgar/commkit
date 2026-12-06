@@ -28,9 +28,9 @@ from functools import cached_property
 
 import numpy as np
 
-from .._array import require_int
+from .._array import require_finite, require_int
 from ..backend import ArrayType, dispatch, to_device
-from .base import _CODECS, _Code, _Codec, _Decoded, _numba
+from .base import _CODECS, _Code, _Codec, _Decoded, _numba_trellis
 from .convolutional import _Trellis, _trellis
 
 __all__ = ["TurboCode", "TurboIterations"]
@@ -160,9 +160,11 @@ class TurboIterations:
     Parameters
     ----------
     max_iterations : int, default 8
-        Most full iterations (both decoders).  A block stops after the first
-        iteration in which both decoders take the same hard decision on
-        every information bit; the result's ``iterations`` holds the count.
+        Most full iterations (both decoders); the result's ``iterations``
+        holds the count run.
+    early_stop : bool, default True
+        Stop a block after the first iteration from the second on in which
+        both decoders take the same hard decision on every information bit.
     method : {"maxlog", "exact"}, default "maxlog"
         Max-log-MAP constituents, or log-MAP (exact log-sum-exp), as in
         :func:`commkit.mapping.compute_llr`.
@@ -174,15 +176,20 @@ class TurboIterations:
     max_iterations: int = 8
     method: str = "maxlog"
     scale: float | None = None
+    early_stop: bool = True
 
     def __post_init__(self) -> None:
         it = self.max_iterations
         require_int(it, "max_iterations", low=1)
+        if not isinstance(self.early_stop, bool):
+            raise TypeError(
+                f"early_stop must be a bool, got {type(self.early_stop).__name__}."
+            )
         if self.method not in ("maxlog", "exact"):
             raise ValueError(
                 f"method must be 'maxlog' or 'exact', got {self.method!r}."
             )
-        if self.scale is not None and not 0 < self.scale <= 1:
+        if self.scale is not None and require_finite(self.scale, "scale", low=0.0) > 1:
             raise ValueError(f"scale must be in (0, 1], got {self.scale}.")
 
 
@@ -190,7 +197,7 @@ def _encode(code: TurboCode, bits: ArrayType) -> ArrayType:
     _, xp, _ = dispatch(bits)
     host = np.ascontiguousarray(to_device(bits, "cpu"), dtype=np.int8)
     out = np.empty((host.shape[0], code.n), dtype=np.int8)
-    _numba().turbo_encode(
+    _numba_trellis().turbo_encode(
         host, code.interleaver, _RSC.next, _RSC.outputs, _RSC.tail, out
     )
     return to_device(out, "cpu" if xp is np else "gpu")
@@ -208,9 +215,9 @@ def _decode(code: TurboCode, llrs: ArrayType, method: TurboIterations) -> _Decod
     bits = np.empty((rows, code.k), dtype=np.int8)
     app = np.empty((rows, code.n), dtype=np.float32)
     used = np.empty(rows, dtype=np.int32)
-    _numba().turbo_decode(
+    _numba_trellis().turbo_decode(
         host, code.interleaver, _RSC.next, _RSC.outputs, _RSC.tail, method.max_iterations,
-        method.method == "exact", scale, bits, app, used,
+        method.early_stop, method.method == "exact", scale, bits, app, used,
     )  # fmt: skip
     device = "cpu" if xp is np else "gpu"
     return _Decoded(

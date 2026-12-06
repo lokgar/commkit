@@ -269,6 +269,15 @@ class TestShaping:
         expected = np.exp(-0.1 * levels**2.0)
         np.testing.assert_allclose(s.pmf, expected / expected.sum())
 
+    def test_unipolar_prior_collapsed_on_the_origin_raises(self) -> None:
+        """Unipolar PAM puts a level at 0; a nu so large that it takes all
+        the probability leaves no power to normalize (it divided by zero)."""
+        assert Constellation.pam(4, unipolar=True).shaped(nu=1.0).power() == (
+            pytest.approx(1.0)
+        )
+        with pytest.raises(ValueError, match="origin"):
+            Constellation.pam(4, unipolar=True).shaped(nu=1000.0)
+
     @pytest.mark.parametrize(
         "kwargs", [dict(), dict(nu=0.1, entropy=3.0), dict(nu=-1.0), dict(entropy=5.0)]
     )

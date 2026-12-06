@@ -175,9 +175,7 @@ def _prepare_sequential(
     )
     if state is None:
         x = np.ascontiguousarray(
-            _build_padded_samples(
-                samples_np, lead, pad_right, None, pad_mode, None, sps
-            )
+            _build_padded_samples(samples_np, lead, pad_right, None, pad_mode, None)
         )
         real_end = lead + n_new
     else:

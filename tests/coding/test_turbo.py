@@ -118,6 +118,22 @@ class TestDecoding:
         assert failed.mean() > 0.5
         assert np.median(to_device(res.iterations, "cpu")[failed]) == 8
 
+    def test_early_stop_toggle_and_second_iteration(self, xp: Any) -> None:
+        """Noiseless frames agree after one iteration already, yet stop only
+        after the second (the first one's decoders share little more than
+        the systematic LLRs); ``early_stop=False`` runs every iteration."""
+        code = TurboCode.lte(104)
+        u, _, llrs = self._llrs(code, 8.0, 8, xp, seed=3)
+        res = decode(llrs, code=code)
+        assert bool(xp.all(res.bits == u))
+        np.testing.assert_array_equal(to_device(res.iterations, "cpu"), 2)
+        full = decode(
+            llrs, code=code, method=TurboIterations(max_iterations=5, early_stop=False)
+        )
+        np.testing.assert_array_equal(to_device(full.iterations, "cpu"), 5)
+        with pytest.raises(TypeError, match="early_stop"):
+            TurboIterations(early_stop=1)
+
     def test_soft_output_in_failing_frames(self, xp: Any, xpt: Any) -> None:
         """At Es/N0 = -6 dB most frames fail; the systematic LLRs still give
         the decisions (the second decoder's, deinterleaved)."""

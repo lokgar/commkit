@@ -19,21 +19,26 @@ from typing import Any
 import numpy as np
 
 from ... import _fft
-from ..._array import as_2d, broadcast_channels, freeze_host, require_finite
+from ..._array import (
+    as_2d,
+    broadcast_channels,
+    freeze_host,
+    require_finite,
+    require_integer_sps,
+    restore_1d,
+)
 from ..._constants import SPEED_OF_LIGHT as _SPEED_OF_LIGHT
 from ..._dispersion import (
     beta2_length,
     spread_samples,
 )
+from ..._peaks import parabolic_peak_offset
 from ..._value import _Record, _Value
 from ...backend import ArrayType, _to_host, dispatch, to_device
-from ...core._signal_input import (
-    SignalInput,
-    require_integer_sps,
-)
+from ...core._signal_input import SignalInput
 from ...core.signal import Signal
 from ...logger import logger
-from ...math import _next_pow2, _phasor
+from ...math import _derotate, _next_pow2, _phasor
 
 __all__ = [
     "ChromaticDispersionEstimate",
@@ -63,9 +68,8 @@ class ClockToneScan:
     function of the trial ``β₂L`` that sum is a Fourier transform of
     ``P(f)``, so all candidates are scanned by one zero-padded inverse FFT,
     whose estimate is the centroid of the peak's lobe above half its
-    maximum.  The correlation at
-    ``-R_s`` adds a second, conjugate scan, and the channels add in power,
-    so the tone's fading on one polarization (PMD) is covered by the other.
+    maximum.  The channels add in power, so the tone's fading on one
+    polarization (PMD) is covered by the other.
 
     Parameters
     ----------
@@ -173,8 +177,12 @@ class QuadraticPhaseFit(_Value):
     transmitted symbols, ``H(f) ∝ Σ_b Y_b(f) D_b*(f)`` over FFT blocks
     ``b`` of the record (``D`` the symbols at the sampling rate, zeros
     between them), each block first rotated onto the others by its common
-    phase, so laser phase noise and a small frequency offset do not cancel
-    the average.  Dispersion makes the phase of ``H`` quadratic,
+    phase, so laser phase noise does not cancel the average.  A frequency
+    offset shifts ``Y`` against ``D`` and decorrelates them from about a
+    tenth of a bin; it is found first, within ``search_band``, as the bin
+    shift at which the products of neighbouring bins, ``Y(f) Y*(f - Δf)``
+    against ``D(f) D*(f - Δf)`` (free of the blocks' common phase), add up
+    over the blocks, refined between bins, and removed.  Dispersion makes the phase of ``H`` quadratic,
     ``-β₂L ω²/2``, so the phase between neighbouring bins,
     ``∠ H(f + Δf) H*(f)``, is linear in frequency with slope ``-β₂L·Δω``:
     a weighted line fit gives ``β₂L``, with no phase unwrapping.  The pulse
@@ -198,6 +206,11 @@ class QuadraticPhaseFit(_Value):
         bins, ``β₂L·ω·Δω``, stays below 0.8π over the whole band; a second
         pass uses the smallest blocks that keep it so over the signal's band
         at the first estimate, which average the most blocks.
+    search_band : float, default 5e9
+        Half-width in Hz of the search for the frequency offset between the
+        signal and the known symbols (transmitter laser against local
+        oscillator: ±2.5 GHz each in ITU-T G.698.2); 0 skips it, for a
+        record whose offset is already removed.
 
     Notes
     -----
@@ -213,12 +226,16 @@ class QuadraticPhaseFit(_Value):
 
     symbols: np.ndarray | None = None
     max_dispersion_ps_nm: float = 40000.0
+    search_band: float = 5e9
 
     def __post_init__(self) -> None:
         require_finite(
             self.max_dispersion_ps_nm,
             "QuadraticPhaseFit: max_dispersion_ps_nm",
             low=0.0,
+        )
+        require_finite(
+            self.search_band, "QuadraticPhaseFit: search_band", low=0.0, inclusive=True
         )
         if self.symbols is not None:
             symbols = freeze_host(self, "symbols", self.symbols)
@@ -354,26 +371,22 @@ def _clock_tone(
     num_blocks = n // nfft
     blocks = x[:, : num_blocks * nfft].reshape(num_ch, num_blocks, nfft)
     Y = xp.fft.fftshift(_fft.fft(blocks, axis=-1), axes=-1)
-    # Correlations at +R_s and -R_s, summed over the blocks, on unwrapped
-    # bin pairs only: a circular shift would fold in the other cyclic
-    # frequency, whose scan peaks at the opposite dispersion.
-    plus = xp.zeros((num_ch, nfft), dtype=Y.dtype)
-    minus = xp.zeros((num_ch, nfft), dtype=Y.dtype)
-    plus[:, m:] = xp.sum(Y[..., m:] * xp.conj(Y[..., :-m]), axis=1)
-    minus[:, :-m] = xp.sum(Y[..., :-m] * xp.conj(Y[..., m:]), axis=1)
+    # Coherently align each block's clock-tone phase (exp(j 2π b · nfft · R_s / f_s))
+    # before summing across blocks, so non-dyadic f_s / R_s do not cancel.
+    b = xp.arange(num_blocks, dtype=xp.float64)
+    turns = b * (nfft * (symbol_rate / sampling_rate))
+    rot = _phasor(-2.0 * np.pi * (turns - xp.round(turns)), Y.dtype, xp)[None, :, None]
+    # Correlate unwrapped +R_s bin pairs only (a circular shift would fold in
+    # the conjugate frequency, whose scan peaks at the opposite dispersion).
+    plus = xp.sum(Y[..., m:] * xp.conj(Y[..., :-m]) * rot, axis=1)
     size = nfft * _SCAN_PADDING
-    k = xp.arange(size, dtype=xp.float64)
-    # Bin k sits at frequency (k - nfft/2) fs/nfft; undo that offset (the
-    # phase in float64, the phasor in the spectra's precision).
-    shift = _phasor(-np.pi * k * (nfft / size), Y.dtype, xp)
-    scan_plus = _fft.ifft(plus, n=size, axis=-1) * shift
-    scan_minus = _fft.fft(minus, n=size, axis=-1) * xp.conj(shift)
-    metric = xp.sum(xp.abs(scan_plus) ** 2 + xp.abs(scan_minus) ** 2, axis=0)
+    scan = _fft.ifft(plus, n=size, axis=-1)
+    metric = xp.sum(xp.abs(scan) ** 2, axis=0)
     metric_cpu = _to_host(metric, np.float64)
     lag = np.arange(size)
     lag[lag >= size // 2] -= size
     tau = lag * nfft / (size * sampling_rate)  # s: β₂L·Ω
-    omega_s = 2.0 * np.pi * m * sampling_rate / nfft
+    omega_s = 2.0 * np.pi * symbol_rate
     beta = tau / omega_s
     lam = wavelength_nm * 1e-9
     ps_nm = -beta * 2.0 * np.pi * _SPEED_OF_LIGHT / lam**2 / 1e-3
@@ -494,6 +507,50 @@ def _fourth_moment(
     )
 
 
+def _frequency_offset(
+    x: ArrayType,
+    known: ArrayType,
+    nfft: int,
+    sampling_rate: float,
+    search_band: float,
+    xp: Any,
+) -> float:
+    """Frequency offset of ``x`` against the known samples, in Hz.
+
+    The bin shift ``k`` within ``search_band`` maximizing
+    ``Σ_f |Σ_b U_b(f + k) V_b*(f)|`` over all channels, with
+    ``U(f) = Y(f) Y*(f - 1)`` and ``V(f) = D(f) D*(f - 1)``: their product
+    is ``|D(f) D(f - 1)|²`` times the slowly turning dispersion phase step
+    at the right shift (the blocks' common phase cancels), a sum of random
+    phases at any other.  Refined between bins by a parabola through the
+    peak and its neighbours.
+    """
+    num_ch, n = x.shape
+    num_blocks = n // nfft
+    shape = (num_ch, num_blocks, nfft)
+    Y = _fft.fft(x[:, : num_blocks * nfft].reshape(shape))
+    D = _fft.fft(known[:, : num_blocks * nfft].reshape(shape))
+    U = Y * xp.conj(xp.roll(Y, 1, axis=-1))
+    V_conj = xp.conj(D * xp.conj(xp.roll(D, 1, axis=-1)))
+    bin_hz = sampling_rate / nfft
+    k_max = min(math.ceil(search_band / bin_hz) + 1, nfft // 2 - 1)
+    shifts = range(-k_max, k_max + 1)
+    metric = xp.stack(
+        [
+            xp.sum(xp.abs(xp.sum(xp.roll(U, -k, axis=-1) * V_conj, axis=1)))
+            for k in shifts
+        ]
+    )
+    metric = _to_host(metric, np.float64)
+    i = int(np.argmax(metric))
+    delta = 0.0
+    if 0 < i < metric.size - 1:
+        delta = float(
+            parabolic_peak_offset(metric[i - 1], metric[i], metric[i + 1], np)
+        )
+    return (shifts[i] + delta) * bin_hz
+
+
 def _quadratic_phase_pass(
     x: ArrayType, known: ArrayType, nfft: int, sampling_rate: float, xp: Any
 ) -> tuple[float, float, np.ndarray, np.ndarray]:
@@ -578,6 +635,13 @@ def _quadratic_phase(
             f"known symbols for max_dispersion_ps_nm={method.max_dispersion_ps_nm!r}; "
             f"there are {n}."
         )
+    if method.search_band > 0.0:
+        offset = _frequency_offset(
+            x, known, nfft, sampling_rate, method.search_band, xp
+        )
+        logger.debug("QuadraticPhaseFit: frequency offset %.4g Hz", offset)
+        ramp = (2.0 * np.pi * offset / sampling_rate) * xp.arange(n, dtype=xp.float64)
+        x = _derotate(x, ramp)
     b2l, band_edge, freq, delay = _quadratic_phase_pass(
         x, known, nfft, sampling_rate, xp
     )
@@ -725,4 +789,4 @@ def _estimate_chromatic_dispersion(
         lam,
     )
     out = xp.full((x2.shape[0],), value, dtype=xp.float64)
-    return dataclasses.replace(est, value=out[0] if was_1d else out)
+    return dataclasses.replace(est, value=restore_1d(was_1d, out))

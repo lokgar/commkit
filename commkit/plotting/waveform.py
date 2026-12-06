@@ -2,9 +2,7 @@
 
 from typing import Any
 
-import numpy as np
-
-from ..backend import ArrayType, _to_host, dispatch
+from ..backend import ArrayType, dispatch
 from ..core._signal_input import SignalInput
 from ..core.signal import Signal
 from ..logger import logger
@@ -12,6 +10,7 @@ from .theme import (
     _draw_channels,
     _finish,
     _set_eng_formatter,
+    _trace,
 )
 
 __all__ = ["plot_time_domain"]
@@ -59,7 +58,7 @@ def plot_time_domain(
         into ``max_points // 2`` buckets and each bucket is drawn as its
         minimum and maximum, computed on the input's device before the
         transfer.  At screen resolution this looks like the full trace.
-        ``None`` draws every sample.
+        ``None`` (or ``<= 0``) draws every sample.
     ax : matplotlib.axes.Axes, optional
         Axes to draw on; ``None`` creates a figure.
     title : str or None, default "Waveform"
@@ -85,8 +84,7 @@ def plot_time_domain(
     inp = SignalInput(samples, "plot_time_domain()")
     x = inp.samples
     sampling_rate = inp.sampling_rate(sampling_rate)
-    if inp.signal is not None:
-        sps = inp.sps(sps)
+    sps = inp.sps(sps, required=False)
     if num_symbols is not None and sps is None:
         raise ValueError("plot_time_domain(): num_symbols requires sps.")
     logger.debug("Generating time-domain plot.")
@@ -113,7 +111,7 @@ def plot_time_domain(
             else [(None, view)]
         )
         for component, part in parts:
-            t, y = _envelope(part, sampling_rate, max_points, xp)
+            t, y = _trace(part, max_points, dx=1.0 / sampling_rate)
             line_label = (
                 f"{label} {component}" if label and component else (label or component)
             )
@@ -129,31 +127,3 @@ def plot_time_domain(
     return _finish(
         _draw_channels(x, ax, title, draw), show, xlim=xlim, ylim=ylim, legend=legend
     )
-
-
-def _envelope(
-    y: Any, sampling_rate: float, max_points: int | None, xp: Any
-) -> tuple[np.ndarray, np.ndarray]:
-    """Host time axis and values to draw.
-
-    The samples, or their min/max envelope when there are more than
-    ``max_points``.
-
-    About ``max_points // 2`` buckets of equal width (the last one shorter)
-    each contribute their minimum and maximum at the bucket's start time,
-    reduced on the device, so no sample is left out of the envelope.
-    """
-    n = int(y.shape[-1])
-    if max_points is None or n <= max_points:
-        return np.arange(n) / sampling_rate, _to_host(y)
-    width = -(-n // max(1, max_points // 2))  # ceil
-    full = n // width
-    blocks = y[: full * width].reshape(full, width)
-    lo, hi = [blocks.min(axis=1)], [blocks.max(axis=1)]
-    if full * width < n:
-        tail = y[full * width :]
-        lo.append(tail.min()[None])
-        hi.append(tail.max()[None])
-    env = xp.stack([xp.concatenate(lo), xp.concatenate(hi)], axis=1).ravel()
-    starts = np.arange(env.shape[0] // 2) * width
-    return np.repeat(starts, 2) / sampling_rate, _to_host(env)

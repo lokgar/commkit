@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .._array import require_int
 from ..backend import ArrayType, dispatch
 from ..logger import logger
 from ._common import (
@@ -54,8 +55,7 @@ class ViterbiViterbi:
     cycle_slip: CycleSlip | None = None
 
     def __post_init__(self) -> None:
-        if self.block_size < 1:
-            raise ValueError(f"block_size must be >= 1, got {self.block_size}.")
+        require_int(self.block_size, "ViterbiViterbi: block_size", low=1)
 
 
 def _warn_small_qam_block(
@@ -118,6 +118,6 @@ def _viterbi_viterbi(
     return BlockPhaseEstimate(
         value=phi_full,
         block_centers=np.arange(N_blocks, dtype=np.float64) * block_size
-        + block_size / 2,
+        + (block_size - 1) / 2,
         block_phase=phi_u,
     )

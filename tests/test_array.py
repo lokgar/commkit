@@ -24,13 +24,14 @@ class TestValidationHelpers:
         arr_c = _array.validate_array(xp.array([1, 2], dtype=float), complex_only=True)
         assert xp.iscomplexobj(arr_c)
 
-        with pytest.raises(ValueError, match="Expected numeric array"):
+        # A wrong type raises TypeError (AGENTS.md errors rule).
+        with pytest.raises(TypeError, match="Expected numeric array"):
             _array.validate_array("not an array")
 
-        with pytest.raises(ValueError, match="Expected numeric array"):
+        with pytest.raises(TypeError, match="Expected numeric array"):
             _array.validate_array(np.array(["a", "b"]))
 
-        with pytest.raises(ValueError, match="Expected numeric array for x"):
+        with pytest.raises(TypeError, match="x must be an array, got None"):
             _array.validate_array(None, name="x")
 
     def test_validate_array_complex_only(self, xp, xpt):

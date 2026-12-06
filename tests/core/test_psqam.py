@@ -183,9 +183,12 @@ class TestGeneratePSQAM:
     def test_psqam_ber_computable(self, xp: Any) -> None:
         """BER is computable end-to-end with resolved symbols and bits."""
         sig = generate(
-            Constellation.qam(16).shaped(nu=0.5), num_symbols=5000, symbol_rate=32e9
+            Constellation.qam(16).shaped(nu=0.5),
+            num_symbols=5000,
+            symbol_rate=32e9,
+            device="cpu" if xp is np else "gpu",
         )
-        noisy = apply_awgn(xp.asarray(sig.samples), esn0_db=20.0, sps=1)
+        noisy = apply_awgn(sig.samples, esn0_db=20.0, sps=1)
         sig = sig.replace(samples=noisy)
         ber_val = metrics.ber(multirate.decimate_to_symbol_rate(sig))
         assert 0.0 <= ber_val <= 1.0
@@ -204,9 +207,13 @@ class TestPSQAMMetricsAndDemapping:
 
         c = Constellation.qam(order)
         nv = 10 ** (-15.0 / 10)
-        mi_none = metrics.mi(noisy, noise_var=nv, constellation=c)
+        mi_none = metrics.mi(
+            noisy, sig.reference.symbols, noise_var=nv, constellation=c
+        )
         c_uniform = dataclasses.replace(c, pmf=np.full(order, 1.0 / order))
-        mi_uniform = metrics.mi(noisy, noise_var=nv, constellation=c_uniform)
+        mi_uniform = metrics.mi(
+            noisy, sig.reference.symbols, noise_var=nv, constellation=c_uniform
+        )
         assert abs(mi_none - mi_uniform) < 1e-6
 
     def test_mi_ps_bounded_by_entropy(self) -> None:
@@ -223,6 +230,7 @@ class TestPSQAMMetricsAndDemapping:
         noisy = apply_awgn(sig.samples, esn0_db=25.0, sps=1)
         mi_val = metrics.mi(
             noisy,
+            sig.reference.symbols,
             noise_var=10 ** (-25.0 / 10),
             constellation=Constellation.qam(order).shaped(nu=nu),
         )

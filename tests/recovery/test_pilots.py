@@ -708,3 +708,76 @@ def test_pilot_aided_from_frame(xp):
         recovery.PilotInterpolation.from_frame(
             SingleCarrierFrame(payload_num_symbols=10)
         )
+
+
+class TestPilotTonesReviewFixes:
+    """Noise floor of the tone SNR, and the pre-demux channel combination."""
+
+    N = 1 << 16
+    FS = 1.0
+    F0 = 6554 / (1 << 16)  # on a bin: no leakage into the guard band
+    BW = 50 / (1 << 16)  # 50 bins either side
+
+    def _tone(self, xp, amplitude_ch1=1.0, noise_std=0.0, drift_std=2e-3, seed=0):
+        rng = np.random.default_rng(seed)
+        n = np.arange(self.N)
+        drift = np.cumsum(rng.normal(0, drift_std, self.N))  # common phase noise
+        tone = np.exp(1j * (2 * np.pi * self.F0 * n + drift))
+        x = np.stack([tone, amplitude_ch1 * tone])
+        x = x + noise_std * (
+            rng.standard_normal(x.shape) + 1j * rng.standard_normal(x.shape)
+        ) / np.sqrt(2)
+        return xp.asarray(x.astype(np.complex64)), drift
+
+    @pytest.mark.parametrize("window", ["boxcar", "tukey"])
+    def test_tone_snr_uses_the_mean_noise_floor(self, xp, window):
+        """With unit tone power and noise variance s2 per sample, the SNR is
+        1 / (s2 · ΣW² / N).  The median of exponential |X|² is ln 2 of the
+        mean: without that, a boxcar window read the SNR 1.59 dB high.  (For
+        the default Tukey window, the missing ΣW² / n_win = 0.68 happened to
+        cancel it to -0.08 dB.)"""
+        from scipy.signal import get_window
+
+        s2 = 1.0
+        x, _ = self._tone(xp, noise_std=np.sqrt(s2), drift_std=0.0)
+        est = recovery.estimate_carrier_phase(
+            x,
+            recovery.PilotTones(
+                frequencies=[self.F0],
+                bandwidth=self.BW,
+                per_tone_channel=[0],
+                window=window,
+            ),
+            sampling_rate=self.FS,
+        )
+        half = int(self.BW // (self.FS / self.N))
+        w = get_window(window, 2 * half + 1, fftbins=False)
+        expect_db = 10 * np.log10(1.0 / (s2 * np.sum(w**2) / self.N))
+        # 202 guard bins: the median's spread is ~0.35 dB rms.
+        assert abs(float(est.tone_snr_db[0]) - expect_db) < 0.5
+
+    def test_joint_combine_aligns_opposite_channels(self, xp):
+        """per_tone_channel=None sums the channels after rotating each onto
+        the strongest: a tone arriving in antiphase on the second channel
+        cancelled in the plain sum."""
+        x, drift = self._tone(xp, amplitude_ch1=-0.9, noise_std=0.01)
+        phi = recovery.estimate_carrier_phase(
+            x,
+            recovery.PilotTones(
+                frequencies=[self.F0], bandwidth=self.BW, per_tone_channel=None
+            ),
+            sampling_rate=self.FS,
+        ).value
+        err = to_numpy(phi[0]) - drift
+        err = np.angle(np.exp(1j * (err - np.mean(err))))
+        inner = slice(self.N // 8, -self.N // 8)
+        assert np.sqrt(np.mean(err[inner] ** 2)) < 0.1
+
+    def test_bandwidth_wider_than_the_record_raises(self, xp):
+        x, _ = self._tone(xp)
+        with pytest.raises(ValueError, match="too many"):
+            recovery.estimate_carrier_phase(
+                x[:, :300],
+                recovery.PilotTone(frequency=self.F0, bandwidth=0.2),
+                sampling_rate=self.FS,
+            )

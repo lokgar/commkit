@@ -10,6 +10,7 @@ phase and drift split of :func:`commkit.analysis.separate_drift_phase_noise`
 :func:`plot_carrier_phase_characterization` puts four of them in one figure.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -27,7 +28,6 @@ from ..analysis import (
 )
 from ..backend import _to_host
 from .theme import (
-    _as_channels,
     _device_channels,
     _finish,
     _get_axis,
@@ -49,12 +49,12 @@ __all__ = [
 
 
 def plot_carrier_phase_decomposition(
-    phi,
-    drift=None,
+    phi: Any,
+    drift: Any = None,
     *,
     symbol_rate: float,
     num_train_symbols: int = 0,
-    ax=None,
+    ax: Any | None = None,
     label: str | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
@@ -146,7 +146,7 @@ def plot_frequency_drift(
     drift: FrequencyDrift,
     *,
     reference_amplitude: float | None = None,
-    ax=None,
+    ax: Any | None = None,
     label: str | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
@@ -220,7 +220,9 @@ def plot_frequency_drift(
     return _finish((fig, axi), show, xlim=xlim, ylim=ylim, legend=legend)
 
 
-def _log_cell_median(f_pos, s, sel, points_per_octave=24):
+def _log_cell_median(
+    f_pos: np.ndarray, s: np.ndarray, sel: np.ndarray, points_per_octave: int = 24
+) -> tuple[np.ndarray, np.ndarray]:
     """Median-reduce a PSD onto a log-frequency grid.
 
     Returns the geometric cell-center frequencies and the per-cell median of
@@ -249,7 +251,7 @@ def _log_cell_median(f_pos, s, sel, points_per_octave=24):
 def _plot_frequency_noise_psd(
     estimate: FmNoiseFitEstimate,
     *,
-    ax=None,
+    ax: Any | None = None,
     label: str | None = None,
     annotations: bool = True,
     xlim: tuple[float, float] | None = None,
@@ -323,7 +325,7 @@ def _plot_frequency_noise_psd(
     else:
         beta_line, above, floor = None, None, estimate.value
     f_c = _to_host(f, np.float64)
-    S_c = _as_channels(S_f)
+    S_c = _to_host(_device_channels(S_f))
     C = S_c.shape[0]
     pos = f_c > 0
     fp = f_c[pos]
@@ -340,7 +342,7 @@ def _plot_frequency_noise_psd(
         if dense:
             line = axi.loglog(fp, s_i, alpha=0.4)[0]
             fg, sg = _log_cell_median(fp, s_i, np.isfinite(s_i))
-            axi.loglog(fg, sg, color=line.get_color(), label=lbl + " (log-binned)")
+            axi.loglog(fg, sg, color=line.get_color(), label=f"{lbl} (log-binned)")
         else:
             axi.loglog(fp, s_i, label=lbl)
 
@@ -376,7 +378,7 @@ def _plot_frequency_noise_psd(
         model = estimate.fm_psd_model
         m_i = None
         if model is not None:
-            m_c = _as_channels(model)
+            m_c = _to_host(_device_channels(model))
             m_i = m_c[0, pos]
             if dense:
                 fm, mm = _log_cell_median(fp, m_i, np.isfinite(m_i))
@@ -458,10 +460,10 @@ def _plot_frequency_noise_psd(
 
 
 def plot_allan_deviation(
-    allan,
+    allan: Any,
     *,
     reference_slopes: bool = False,
-    ax=None,
+    ax: Any | None = None,
     label: str | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
@@ -508,7 +510,7 @@ def plot_allan_deviation(
         allan, AllanDeviation, "plot_allan_deviation()", "an AllanDeviation"
     ).adev
     tau = _to_host(allan.taus, np.float64)
-    adv = _as_channels(adev)
+    adv = _to_host(_device_channels(adev))
     C = adv.shape[0]
 
     fig, axi = _get_axis(ax)
@@ -548,7 +550,7 @@ def plot_allan_deviation(
 def _plot_increment_variance(
     estimate: IncrementEstimate,
     *,
-    ax=None,
+    ax: Any | None = None,
     label: str | None = None,
     annotations: bool = True,
     xlim: tuple[float, float] | None = None,
@@ -598,7 +600,7 @@ def _plot_increment_variance(
     if isinstance(estimate, IncrementSlopeEstimate):
         slope, intercept = estimate.slope, estimate.intercept
     lag = _to_host(estimate.lag_s, np.float64)
-    v = _as_channels(var)
+    v = _to_host(_device_channels(var))
     C = v.shape[0]
 
     fig, axi = _get_axis(ax)
@@ -640,7 +642,7 @@ def _plot_increment_variance(
 def _plot_dsh_beat_psd(
     estimate: DshLorentzianEstimate,
     *,
-    ax=None,
+    ax: Any | None = None,
     label: str | None = None,
     annotations: bool = True,
     xlim: tuple[float, float] | None = None,
@@ -690,7 +692,7 @@ def _plot_dsh_beat_psd(
     linewidth, linewidth_3db = estimate.value, estimate.linewidth_3db
     level_db = float(estimate.method.level_db)
     f_c = _to_host(f, np.float64)
-    p = _as_channels(psd)
+    p = _to_host(_device_channels(psd))
     C = p.shape[0]
     f0 = 0.0
     if f_peak is not None:
@@ -746,16 +748,16 @@ def _plot_dsh_beat_psd(
 
 
 def plot_carrier_phase_characterization(
-    phi,
+    phi: Any,
     *,
-    drift,
-    linewidth,
-    allan,
+    drift: Any,
+    linewidth: Any,
+    allan: Any,
     sampling_rate: float,
-    drift_phase=None,
+    drift_phase: Any = None,
     drift_cutoff: float | None = None,
     reference_amplitude: float | None = None,
-    ax=None,
+    ax: Any | None = None,
     show: bool = False,
     title: str | None = None,
 ) -> tuple[Any, Any] | None:
@@ -827,7 +829,7 @@ def plot_carrier_phase_characterization(
     return _finish((fig, axes), show)
 
 
-_LINEWIDTH_PLOTS: dict[type, tuple[Any, str]] = {
+_LINEWIDTH_PLOTS: dict[type, tuple[Callable[..., tuple[Any, Any] | None], str]] = {
     FmNoiseFitEstimate: (_plot_frequency_noise_psd, "Frequency-noise PSD"),
     IncrementEstimate: (_plot_increment_variance, "Phase-increment variance"),
     DshLorentzianEstimate: (_plot_dsh_beat_psd, "DSH beat spectrum"),
@@ -837,7 +839,7 @@ _LINEWIDTH_PLOTS: dict[type, tuple[Any, str]] = {
 def plot_linewidth_estimate(
     estimate: LinewidthEstimate,
     *,
-    ax=None,
+    ax: Any | None = None,
     label: str | None = None,
     annotations: bool = True,
     xlim: tuple[float, float] | None = None,

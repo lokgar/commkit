@@ -6,9 +6,9 @@ from typing import Any
 import numpy as np
 import pytest
 
+import commkit as ck
 from commkit import filtering
 from tests.common.conversions import to_numpy
-from tests.common.kernel_utils import skip_unless_gpu
 from tests.common.metrics import calc_freq_response
 from tests.common.periodic import middle_period
 
@@ -176,10 +176,31 @@ class TestFilterApplication:
         out = to_numpy(filtering.matched_filter(xp.asarray(x), pulse=xp.asarray(h)))
         g = np.conj(h[::-1]) / np.linalg.norm(h)
         full = np.convolve(x, g)
-        expected = full[(len(g) - 1) // 2 : (len(g) - 1) // 2 + x.size]
+        expected = full[len(g) // 2 : len(g) // 2 + x.size]
         np.testing.assert_allclose(out, expected, rtol=1e-5, atol=1e-6)
         k = int(np.argmax(np.abs(out)))
+        assert k == 31
         assert out[k] == pytest.approx(np.linalg.norm(h), rel=1e-5)
+
+    @pytest.mark.parametrize("sps", [2, 4, 8])
+    def test_matched_filter_even_rect_has_zero_delay(self, xp: Any, sps: int) -> None:
+        """Even-length Rect pulses match with zero sample offset and unit gain."""
+        n_sym = (
+            2000 if sps == 8 else 64
+        )  # sps=8 hits overlap-save (> 8192 samples) on CPU
+        sig = ck.generate(
+            ck.Constellation.qam(4),
+            num_symbols=n_sym,
+            symbol_rate=1e9,
+            sps=sps,
+            pulse=ck.Rect(),
+            rng=0,
+            device="gpu" if xp is not np else "cpu",
+        )
+        sym = ck.multirate.decimate_to_symbol_rate(filtering.matched_filter(sig))
+        # Even-length pulses clip symbol 0 at the left filter boundary in generate().
+        skip = 1 if sps > 2 else 0
+        assert ck.metrics.snr(sym, num_skip_symbols=skip) > 100.0
 
     def test_fir_filter_preserves_real_dtype(self, xp: Any) -> None:
         """fir_filter: float32 signal + float64 taps -> float32 output."""
@@ -537,7 +558,6 @@ class TestIIRKernel:
         self, backend_device: str, xp: Any, xpt: Any, dtype: Any, n: int, order: int
     ) -> None:
         """Any length (one block, a block boundary, many blocks), any state."""
-        skip_unless_gpu(backend_device)
         from commkit.filtering.linear import _sosfilt
 
         rng = np.random.default_rng(n + order)
@@ -554,12 +574,22 @@ class TestIIRKernel:
         rtol = 1e-6 if dtype in (np.float32, np.complex64) else 1e-9
         xpt.assert_allclose(out, xp.asarray(expected), rtol=rtol, atol=rtol)
 
+    def test_tables_are_uploaded_once(self, backend_device: str, xp: Any) -> None:
+        """Filtering again with the same sections reuses the device tables."""
+        from commkit.filtering.linear import _iir_device_tables
+
+        sos = filtering.butterworth_sos(sampling_rate=1.0, cutoff=0.0123, order=6)
+        x = xp.ones((2, 5000), dtype=xp.float32)
+        filtering.iir_filter(x, sos=sos)
+        hits = _iir_device_tables.cache_info().hits
+        filtering.iir_filter(2 * x, sos=sos)
+        assert _iir_device_tables.cache_info().hits == hits + 1
+
     @pytest.mark.parametrize("zero_phase", [False, True])
     def test_more_than_16_sections_on_gpu_matches_cpu(
         self, backend_device: str, xp: Any, xpt: Any, zero_phase: bool
     ) -> None:
         """Above the 16-section GPU kernel cap, iir_filter routes to CPU and matches."""
-        skip_unless_gpu(backend_device)
         rng = np.random.default_rng(17)
         x = (rng.standard_normal((2, 512)) + 1j * rng.standard_normal((2, 512))).astype(
             np.complex64

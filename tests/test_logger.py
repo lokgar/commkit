@@ -33,13 +33,31 @@ class TestCommkitLogger:
         logger.set_log_level(logging.WARNING)
         assert clean_logger.level == logging.WARNING
 
-    def test_set_log_level_attaches_one_colour_handler(self, clean_logger) -> None:
-        """The first call adds a console handler; later calls do not add more."""
+    def test_set_log_level_attaches_one_console_handler(
+        self, clean_logger, monkeypatch
+    ) -> None:
+        """Without any handler anywhere, the first call adds a console
+        handler; later calls add no more, and propagation stays on."""
+        monkeypatch.setattr(logging.getLogger(), "handlers", [])
         logger.set_log_level("INFO")
         logger.set_log_level("DEBUG")
         assert len(clean_logger.handlers) == 1
         assert isinstance(clean_logger.handlers[0].formatter, logger._ColorFormatter)
-        assert clean_logger.propagate is False
+        assert clean_logger.propagate is True
+
+    def test_set_log_level_leaves_the_application_logging(
+        self, clean_logger, caplog
+    ) -> None:
+        """With a root handler (here pytest's), no handler is added and the
+        messages still reach it: propagation is never cut."""
+        logger.set_log_level("INFO")
+        assert clean_logger.handlers == []
+        clean_logger.info("seen by caplog")
+        assert "seen by caplog" in caplog.text
+
+    def test_plain_format_off_a_terminal(self) -> None:
+        rec = logging.LogRecord("commkit", logging.INFO, __file__, 1, "m", (), None)
+        assert "\x1b[" not in logger._ColorFormatter(color=False).format(rec)
 
     def test_set_log_level_keeps_existing_handlers(self, clean_logger) -> None:
         """An application's own handler is left alone."""

@@ -71,7 +71,7 @@ class _Algebraic(_Code):
     @property
     def _positions(self) -> int:
         """Transmitted code symbols per codeword (bits for a binary code)."""
-        return self.n if self.binary else self.n // self.field.m
+        return int(self.n if self.binary else self.n // self.field.m)
 
     @cached_property
     def _locator_logs(self) -> np.ndarray:
@@ -91,7 +91,7 @@ class _Algebraic(_Code):
         syn = f.evaluation_matrix(roots.T)  # rows: symbol p's bits; cols: S_j bits
         if self.binary:
             syn = syn[self.field.m - 1 :: self.field.m]  # a bit is the element 0 or 1
-        return syn.astype(np.float32)
+        return np.asarray(syn).astype(np.float32)
 
 
 @dataclass(frozen=True, eq=False)

@@ -570,3 +570,35 @@ class TestCorrectFiberPropagation:
                 sampling_rate=64e9,
                 **self.LINK,
             )
+
+    def test_blocks_guard_covers_one_sided_slope_dispersion(
+        self, xp: Any, xpt: Any
+    ) -> None:
+        """Near zero-dispersion wavelength (D=0, beta3 != 0), tau(omega) is
+        one-sided and blocks must size guard from max(|tau|)."""
+        from commkit.impairments import Fiber, apply_fiber_propagation
+
+        fiber = Fiber(
+            dispersion_ps_nm_km=0.0,
+            dispersion_slope_ps_nm2_km=0.057,
+            nonlinearity_per_w_km=0.0,
+            attenuation_db_km=0.0,
+        )
+        link = dict(
+            fiber=fiber,
+            span_length_km=80.0,
+            num_spans=5,
+            sampling_rate=64e9,
+            center_wavelength_nm=1550.0,
+        )
+        x = xp.asarray(make_band_limited_field(2, 1 << 14))
+        fwd = apply_fiber_propagation(x, launch_power_dbm=0.0, **link)
+        whole = equalization.correct_fiber_propagation(
+            fwd, launch_power_dbm=0.0, **link, steps_per_span=2, method="whole_record"
+        )
+        blocks = equalization.correct_fiber_propagation(
+            fwd, launch_power_dbm=0.0, **link, steps_per_span=2, method="blocks"
+        )
+        xpt.assert_allclose(
+            blocks, whole, rtol=0, atol=2e-3 * float(xp.abs(whole).max())
+        )

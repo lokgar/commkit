@@ -398,6 +398,29 @@ class TestResolvePhaseAmbiguity:
 
         assert bool(xp.all(out_default == out_skip0))
 
+    def test_resolve_phase_ambiguity_on_a_real_record(self, xp: Any) -> None:
+        """A sign-flipped BPSK record is turned back by 180° in its real dtype,
+        without the ComplexWarning of casting a complex phasor; a rotation a
+        real record cannot take (odd symmetry) raises."""
+        import warnings
+
+        ref = np.where(np.random.default_rng(0).random(200) < 0.5, -1.0, 1.0)
+        ref = ref.astype(np.float32)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            out = recovery.resolve_phase_ambiguity(
+                xp.asarray(-ref), xp.asarray(ref), constellation=Constellation.pam(2)
+            )
+        assert out.dtype == np.float32
+        np.testing.assert_array_equal(to_numpy(out), ref)
+        with pytest.raises(ValueError, match="real record"):
+            recovery.resolve_phase_ambiguity(
+                xp.asarray(-ref),
+                xp.asarray(ref),
+                constellation=Constellation.pam(2),
+                symmetry=3,
+            )
+
     def test_resolve_phase_ambiguity_skip_ge_n_raises(self, xp: Any) -> None:
         """num_skip_symbols >= N must raise ValueError."""
         symbols_np, ref_np = make_ambiguous_qam16(n_sym=100, corrupt_head=0)
@@ -646,6 +669,22 @@ class TestResolveChannelPermutation:
         # Correct pairing leaves only the common ramp on each channel.
         xpt.assert_allclose(out * xp.conj(ramp)[None, :], ref, atol=1e-6)
 
+    def test_phase_increment_handles_branch_cut_at_pi(self, xp, xpt):
+        """Channels hovering near ±pi wrap cleanly without 2π jump variance blow-up."""
+        ref, swapped = self._dual_pol(xp, n=512)
+        spun = xp.stack([swapped[0] * (-1.0), swapped[1] * 1j], axis=0).astype(
+            ref.dtype
+        )
+        rng = np.random.default_rng(12)
+        pn = xp.asarray(
+            np.exp(1j * 0.05 * rng.standard_normal((2, 512))), dtype=ref.dtype
+        )
+        noisy = spun * pn
+        out = recovery.resolve_channel_permutation(noisy, ref, metric="phase_increment")
+        recovered = xp.stack([out[0] * (-1j), out[1] * (-1.0)], axis=0)
+        expected = xp.stack([ref[0] * pn[1], ref[1] * pn[0]], axis=0)
+        xpt.assert_allclose(recovered, expected, atol=1e-5)
+
     def test_rejects_unknown_metric(self, xp):
         ref, swapped = self._dual_pol(xp, n=64)
         with pytest.raises(ValueError, match="metric"):
@@ -748,11 +787,50 @@ class TestInterpBlockPhases:
         rng = np.random.default_rng(0)
         n_blocks = N // block_size
         phi = rng.standard_normal((2, n_blocks))
-        centers = np.arange(n_blocks) * block_size + block_size / 2
+        centers = np.arange(n_blocks) * block_size + (block_size - 1) / 2
         expected = np.stack([np.interp(np.arange(N), centers, row) for row in phi])
         out = _interp_block_phases(xp.asarray(phi), N, block_size, xp)
         assert out.dtype == xp.float64
         xpt.assert_allclose(out, xp.asarray(expected), rtol=0, atol=1e-14)
+
+
+class TestCycleSlipLongRecords:
+    """The running sums of the slip predictor do not drift over long records."""
+
+    def test_long_ramp_has_no_false_slips(self, xp):
+        """An exact ramp (1e5 rad offset, 0.01 rad per block) over 4e6 blocks
+        has no slip.  The rolling sum updates alone accumulated rounding until
+        the prediction left the 0.1 rad threshold: 2 633 392 false repairs at
+        this length (none at 1e6); refreshed once per window, none."""
+        y = 1e5 + 0.01 * np.arange(4_000_000)
+        out = recovery.correct_cycle_slips(
+            xp.asarray(y), symmetry=16, history=20, threshold=0.1
+        )
+        np.testing.assert_array_equal(to_numpy(out), y)
+
+
+class TestSmoothPhaseEdges:
+    """The Wiener smoother filters a mirrored track, not a periodic one."""
+
+    def test_edges_are_as_good_as_the_interior(self, xp):
+        """Random walk q = 1e-3 rad² in r = 1e-2 rad² noise, 20 records of
+        4096: the rms error over the first and last 20 samples is 1.08x the
+        interior's; filtered circularly it was 2.7x (the ends blended)."""
+        q, r, n = 1e-3, 1e-2, 4096
+        rng = np.random.default_rng(1)
+        walks = np.cumsum(rng.normal(0, np.sqrt(q), (20, n)), axis=-1)
+        y = walks + rng.normal(0, np.sqrt(r), (20, n))
+        err = (
+            to_numpy(
+                recovery.smooth_phase(
+                    xp.asarray(y), process_variance=q, measurement_variance=r
+                )
+            )
+            - walks
+        )
+        edge = np.sqrt(np.mean(np.concatenate([err[:, :20], err[:, -20:]]) ** 2))
+        interior = np.sqrt(np.mean(err[:, 200:-200] ** 2))
+        assert edge < 1.3 * interior
 
 
 class TestCorrectionValidation:

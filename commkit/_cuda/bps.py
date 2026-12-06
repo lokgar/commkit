@@ -9,7 +9,9 @@ from collections.abc import Callable
 from typing import Any
 
 
-def _bps_min_d2_factory(mode: str = "table", return_argmin: bool = False) -> Callable:
+def _bps_min_d2_factory(
+    mode: str = "table", return_argmin: bool = False
+) -> Callable[..., Any]:
     """Wrapper factory for the fused BPS minimum-distance kernel.
 
     Computes ``min_d2[p, c, n] = min_m |x[c, n] * phasor[p] - const[m]|**2``
@@ -33,7 +35,6 @@ def _bps_min_d2_factory(mode: str = "table", return_argmin: bool = False) -> Cal
         f"bps_min_d2<{mode_id}, {'true' if return_argmin else 'false'}>",
     )
     block_n = 128
-    _empty_i32 = cp.empty(0, dtype=cp.int32)
 
     def launch(
         x: Any,
@@ -73,12 +74,16 @@ def _bps_min_d2_factory(mode: str = "table", return_argmin: bool = False) -> Cal
         else:
             if side < 2:
                 raise ValueError(f"GRID mode requires side >= 2, got {side}")
-            constellation = _empty_i32  # never dereferenced (M == 0)
+            constellation = compiler.null(cp.int32)  # never dereferenced (M == 0)
             M = 0
             shared_mem = 0
 
         min_d2 = cp.empty((P, C, N), dtype=cp.float32)
-        argmin = cp.empty((P, C, N), dtype=cp.int32) if return_argmin else _empty_i32
+        argmin = (
+            cp.empty((P, C, N), dtype=cp.int32)
+            if return_argmin
+            else compiler.null(cp.int32)
+        )
         if C == 0 or N == 0:  # a zero-size grid is a launch error
             return (min_d2, argmin) if return_argmin else min_d2
         # Channels beyond the grid's z limit (65535) run in the kernel's
@@ -109,7 +114,7 @@ def _bps_min_d2_factory(mode: str = "table", return_argmin: bool = False) -> Cal
     return launch
 
 
-def _cs_block_factory() -> Callable:
+def _cs_block_factory() -> Callable[..., Any]:
     """Wrapper factory for the block_lms cycle-slip correction kernel.
 
     Per-channel slip detector (one block of threads per channel, decisions
@@ -197,15 +202,15 @@ def _cs_block_factory() -> Callable:
     return bind
 
 
-def _bps_anchor_factory() -> Callable:
+def _bps_anchor_factory() -> Callable[..., Any]:
     """Wrapper factory for the block_lms data-aided BPS anchor kernel.
 
     One launch scans the training columns of one equalizer block (one block
     of 256 threads), keeping the block loop free of the host round
     trip of the NumPy reference (``_BlockBps._anchor``).  ``offset4`` and ``prev4``
     are updated in place; the anchored phase and the new trailing products
-    (complex64) are returned.  The window sums are float32 and the unwrap
-    float64.
+    (complex64) are returned.  The products are float32, their window sums
+    and the unwrap float64.
     """
     import cupy as cp
 
@@ -224,6 +229,8 @@ def _bps_anchor_factory() -> Callable:
         joint: bool,
     ) -> tuple[Any, Any]:
         """Anchored phase ``(C, n)`` float64 and the new ``(C, K-1)`` history."""
+        if symmetry < 1:
+            raise ValueError(f"symmetry must be >= 1, got {symmetry}")
         compiler.check_arrays(("y", y, cp.complex64, (None, None)))
         C, n = y.shape
         if C < 1:

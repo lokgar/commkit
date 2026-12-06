@@ -19,7 +19,7 @@ _IIR_TYPES = {
 }
 
 
-def _iir_factory() -> Callable:
+def _iir_factory() -> Callable[..., Any]:
     """Wrapper factory for the block-parallel SOS filter (``filtering.linear``).
 
     Filters the rows of a C-contiguous ``(C, N)`` record through the
@@ -27,7 +27,6 @@ def _iir_factory() -> Callable:
     own dtype (see ``iir.cu``).
     """
     import cupy as cp
-    import numpy as np
 
     from . import compiler
 
@@ -50,15 +49,16 @@ def _iir_factory() -> Callable:
     ) -> Any:
         """``y`` of the causal filter of ``x`` from the initial state ``zi``.
 
-        ``sos`` is ``(S, 6)`` float64 on the host, ``x`` ``(C, N)`` float32,
-        float64, complex64 or complex128, ``zi`` ``(C, S, 2)`` float64 (real
-        ``x``) or complex128 (complex ``x``).  ``transitions`` is the host
-        float64 ``(group + 1, 2S, 2S)`` stack of the zero-input state
-        transitions of the cascade over ``j·block`` samples, ``j = 0 ..
-        group`` (state index ``2k + i``).
+        ``sos`` is ``(S, 6)`` float64, ``x`` ``(C, N)`` float32, float64,
+        complex64 or complex128, ``zi`` ``(C, S, 2)`` float64 (real ``x``)
+        or complex128 (complex ``x``).  ``transitions`` is the float64
+        ``(group + 1, 2S, 2S)`` stack of the zero-input state transitions of
+        the cascade over ``j·block`` samples, ``j = 0 .. group`` (state index
+        ``2k + i``).  All on the device: the caller caches the sections and
+        transitions there (``filtering.linear._iir_device_tables``).
         """
-        sos = np.ascontiguousarray(sos, dtype=np.float64)
-        if sos.ndim != 2 or sos.shape[1] != 6 or not 1 <= sos.shape[0] <= _IIR_MAX_S:
+        compiler.check_arrays(("sos", sos, cp.float64, (None, 6)))
+        if not 1 <= sos.shape[0] <= _IIR_MAX_S:
             raise ValueError(
                 f"sos must be (S, 6) with 1 <= S <= {_IIR_MAX_S}, got {sos.shape}"
             )
@@ -72,16 +72,16 @@ def _iir_factory() -> Callable:
         D = 2 * S
         if block < 1 or group < 1:
             raise ValueError(f"block and group must be >= 1, got {block}, {group}")
-        if np.shape(transitions) != (group + 1, D, D):
-            raise ValueError(f"transitions must be ({group + 1}, {D}, {D})")
+        compiler.check_arrays(
+            ("transitions", transitions, cp.float64, (group + 1, D, D))
+        )
         if x.size == 0:  # a zero-size grid is a launch error
             return cp.empty_like(x)
         t, u = _IIR_TYPES[x.dtype.name]
         L, G = int(block), int(group)
         nb = -(-N // L)
         ng = -(-nb // G)
-        tr = cp.asarray(np.ascontiguousarray(transitions, dtype=np.float64))
-        sos_dev = cp.asarray(sos)
+        tr, sos_dev = transitions, sos
         zend = cp.empty((C, nb, S, 2), dtype=state)
         zloc = cp.empty_like(zend)
         zgend = cp.empty((C, ng, S, 2), dtype=state)
@@ -125,7 +125,7 @@ _INTERP_TYPES = {
 }
 
 
-def _interpolate_factory(half: int = 24) -> Callable:
+def _interpolate_factory(half: int = 24) -> Callable[..., Any]:
     """Wrapper factory for the windowed-sinc interpolator (``_interpolation``).
 
     ``x`` ``(C, N)`` at arbitrary instants, ``2·half`` taps, one thread per
@@ -169,9 +169,6 @@ def _interpolate_factory(half: int = 24) -> Callable:
         compiler.check_arrays(("x", x, x.dtype, (None, None)))
         C, N = x.shape
         real = x.real.dtype
-        null_i64 = cp.empty(0, dtype=cp.int64)
-        null_r = cp.empty(0, dtype=real)
-        null_f64 = cp.empty(0, dtype=cp.float64)
         if knots is None:
             if base is None or frac is None:
                 raise ValueError("give base and frac, or knots and sub")
@@ -180,7 +177,7 @@ def _interpolate_factory(half: int = 24) -> Callable:
             compiler.check_arrays(("base", base, cp.int64, (None,)))
             compiler.check_arrays(("frac", frac, real, base.shape))
             M, mode, rows, K = base.shape[0], 0, 0, 0
-            args = (base, frac, null_f64)
+            args = (base, frac, compiler.null(cp.float64))
         else:
             knots = cp.ascontiguousarray(knots)
             compiler.check_arrays(("knots", knots, cp.float64, (None, None)))
@@ -191,7 +188,7 @@ def _interpolate_factory(half: int = 24) -> Callable:
                     f"got {knots.shape}, sub={sub}"
                 )
             M, mode = int(sub) * (K - 1), 1
-            args = (null_i64, null_r, knots)
+            args = (compiler.null(cp.int64), compiler.null(real), knots)
         y = cp.empty((C, M), dtype=x.dtype)
         if y.size == 0:  # a zero-size grid is a launch error
             return y

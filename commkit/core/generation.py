@@ -19,14 +19,13 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .._array import require_int
+from .._array import require_finite, require_int, require_integer_sps
 from .._circular import convolve_periodic
 from .._random import as_generator
 from ..backend import ArrayType, dispatch, require_device, to_device
 from ..logger import logger
 from ..mapping.constellation import Constellation
 from ..math import normalize
-from ._signal_input import require_integer_sps
 from .signal import Reference, Signal
 
 if TYPE_CHECKING:
@@ -314,6 +313,7 @@ def generate(
         if value < 1:
             raise ValueError(f"generate(): {name} must be >= 1, got {value}.")
     sps = require_integer_sps(sps, "generate()")
+    require_finite(symbol_rate, "generate(): symbol_rate", low=0.0)
     device = require_device(device, "generate()")
     gen = as_generator(rng)
 

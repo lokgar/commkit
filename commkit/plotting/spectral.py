@@ -3,6 +3,7 @@
 :func:`plot_psd` and :func:`plot_spectrogram`.
 """
 
+import math
 from typing import Any
 
 import numpy as np
@@ -331,10 +332,15 @@ def plot_spectrogram(
             mode=mode,
         )
 
-        # The axes are small: bring them over to pick the crop; the values are
-        # cropped and converted on the device and transferred once.
+        # The frequency axis is small: bring it over to pick the crop.  The
+        # time axis grows with the record but is the uniform STFT grid, so
+        # its first two values place the crop; the values are cropped and
+        # converted on the device and transferred once.
         f = _to_host(spec.frequencies)
-        t = _to_host(spec.times)
+        num_times = spec.times.shape[0]
+        head = _to_host(spec.times[:2])
+        t0 = float(head[0])
+        dt0 = float(head[1] - head[0]) if num_times > 1 else 1.0
         Sxx, xp, _ = dispatch(spec.values)
 
         # Shift frequency axis first
@@ -357,24 +363,26 @@ def plot_spectrogram(
                 )
 
         # Masking time axis (ylim corresponds to time axis)
-        t_start, t_end = 0, len(t)
+        t_start, t_end = 0, num_times
         if ylim is not None:
-            t_mask = (t >= ylim[0]) & (t <= ylim[1])
-            t_indices = np.where(t_mask)[0]
-            if len(t_indices) > 0:
-                t_start, t_end = t_indices[0], t_indices[-1] + 1
+            # The segments with ylim[0] <= t <= ylim[1] (a 1e-9 margin for
+            # the rounding of the grid).
+            lo = max(0, math.ceil((ylim[0] - t0) / dt0 - 1e-9))
+            hi = min(num_times, math.floor((ylim[1] - t0) / dt0 + 1e-9) + 1)
+            if lo < hi:
+                t_start, t_end = lo, hi
             else:
                 logger.warning(
                     "ylim (time) %s does not overlap with time range "
                     "[%.3f, %.3f]. Plotting whole time axis.",
                     ylim,
-                    t[0],
-                    t[-1],
+                    t0,
+                    t0 + (num_times - 1) * dt0,
                 )
 
         # Slice arrays for plotting performance
         f_plot = f_shifted[f_start:f_end]
-        t_plot = t[t_start:t_end]
+        t_plot = t0 + dt0 * np.arange(t_start, t_end)
         Sxx_slice = Sxx[f_start:f_end, t_start:t_end]
 
         # Power for the dB modes; angles stay as they are.
@@ -391,7 +399,6 @@ def plot_spectrogram(
             # may be partial), an angle has no mean, so every k-th is kept.
             k = -(-rows // max_rows)
             groups = -(-rows // k)
-            dt0 = float(t_plot[1] - t_plot[0])
             if in_db:
                 padded = xp.full((values.shape[0], groups * k), xp.nan, values.dtype)
                 padded[:, :rows] = values

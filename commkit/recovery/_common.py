@@ -97,7 +97,8 @@ def _interp_block_phases(
 ) -> ArrayType:
     """Interpolate block phases to every symbol.
 
-    Linear between the block centers ``b·block_size + block_size/2`` and held
+    Linear between the block centers ``b·block_size + (block_size - 1)/2``
+    (the mean index of each block's symbols) and held
     at the end values outside them, as ``numpy.interp``.
 
     Parameters
@@ -117,7 +118,9 @@ def _interp_block_phases(
         Phase per symbol, float64, ``(R, N)``.
     """
     n_blocks = phi_blocks.shape[1]
-    centers = xp.arange(n_blocks, dtype=xp.float64) * block_size + block_size / 2
+    # Symbols b·B .. b·B + B - 1 have their mean at b·B + (B - 1)/2; B/2
+    # lagged every block's phase by half a symbol.
+    centers = xp.arange(n_blocks, dtype=xp.float64) * block_size + (block_size - 1) / 2
     positions = xp.arange(N, dtype=xp.float64)
     # interp is 1-D only; per row it is one pass, 1.6x faster on the CPU than
     # a gather with weights and as fast on the GPU.

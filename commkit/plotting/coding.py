@@ -368,7 +368,7 @@ def plot_llr_distribution(
     lim = float(xp.percentile(xp.abs(L), 99.9)) or 1.0
     edges = xp.linspace(-lim, lim, bins + 1)
 
-    def counts(mask):
+    def counts(mask: Any) -> Any:
         """Histogram per bit position, ``(m, bins)``, on the device."""
         return xp.stack(
             [xp.histogram(L[:, j][mask[:, j]], bins=edges)[0] for j in range(m)]

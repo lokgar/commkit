@@ -47,7 +47,11 @@ def _check_pilots(
     before any work is done; ``(None, None, 0.0)`` without pilots.
 
     The mask covers the output symbols of this call (a ``state`` adds its
-    pending input).
+    pending input).  The returned gain is what the samples are de-boosted
+    by: at one sample per symbol each pilot is one sample, divided exactly.
+    Oversampled, a pulse spreads every pilot over its neighbors, so
+    dividing the pilots' own samples would notch the waveform; the
+    reference is boosted instead (gain 0 returned).
     """
     if pilots is None:
         return None, None, 0.0
@@ -60,6 +64,9 @@ def _check_pilots(
     offset = 0 if state is None else state.pending.shape[-1] - state.lead
     n_sym = (offset + samples.shape[-1]) // sps
     reference, mask = pilots._dense(num_ch, n_sym, function_name)
+    if sps > 1 and pilots.gain_db != 0.0:
+        amp = 10.0 ** (pilots.gain_db / 20.0)
+        return reference * reference.dtype.type(amp), mask, 0.0
     return reference, mask, pilots.gain_db
 
 

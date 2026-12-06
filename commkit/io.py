@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +72,10 @@ _META_FIELDS: tuple[str, ...] = (
     "center_frequency",
     "domain",
 )
+
+# Archive layout version, stored in the metadata: a newer archive is refused
+# rather than misread.  Archives without it predate 3.12 and read as 0.
+_FORMAT_VERSION = 1
 
 # Pulse classes that may be reconstructed from an archive.
 _PULSE_TYPES: tuple[str, ...] = ("RRC", "RC", "Gaussian", "Rect", "SmoothRect")
@@ -102,6 +107,13 @@ def save_npz(
         Write with ``savez_compressed`` (zlib).  ``False`` writes
         uncompressed with ``savez``: faster, but a larger file.
 
+    Raises
+    ------
+    TypeError
+        If ``signal`` is not a Signal.
+    ValueError
+        If a code holds a field that cannot be stored.
+
     Notes
     -----
     When the Signal has a ``frame`` (one built by
@@ -118,23 +130,26 @@ def save_npz(
     >>> save_npz(sig, "capture.npz")
     >>> save_npz(sig, "capture", compressed=False)
     """
-    path = Path(path)
-    if path.suffix != ".npz":
-        path = path.with_name(path.name + ".npz")
+    if not isinstance(signal, Signal):
+        raise TypeError(
+            f"save_npz(): signal must be a Signal, got {type(signal).__name__}."
+        )
+    path = _npz_path(path)
 
     # -------------------------------------------------------------------------
     # Collect arrays
     # -------------------------------------------------------------------------
     arrays: dict[str, Any] = {"samples": _backend._to_host(signal.samples)}
 
-    meta: dict = {f: getattr(signal, f) for f in _META_FIELDS}
+    meta: dict[str, Any] = {f: getattr(signal, f) for f in _META_FIELDS}
+    meta["format_version"] = _FORMAT_VERSION
 
     ref = signal.reference
     if ref is not None:
         arrays["reference_symbols"] = _backend._to_host(ref.symbols)
         if ref.bits is not None:
             arrays["reference_bits"] = _backend._to_host(ref.bits)
-        if ref.info_bits is not ref.bits:
+        if ref.bits is not None and not ref._uncoded:
             arrays["reference_info_bits"] = _backend._to_host(ref.info_bits)
             arrays["reference_code_block"] = np.asarray(ref.code_block, np.int64)
         meta["reference_code"] = _put_code(ref.code, "reference_code", arrays)
@@ -202,14 +217,27 @@ def save_npz(
     # -------------------------------------------------------------------------
     # Write
     # -------------------------------------------------------------------------
-    if compressed:
-        np.savez_compressed(path, **arrays)
-    else:
-        np.savez(path, **arrays)
+    # Through a file object: given a path, NumPy appends ".npz" to any other
+    # spelling of the suffix (".NPZ").
+    with open(path, "wb") as f:
+        if compressed:
+            np.savez_compressed(f, **arrays)
+        else:
+            np.savez(f, **arrays)
     logger.info("Saved Signal %s to %s.", signal.samples.shape, path)
 
 
-def _put_constellation(c: Any, key: str, arrays: dict, meta: dict) -> None:
+def _npz_path(path: str | Path) -> Path:
+    """``path`` with ``.npz`` appended unless it has that suffix (any case)."""
+    path = Path(path)
+    if path.suffix.lower() != ".npz":
+        path = path.with_name(path.name + ".npz")
+    return path
+
+
+def _put_constellation(
+    c: Any, key: str, arrays: dict[str, Any], meta: dict[str, Any]
+) -> None:
     """Store constellation ``c`` (or ``None``) under ``key``."""
     meta[f"{key}_family"] = None if c is None else c.family
     if c is not None:
@@ -219,7 +247,7 @@ def _put_constellation(c: Any, key: str, arrays: dict, meta: dict) -> None:
             arrays[f"{key}_pmf"] = c.pmf
 
 
-def _get_constellation(key: str, data: Any, meta: dict) -> Any:
+def _get_constellation(key: str, data: Any, meta: dict[str, Any]) -> Any:
     """The constellation stored under ``key``, or ``None``."""
 
     if f"{key}_points" not in data:
@@ -232,6 +260,7 @@ def _get_constellation(key: str, data: Any, meta: dict) -> Any:
     )
 
 
+@cache
 def _code_types() -> dict[str, type]:
     """The classes a stored code may name: the coding families and Interleaver."""
     from .coding import Interleaver
@@ -240,7 +269,7 @@ def _code_types() -> dict[str, type]:
     return {cls.__name__: cls for cls in (*_CODECS, Interleaver)}
 
 
-def _put_code(value: Any, key: str, arrays: dict) -> Any:
+def _put_code(value: Any, key: str, arrays: dict[str, Any]) -> Any:
     """``value``, a code object or one of its fields, as JSON.
 
     Arrays go to ``arrays`` under ``key`` extended by the field path
@@ -260,7 +289,7 @@ def _put_code(value: Any, key: str, arrays: dict) -> Any:
         arrays[key] = value
         return {"array": key}
     if isinstance(value, Constellation):
-        meta: dict = {}
+        meta: dict[str, Any] = {}
         _put_constellation(value, key, arrays, meta)
         return {"constellation": key, "family": meta[f"{key}_family"]}
     name = type(value).__name__
@@ -290,7 +319,7 @@ def _get_code(value: Any, data: Any, path: Path) -> Any:
     return cls(**{f: _get_code(v, data, path) for f, v in value["fields"].items()})
 
 
-def _init_fields(obj: Any) -> dict:
+def _init_fields(obj: Any) -> dict[str, Any]:
     """The constructor arguments of a dataclass instance (no derived fields)."""
     return {f.name: getattr(obj, f.name) for f in dataclasses.fields(obj) if f.init}
 
@@ -318,9 +347,10 @@ def load_npz(
     Raises
     ------
     ValueError
-        On an unknown device, pulse type, frame type or code type, or an
-        archive whose metadata is not JSON (written by commkit < 2.0, which
-        pickled it).
+        On an unknown device, pulse type, frame type or code type, a file
+        that is not a Signal archive or misses an entry, an archive written
+        by a newer commkit (a higher ``format_version``), or one whose
+        metadata is not JSON (written by commkit < 2.0, which pickled it).
 
     Notes
     -----
@@ -335,14 +365,19 @@ def load_npz(
     """
 
     device = require_device(device, "load_npz()")
-    path = Path(path)
-    if path.suffix != ".npz":
-        path = path.with_name(path.name + ".npz")
+    path = _npz_path(path)
 
     # Metadata is stored as plain unicode arrays, so pickle is never needed:
     # loading an untrusted archive cannot execute code.
     with np.load(path, allow_pickle=False) as data:
-        sig = _read_signal(data, path)
+        if "__metadata__" not in data or "samples" not in data:
+            raise ValueError(f"{path} is not a Signal archive written by save_npz().")
+        try:
+            sig = _read_signal(data, path)
+        except KeyError as exc:
+            raise ValueError(
+                f"{path} is incomplete or malformed: missing {exc.args[0]!r}."
+            ) from exc
     logger.info("Loaded Signal %s from %s, on %s.", sig.samples.shape, path, device)
     return sig.to(device)
 
@@ -352,12 +387,18 @@ def _read_signal(data: Any, path: Path) -> Signal:
     # -------------------------------------------------------------------------
     # Parse JSON metadata
     # -------------------------------------------------------------------------
-    meta: dict = _read_json(data, "__metadata__")
+    meta: dict[str, Any] = _read_json(data, "__metadata__")
+    version = meta.get("format_version", 0)  # archives before 3.12 have none
+    if not isinstance(version, int) or version > _FORMAT_VERSION:
+        raise ValueError(
+            f"{path} has archive format {version!r}; this commkit reads up to "
+            f"{_FORMAT_VERSION}.  Update commkit."
+        )
 
     # Build Signal constructor kwargs
     # -------------------------------------------------------------------------
 
-    kwargs: dict = {f: meta[f] for f in _META_FIELDS}
+    kwargs: dict[str, Any] = {f: meta[f] for f in _META_FIELDS}
     kwargs["samples"] = data["samples"]
 
     if "reference_symbols" in data:
@@ -396,16 +437,10 @@ def _read_signal(data: Any, path: Path) -> Signal:
     if "__frame_metadata__" in data:
         frame_dict = _read_json(data, "__frame_metadata__")
         frame_type_name = frame_dict.pop("_frame_type", "SingleCarrierFrame")
-
-        # Registry of known frame classes - extend here as new frame types land.
-        _FRAME_CLASSES = {
-            "SingleCarrierFrame": _core.SingleCarrierFrame,
-        }
-        frame_cls = _FRAME_CLASSES.get(frame_type_name)
-        if frame_cls is None:
+        if frame_type_name != "SingleCarrierFrame":
             raise ValueError(
-                f"Cannot reconstruct frame of type {frame_type_name!r}: "
-                "unknown frame class. Extend _FRAME_CLASSES in io.py."
+                f"Cannot reconstruct frame of type {frame_type_name!r} in {path}: "
+                "only SingleCarrierFrame is stored."
             )
         if "pilot_seed" in frame_dict:  # files written before 3.8
             frame_dict["pilot_rng"] = frame_dict.pop("pilot_seed")
@@ -416,38 +451,24 @@ def _read_signal(data: Any, path: Path) -> Signal:
             frame_dict["preamble"] = _core.Preamble(**frame_dict["preamble"])
         frame_dict["payload_code"] = _get_code(frame_dict["payload_code"], data, path)
         reference_code = frame_dict.pop("_payload_reference_code", None)
-        frame = frame_cls(**frame_dict)
-
-        # Refill the frame's cache, so that its payload and pilots are the
-        # stored ones, not generated again.
-        cache = frame._cache
-        for key, arr_name in (
-            ("payload_symbols", "frame_payload_symbols"),
-            ("payload_bits", "frame_payload_bits"),
-        ):
-            arr = data[arr_name]
-            arr.setflags(write=False)
-            cache[key] = arr
-        cache["payload_info_bits"] = cache["payload_bits"]
-        cache["payload_reference_code"] = None
-        if "frame_payload_info_bits" in data:
-            info_arr = data["frame_payload_info_bits"]
-            info_arr.setflags(write=False)
-            cache["payload_info_bits"] = info_arr
-            cache["payload_reference_code"] = (
+        frame = _core.SingleCarrierFrame(**frame_dict)
+        # The stored payload and pilots, not generated again.
+        coded = "frame_payload_info_bits" in data
+        pilots = "frame_pilot_symbols" in data
+        frame = frame._with_stored(
+            payload_symbols=data["frame_payload_symbols"],
+            payload_bits=data["frame_payload_bits"],
+            payload_info_bits=data["frame_payload_info_bits"] if coded else None,
+            payload_reference_code=(
                 frame.payload_code
                 if reference_code == "payload_code"
                 else _get_code(reference_code, data, path)
             )
-        if "frame_pilot_symbols" in data:
-            for key, arr_name in (
-                ("pilot_symbols", "frame_pilot_symbols"),
-                ("pilot_bits", "frame_pilot_bits"),
-            ):
-                arr = data[arr_name]
-                arr.setflags(write=False)
-                cache[key] = arr
-
+            if coded
+            else None,
+            pilot_symbols=data["frame_pilot_symbols"] if pilots else None,
+            pilot_bits=data["frame_pilot_bits"] if pilots else None,
+        )
         sig = sig.replace(frame=frame)
     return sig
 
@@ -457,7 +478,7 @@ def _read_signal(data: Any, path: Path) -> Signal:
 # -----------------------------------------------------------------------------
 
 
-def _json_array(obj: dict) -> np.ndarray:
+def _json_array(obj: dict[str, Any]) -> np.ndarray:
     """A 0-d unicode array holding ``obj`` as JSON (no pickling needed).
 
     NumPy scalars (``np.float64``, ...) are stored as Python values; any other
@@ -472,9 +493,10 @@ def _json_array(obj: dict) -> np.ndarray:
     return np.array(json.dumps(obj, default=scalar))
 
 
-def _read_json(data: Any, key: str) -> dict:
+def _read_json(data: Any, key: str) -> dict[str, Any]:
     try:
-        return json.loads(str(data[key]))
+        loaded: dict[str, Any] = json.loads(str(data[key]))
+        return loaded
     except ValueError as exc:
         raise ValueError(
             f"{key!r} in this archive is not JSON. It was probably written by "

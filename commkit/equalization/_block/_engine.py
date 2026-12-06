@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from ... import _fft
-from ..._array import as_2d, require_int, warn_if_double
+from ..._array import as_2d, broadcast_channels, require_int, warn_if_double
 from ..._cuda.graphs import GraphRunner
 from ...backend import ArrayType, dispatch, to_device
 from ...logger import logger
@@ -120,9 +120,7 @@ class _Block:
             _block_kernels()["advance"](self.block_dev, size=1)
 
 
-_BLOCK_KERNELS: dict[str, Any] = {}
-
-
+@functools.cache
 def _block_kernels() -> dict[str, Any]:
     """Elementwise CuPy kernels of the per-block copies, at the offset of the
     device block index ``blk[0]`` (times ``step``), so they can be captured.
@@ -134,34 +132,34 @@ def _block_kernels() -> dict[str, Any]:
     ``put``: ``dst[c, start + j] = src[c, j]``, only inside ``dst``'s row.
     ``advance``: ``blk[0] += 1``.
     """
-    if not _BLOCK_KERNELS:
-        import cupy as cp
+    import cupy as cp
 
-        _BLOCK_KERNELS["window"] = cp.ElementwiseKernel(
-            "raw S src, int64 n_src, raw int64 blk, int64 step, int64 n, int64 cols",
-            "T dst",
-            """
-            const long long c = i / cols, j = i % cols;
-            const long long start = blk[0] * step;
-            const long long avail = min(n, n_src - start);
-            dst = (j < avail) ? T(src[c * n_src + start + j]) : T(0);
-            """,
-            "commkit_block_window",
-        )
-        _BLOCK_KERNELS["put"] = cp.ElementwiseKernel(
-            "T src, raw int64 blk, int64 step, int64 n_dst, int64 cols",
-            "raw T dst",
-            """
-            const long long c = i / cols, j = i % cols;
-            const long long col = blk[0] * step + j;
-            if (col < n_dst) dst[c * n_dst + col] = src;  // never past the row
-            """,
-            "commkit_block_put",
-        )
-        _BLOCK_KERNELS["advance"] = cp.ElementwiseKernel(
-            "", "raw int64 blk", "blk[0] += 1", "commkit_block_advance"
-        )
-    return _BLOCK_KERNELS
+    kernels: dict[str, Any] = {}
+    kernels["window"] = cp.ElementwiseKernel(
+        "raw S src, int64 n_src, raw int64 blk, int64 step, int64 n, int64 cols",
+        "T dst",
+        """
+        const long long c = i / cols, j = i % cols;
+        const long long start = blk[0] * step;
+        const long long avail = min(n, n_src - start);
+        dst = (j < avail) ? T(src[c * n_src + start + j]) : T(0);
+        """,
+        "commkit_block_window",
+    )
+    kernels["put"] = cp.ElementwiseKernel(
+        "T src, raw int64 blk, int64 step, int64 n_dst, int64 cols",
+        "raw T dst",
+        """
+        const long long c = i / cols, j = i % cols;
+        const long long col = blk[0] * step + j;
+        if (col < n_dst) dst[c * n_dst + col] = src;  // never past the row
+        """,
+        "commkit_block_put",
+    )
+    kernels["advance"] = cp.ElementwiseKernel(
+        "", "raw int64 blk", "blk[0] += 1", "commkit_block_advance"
+    )
+    return kernels
 
 
 def _prepare_block(
@@ -229,8 +227,14 @@ def _prepare_block(
         training_symbols, _, _ = dispatch(training_symbols)
         # Known symbols are small: they follow the samples' device.
         training_symbols = to_device(training_symbols, "cpu" if xp is np else "gpu")
-        if training_symbols.ndim == 1:
-            training_symbols = training_symbols[np.newaxis, :]
+        training_symbols = broadcast_channels(
+            training_symbols, C, xp, name="training_symbols"
+        )
+        if training_symbols.shape[-1] > n_sym:
+            raise ValueError(
+                f"{equalizer}(): training_symbols has {training_symbols.shape[-1]} "
+                f"symbols but the record holds {n_sym}; slice it to the record."
+            )
 
     if pilot_mask is not None and pilot_gain_db != 0.0:
         amp = xp.float32(10.0 ** (pilot_gain_db / 20.0))
@@ -269,7 +273,6 @@ def _prepare_block(
             None,
             pad_mode,
             None,
-            sps,
         )
     else:
         lead = state.lead
@@ -388,7 +391,7 @@ def _block_loop(
     run: _Block,
     *,
     run_block: Callable[[int, int], None],
-    store: Callable[[int, int, int], None],
+    store: Callable[[int], None],
     capturable: Callable[[int, int], Any],
     use_graph: bool,
     name: str,
@@ -405,20 +408,19 @@ def _block_loop(
     per block instead of dozens.  ``prepare(B, b_start)`` runs before every
     block, inside its body like ``run.fill_window``: it stages per-block
     inputs into fixed buffers (with ``run.take``, at the device block index on
-    CuPy).  ``store(b_start, b_end, B)`` ends the body (with ``run.put``).
+    CuPy).  ``store(B)`` ends the body (with ``run.put``).
     ``at_resume()`` runs once, before block ``run.resume`` (or after the last
     block), to snapshot the continuation state.
     """
     n_blocks = (run.n_sym + run.block_size - 1) // run.block_size
 
-    def body(B: int, b_start: int, b_end: int) -> None:
+    def body(B: int, b_start: int) -> None:
         """Everything one block does, so that a replay does all of it."""
-        # Everything a block does, so a replay does all of it.
         run.fill_window(B)
         if prepare is not None:
             prepare(B, b_start)
         run_block(B, b_start)
-        store(b_start, b_end, B)
+        store(B)
         run.advance()
 
     if run.block_dev is not None:
@@ -426,12 +428,12 @@ def _block_loop(
     with GraphRunner(name, use_graph) as graphs:
         for b in range(n_blocks):
             b_start = b * run.block_size
-            b_end = min(b_start + run.block_size, run.n_sym)
-            B = b_end - b_start  # symbols this block (may be short for the last)
+            # Symbols this block (the last may be short).
+            B = min(run.block_size, run.n_sym - b_start)
             if at_resume is not None and b_start == run.resume:
                 at_resume()
             key = capturable(B, b_start) if graphs.enabled else None
             run.block = b
-            graphs.run(key, functools.partial(body, B, b_start, b_end))
+            graphs.run(key, functools.partial(body, B, b_start))
         if at_resume is not None and run.resume >= run.n_sym:
             at_resume()

@@ -1,8 +1,8 @@
 """Logging of the CommKit library: :data:`logger` and :func:`set_log_level`.
 
 Importing commkit installs no log handler.  Call :func:`set_log_level` to show
-commkit's own diagnostics with a colored console handler, or configure
-``logging`` in your application as usual.
+commkit's own diagnostics (with a console handler when nothing else would
+print them), or configure ``logging`` in your application as usual.
 """
 
 import logging
@@ -35,17 +35,19 @@ class _ColorFormatter(logging.Formatter):
         logging.CRITICAL: BOLD_RED,
     }
 
-    def __init__(self) -> None:
+    def __init__(self, color: bool = True) -> None:
         super().__init__()
+        # Without color (a file or pipe), the plain format: escape codes
+        # would litter the log.
         self._formatters = {
             lvl: logging.Formatter(
-                f"{color}{self.FORMAT}{self.RESET}",
+                f"{code}{self.FORMAT}{self.RESET}" if color else self.FORMAT,
                 datefmt="%Y-%m-%d %H:%M:%S",
             )
-            for lvl, color in self.LEVEL_COLORS.items()
+            for lvl, code in self.LEVEL_COLORS.items()
         }
         self._default_formatter = logging.Formatter(
-            f"{self.RESET}{self.FORMAT}{self.RESET}",
+            f"{self.RESET}{self.FORMAT}{self.RESET}" if color else self.FORMAT,
             datefmt="%Y-%m-%d %H:%M:%S",
         )
 
@@ -88,12 +90,13 @@ _LEVEL_NAMES = {
 def set_log_level(level: int | str) -> None:
     """Show commkit's log messages at ``level`` and above.
 
-    Sets the level of the ``commkit`` logger.  On the first call it also
-    attaches a colored console handler (stdout), unless the logger already
-    has handlers, and then stops propagation to the root logger (no duplicate
-    lines), so calling this function is all a notebook needs to see commkit's
-    diagnostics.  The handler is attached only on request; importing commkit
-    never configures logging.
+    Sets the level of the ``commkit`` logger.  When neither that logger nor
+    the root logger has a handler (nothing would print the messages), it
+    also attaches a console handler on stdout, colored on a terminal or in
+    Jupyter, so calling this function is all a notebook needs to see
+    commkit's diagnostics.  An application's logging configuration (root
+    handlers, files, pytest's ``caplog``) is left as it is: the messages
+    propagate to it.  Importing commkit never configures logging.
 
     Parameters
     ----------
@@ -120,8 +123,8 @@ def set_log_level(level: int | str) -> None:
             f"set_log_level(): level must be a logging level int or str, got {level!r}."
         )
     logger.setLevel(level)
-    if not logger.handlers:
+    if not logger.handlers and not logging.getLogger().handlers:
         handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(_ColorFormatter())
+        color = sys.stdout.isatty() or "ipykernel" in sys.modules
+        handler.setFormatter(_ColorFormatter(color=color))
         logger.addHandler(handler)
-        logger.propagate = False  # avoid duplicate lines via the root logger

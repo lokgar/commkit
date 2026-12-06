@@ -544,7 +544,7 @@ def demapper_exit_curve(
         raise ValueError(f"{name}: give one of noise_var and esn0_db.")
     es = constellation.power()
     if noise_var is None:
-        n0 = es / 10 ** (float(esn0_db) / 10)  # type: ignore[arg-type]
+        n0 = es / 10 ** (require_finite(esn0_db, f"{name}: esn0_db") / 10)
         nv = n0 / 2 if real else n0
     else:
         nv = require_finite(noise_var, f"{name}: noise_var", low=0.0)
@@ -819,17 +819,19 @@ def _variable_curve(info: np.ndarray, sigma_ch: float, groups: _Groups) -> np.nd
     others, channel, weight = groups
     a = _j_inv(info)[..., None] ** 2
     sigma2 = others * a + np.where(channel, sigma_ch**2, 0.0)
-    return np.sum(weight * _j(np.sqrt(sigma2)), axis=-1)
+    return np.asarray(np.sum(weight * _j(np.sqrt(sigma2)), axis=-1))
 
 
 def _check_curve(info: np.ndarray, groups: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
     """Extrinsic information of the check nodes at a-priori ``info``."""
     others, weight = groups
     a = _j_inv(1.0 - np.asarray(info, dtype=np.float64))[..., None]
-    return np.sum(weight * (1.0 - _j(np.sqrt(others) * a)), axis=-1)
+    return np.asarray(np.sum(weight * (1.0 - _j(np.sqrt(others) * a)), axis=-1))
 
 
-def _tunnel_open(sigma_ch: float, var_groups: _Groups, check_groups: tuple) -> bool:
+def _tunnel_open(
+    sigma_ch: float, var_groups: _Groups, check_groups: tuple[Any, ...]
+) -> bool:
     """Whether one iteration gains information everywhere below 0.99."""
     after = _check_curve(
         _variable_curve(_TUNNEL_GRID, sigma_ch, var_groups), check_groups
@@ -867,13 +869,13 @@ def _j_table() -> tuple[np.ndarray, np.ndarray]:
 def _j(sigma: Any) -> np.ndarray:
     """Information of a consistent Gaussian LLR of standard deviation ``sigma``."""
     s, info = _j_table()
-    return np.interp(sigma, s, info)
+    return np.asarray(np.interp(sigma, s, info))
 
 
 def _j_inv(info: Any) -> np.ndarray:
     """``σ`` of the consistent Gaussian LLR carrying ``info``."""
     s, table = _j_table()
-    return np.interp(info, table, s)
+    return np.asarray(np.interp(info, table, s))
 
 
 def _information(llrs: ArrayType, bits: ArrayType) -> float:
@@ -913,7 +915,7 @@ def _information(llrs: ArrayType, bits: ArrayType) -> float:
         - 0.5 * (np.count_nonzero(h0) - 1) / (2.0 * n0)
         - 0.5 * (np.count_nonzero(h1) - 1) / (2.0 * n1)
     ) / math.log(2.0)
-    return min(max(total, 0.0), 1.0)
+    return float(min(max(total, 0.0), 1.0))
 
 
 def _a_priori_llrs(sign: ArrayType, info: float, gen: Any, xp: Any) -> ArrayType:

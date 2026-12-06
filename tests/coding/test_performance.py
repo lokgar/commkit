@@ -176,6 +176,30 @@ class TestErrorRateCurve:
             error_rate_curve(h, constellation=q, esn0_db=[0], max_blocks=1.5)
         with pytest.raises(ValueError, match="device"):
             error_rate_curve(h, constellation=q, esn0_db=[0], device="tpu")
+        with pytest.raises(ValueError, match="llr_method"):
+            error_rate_curve(h, constellation=q, esn0_db=[0], llr_method="max")
+
+    @pytest.mark.parametrize("llr_method", ["maxlog", "exact"])
+    def test_llr_method_reaches_the_demapper(
+        self, monkeypatch: Any, llr_method: str
+    ) -> None:
+        seen = []
+        llr = Constellation.llr
+
+        def spy(self: Constellation, symbols: Any, **kwargs: Any) -> Any:
+            seen.append(kwargs["method"])
+            return llr(self, symbols, **kwargs)
+
+        monkeypatch.setattr(Constellation, "llr", spy)
+        error_rate_curve(
+            LinearBlockCode.hamming(3),
+            constellation=Constellation.qam(16),
+            esn0_db=[6.0],
+            max_blocks=50,
+            llr_method=llr_method,
+            rng=2,
+        )
+        assert seen and set(seen) == {llr_method}
 
     def test_curve_value(self) -> None:
         """Counts are read-only int64 host copies; the rates follow from them."""

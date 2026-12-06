@@ -177,6 +177,21 @@ class TestFoeMthPower:
         outside = est((-5_000.0, 5_000.0))
         assert -5_000.0 - 200.0 <= outside <= 5_000.0 + 200.0
 
+    @pytest.mark.parametrize(
+        ("n_sym", "nfft"), [(1000, None), (3000, None), (1024, 4096)]
+    )
+    def test_jacobsen_handles_zero_padding(self, xp, n_sym, nfft):
+        """Non-power-of-two N and explicit nfft > N stay accurate under zero-padding."""
+        fo = 123_456.0
+        sig = _qam_signal(xp, 4, n_sym, fo_hz=fo)
+        est = frequency.estimate_frequency_offset(
+            sig.samples,
+            frequency.MthPower(nfft=nfft, interpolation="jacobsen"),
+            sampling_rate=FS,
+            constellation=Constellation.qam(4),
+        )
+        assert float(est.value) == pytest.approx(fo, abs=250.0)
+
     def test_search_range_empty_raises(self, xp):
         """Empty search_range raises ValueError."""
         sig = _qam_signal(xp, 4, 1024, fo_hz=0.0)
@@ -596,6 +611,35 @@ class TestFoeRegression:
 # =============================================================================
 
 
+class TestFoeScaleInvariance:
+    """The power-law estimators do not depend on the record's scale."""
+
+    @pytest.mark.parametrize(
+        "method",
+        [frequency.MthPower(), frequency.MengaliMorelli()],
+        ids=["mth-power", "mengali-morelli"],
+    )
+    @pytest.mark.parametrize("scale", [1e-12, 1e10], ids=["weak", "adc-counts"])
+    def test_estimate_survives_extreme_scales(self, xp, method, scale) -> None:
+        """x^4 of a complex64 record at 1e-12 underflows (1e-48) and at 1e10
+        overflows (1e40); the record scaled by a power of two first gives
+        the unit-scale estimate (to the float32 rounding of the scaling)."""
+        sig = _qam_signal(xp, 4, 4096, fo_hz=12_000.0)
+        kw = {"sampling_rate": FS, "constellation": Constellation.qam(4)}
+        ref = frequency.estimate_frequency_offset(sig.samples, method, **kw)
+        x = (sig.samples * scale).astype(xp.complex64)
+        got = frequency.estimate_frequency_offset(x, method, **kw)
+        assert float(got.value) == pytest.approx(float(ref.value), abs=1.0)
+
+    def test_mengali_morelli_needs_two_samples(self, xp) -> None:
+        with pytest.raises(ValueError, match="at least 2 samples"):
+            frequency.estimate_frequency_offset(
+                xp.ones(1, dtype=xp.complex64),
+                frequency.MengaliMorelli(power=1),
+                sampling_rate=FS,
+            )
+
+
 class TestCorrectFrequencyOffsetBranches:
     """Branches for real-valued and MIMO input in correct_static_frequency_offset."""
 
@@ -737,7 +781,7 @@ class TestFindBiasTone:
 def _block_estimate(n, block_size, overlap, values, sampling_rate=1e6):
     """A BlockwiseFrequencyEstimate with given per-block values."""
     starts, length = frequency._block_starts(n, block_size, overlap)
-    centers = np.array([st + length / 2.0 for st in starts])
+    centers = np.array([st + (length - 1) / 2.0 for st in starts])
     block_values = np.asarray(values(len(starts)), dtype=np.float64)
     return frequency.BlockwiseFrequencyEstimate(
         value=np.asarray(block_values.mean(axis=-1)),
@@ -826,7 +870,9 @@ class TestCorrectFrequencyOffsetBlockwise:
             constellation=Constellation.qam(4),
         )
         assert est.block_values.shape == (len(starts),)
-        np.testing.assert_allclose(est.block_centers, np.array(starts) + block_size / 2)
+        np.testing.assert_allclose(
+            est.block_centers, np.array(starts) + (block_size - 1) / 2
+        )
         values = to_numpy(est.block_values)
         assert np.all(np.abs(values - 6_000.0) < 600.0)
 

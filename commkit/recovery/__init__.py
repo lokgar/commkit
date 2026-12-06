@@ -18,9 +18,6 @@ trajectories, and the ambiguity resolution against the reference,
 
 from __future__ import annotations
 
-# Re-exported so ``patch("commkit.recovery.logger...")`` and similar
-# attribute access on the package namespace keep working.
-from ..logger import logger
 from .bps import BPS
 from .carrier_phase import correct_carrier_phase, estimate_carrier_phase
 from .corrections import (

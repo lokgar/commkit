@@ -133,9 +133,7 @@ def _estimate_carrier_phase(
             f"got {type(method).__name__}."
         )
     sig = inp.signal
-    fs = None
-    if sig is not None or sampling_rate is not None:
-        fs = inp.sampling_rate(sampling_rate)
+    fs = inp.sampling_rate(sampling_rate, required=False)
     symbol_rate = isinstance(method, _SYMBOL_RATE)
     if sig is not None and symbol_rate and not np.isclose(inp.sps(), 1.0, rtol=1e-9):
         raise ValueError(

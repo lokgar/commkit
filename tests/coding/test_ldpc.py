@@ -260,6 +260,29 @@ class TestDecoding:
         assert not bool(res.valid.any())
         assert bool((res.iterations == 4).all())
 
+    def test_pon_nonconverging_clamped_and_nan_fails_valid(self, xp: Any) -> None:
+        """Non-converging high-degree LDPC never overflows to NaN and bogus NaN input stays invalid."""
+        code = LDPCCode.pon()
+        llrs = xp.asarray(
+            np.random.default_rng(6).standard_normal(code.n), dtype=xp.float32
+        )
+        res = decode(
+            llrs,
+            code=code,
+            method=MinSum(scale=0.75, max_iterations=50, early_stop=False),
+        )
+        assert bool(xp.isfinite(res.llrs).all())
+        assert not bool(res.valid[0])
+
+        bad = llrs.copy()
+        bad[0] = np.nan
+        res_nan = decode(
+            bad,
+            code=code,
+            method=MinSum(scale=0.75, max_iterations=2, early_stop=False),
+        )
+        assert not bool(res_nan.valid[0])
+
     @pytest.mark.parametrize("num_frames", [
         pytest.param(12, id="smoke"),
         pytest.param(100, id="validation", marks=pytest.mark.slow),
@@ -309,3 +332,32 @@ class TestDecoding:
         res = decode(mapping.compute_llr(rx, noise_var=10**-0.6), code=code)
         assert metrics.ber(res.bits, sig.reference.info_bits) == 0.0
         assert bool(res.valid.all())
+
+
+class TestSumProductRow:
+    """The check-node update of the Numba sum-product decoder (the GPU kernel
+    shares the formula and is compared with it in ``test_ldpc_kernel.py``)."""
+
+    def test_phi_keeps_its_tail(self) -> None:
+        """``phi(x) = -log tanh(x / 2)`` keeps ``2 e^-x`` where float32
+        ``tanh(x / 2)`` rounds to 1 (from ``x = 17.6``)."""
+        from commkit.coding._numba_loops import phi
+
+        for x in (5.0, 17.6, 20.0, 29.0):
+            exact = -np.log(np.tanh(np.float64(x) / 2))
+            assert float(phi(np.float32(x))) == pytest.approx(exact, rel=1e-5)
+
+    def test_weak_edge_among_strong_edges(self) -> None:
+        """The message to the weak edge of a row is ``phi`` of the strong
+        edges' sum, 14.90 here; in float32, ``total - phi(|q_weak|)`` keeps
+        that sum (6.8e-7) only to the ulp of ``phi(0.05) = 3.7`` (2.4e-7),
+        which gave 14.84 (measured)."""
+        from commkit.coding._numba_loops import sum_product_row
+
+        q = np.array([0.05, 16.0, 16.0, 16.0], dtype=np.float32)
+        a = q.copy()
+        r = np.zeros(4, dtype=np.float32)
+        sum_product_row(a, r, np.arange(4), 0, 4)
+        phi64 = -np.log(np.tanh(q.astype(np.float64) / 2))
+        expect = -np.log(np.tanh((phi64.sum() - phi64) / 2))
+        np.testing.assert_allclose(r, expect, rtol=1e-4)

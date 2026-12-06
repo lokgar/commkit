@@ -62,6 +62,6 @@ def test_mi_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
     tx = c.points[rng.integers(0, c.order, (2, 1 << 14))]
     noise = 0.05 * (rng.standard_normal(tx.shape) + 1j * rng.standard_normal(tx.shape))
     y = (tx + noise).astype(np.complex64)
-    assert _workspace(lambda: metrics.mi(y, noise_var=0.005, constellation=c)) < (
+    assert _workspace(lambda: metrics.mi(y, tx, noise_var=0.005, constellation=c)) < (
         20 * y.nbytes
     )

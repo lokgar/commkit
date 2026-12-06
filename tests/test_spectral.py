@@ -123,6 +123,22 @@ class TestPowerSpectralDensity:
         assert f.shape == (51,) and p.shape == (51,)
         assert "exceeds the record" in caplog.text
 
+    @pytest.mark.parametrize(
+        ("dtype", "out"), [(np.int16, np.float32), (np.int32, np.float64)]
+    )
+    def test_welch_psd_of_integer_adc_codes(self, xp: Any, dtype, out) -> None:
+        """Integer codes give the PSD of their float values (as scipy) in
+        the float precision holding them; it was cast back to the integer
+        dtype, all zeros for a unit-scale level."""
+        rng = np.random.default_rng(0)
+        codes = rng.integers(-2000, 2000, 4096).astype(dtype)
+        _, p = spectral.welch_psd(xp.asarray(codes), sampling_rate=1.0, nperseg=256)
+        _, expected = scipy.signal.welch(
+            codes.astype(np.float64), fs=1.0, nperseg=256, detrend=False
+        )
+        assert p.dtype == out
+        np.testing.assert_allclose(to_numpy(p), expected, rtol=1e-4)
+
 
 class TestFrequencyShift:
     """Tests for complex frequency shifting and phase modulation."""
@@ -318,6 +334,36 @@ class TestAddPilotTone:
         )
         p_tone = float(xp.mean(xp.abs(y - x) ** 2))
         assert abs(10 * np.log10(p_tone / p_sig) - psr_db) < 0.05
+
+    @pytest.mark.parametrize(
+        ("frequency", "phase_init"),
+        [(30.0, 0.0), (0.001, 0.0), (49.999, 0.0), (49.999, 1.0), (0.001, -2.0)],
+        ids=["inside", "dc", "nyquist", "nyquist-phase", "dc-phase"],
+    )
+    def test_real_tone_power_at_the_band_edges(
+        self, xp: Any, frequency: float, phase_init: float
+    ) -> None:
+        """A real tone snapped to DC or Nyquist is cos(phase_init) or
+        (-1)^n cos(phase_init), not a cosine of power 1/2: the PSR still
+        holds (it was +3 dB at phase_init=0, and lower at other phases)."""
+        x = xp.asarray(np.random.default_rng(0).standard_normal(4096))
+        y = spectral.add_pilot_tone(
+            x,
+            sampling_rate=100.0,
+            frequency=frequency,
+            power_ratio_db=-10.0,
+            phase_init=phase_init,
+        )
+        p_tone = float(xp.mean((y - x) ** 2))
+        p_sig = float(xp.mean(x**2))
+        assert 10 * np.log10(p_tone / p_sig) == pytest.approx(-10.0, abs=1e-6)
+
+    def test_real_tone_without_power_raises(self, xp: Any) -> None:
+        x = xp.asarray(np.random.default_rng(0).standard_normal(4096))
+        with pytest.raises(ValueError, match="no power"):
+            spectral.add_pilot_tone(
+                x, sampling_rate=100.0, frequency=49.999, phase_init=np.pi / 2
+            )
 
     def test_peak_location(self, xp: Any) -> None:
         """The injected tone shows up as the dominant spectral peak at the snapped f_p."""

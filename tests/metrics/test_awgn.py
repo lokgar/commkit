@@ -172,6 +172,26 @@ class TestInformation:
             np.testing.assert_allclose(awgn_mi(c, esn0_db=esn0), mi, atol=1e-6)
             np.testing.assert_allclose(awgn_gmi(c, esn0_db=esn0), gmi, atol=1e-6)
 
+    @pytest.mark.parametrize("separable", [True, False], ids=["qam", "psk"])
+    def test_zero_probability_points_drop_out(self, separable):
+        """Points that are never sent change no rate: with zero probability on
+        every point whose first bit is 1, MI and GMI equal those of the
+        remaining eight points without that (constant) bit, at every Es/N0
+        (NaN at 30 dB and above before, from log(0) times p = 0)."""
+        import dataclasses
+
+        base = Constellation.qam(16) if separable else Constellation.psk(16)
+        keep = base.bit_labels[:, 0] == 0
+        sparse = dataclasses.replace(base, pmf=np.where(keep, 1 / 8, 0.0))
+        dense = Constellation(base.points[keep], bit_labels=base.bit_labels[keep, 1:])
+        esn0 = np.array([-5.0, 10.0, 30.0, 40.0])
+        np.testing.assert_allclose(
+            awgn_mi(sparse, esn0_db=esn0), awgn_mi(dense, esn0_db=esn0), atol=1e-9
+        )
+        np.testing.assert_allclose(
+            awgn_gmi(sparse, esn0_db=esn0), awgn_gmi(dense, esn0_db=esn0), atol=1e-9
+        )
+
 
 class TestInterface:
     def test_scalar_and_array(self):

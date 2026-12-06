@@ -6,7 +6,6 @@ end), array or Signal; the front end is :mod:`commkit.analysis.interferometry`.
 """
 
 from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
 
@@ -46,6 +45,11 @@ __all__ = [
 
 def _check_delay(delay: float) -> None:
     require_finite(delay, "delay", low=0.0)
+
+
+def _check_f_shift(f_shift: float | None) -> None:
+    if f_shift is not None:
+        require_finite(f_shift, "f_shift")
 
 
 @dataclass(frozen=True)
@@ -168,8 +172,10 @@ class DshFmFit:
 
     def __post_init__(self) -> None:
         _check_delay(self.delay)
+        _check_f_shift(self.f_shift)
         _check_nperseg(self.nperseg)
         _check_fence(self.f_min, self.f_max)
+        require_finite(self.notch_guard, "notch_guard", low=0.0, inclusive=True)
 
 
 @dataclass(frozen=True)
@@ -212,6 +218,7 @@ class DshIncrement:
 
     def __post_init__(self) -> None:
         _check_delay(self.delay)
+        _check_f_shift(self.f_shift)
         if self.lags is not None:
             lags = tuple(require_int(lag, "lags", low=1) for lag in self.lags)
             if len(set(lags)) < 2:
@@ -359,12 +366,15 @@ def _delay_samples(delay: float, fs: float) -> float:
     return m_samp
 
 
-def _lorentzian_widths(f, p, level_lin):
+def _lorentzian_widths(f: np.ndarray, p: np.ndarray, level_lin: float) -> float:
     """Full width of a spectral line ``level_lin`` (linear ratio) below its peak.
 
     Walks outward from the peak bin to the nearest below-threshold bin on each
     side and interpolates the crossing in log-power.  Returns NaN when the
-    threshold is never crossed (e.g. it sits below the noise floor).
+    threshold is never crossed (e.g. it sits below the noise floor).  An
+    empty (zero) below-threshold bin puts the crossing at its above-threshold
+    neighbor, the limit of the log interpolation (``log 0`` would give
+    ``inf / inf``).
 
     Host-side NumPy by design: the caller hands it an ``nperseg``-sized Welch
     spectrum already brought to the host with a single transfer, and the
@@ -381,10 +391,15 @@ def _lorentzian_widths(f, p, level_lin):
 
     i0 = left[-1]  # crossing between i0 and i0+1
     i1 = i_pk + 1 + right[0]  # crossing between i1-1 and i1
-    l0, l1 = np.log(p[i0]), np.log(p[i0 + 1])
-    f_lo = f[i0] + (f[i0 + 1] - f[i0]) * (np.log(thr) - l0) / (l1 - l0)
-    r0, r1 = np.log(p[i1 - 1]), np.log(p[i1])
-    f_hi = f[i1 - 1] + (f[i1] - f[i1 - 1]) * (np.log(thr) - r0) / (r1 - r0)
+    log_thr = np.log(thr)
+    f_lo = f[i0 + 1]
+    if p[i0] > 0:
+        l0, l1 = np.log(p[i0]), np.log(p[i0 + 1])
+        f_lo = f[i0] + (f[i0 + 1] - f[i0]) * (log_thr - l0) / (l1 - l0)
+    f_hi = f[i1 - 1]
+    if p[i1] > 0:
+        r0, r1 = np.log(p[i1 - 1]), np.log(p[i1])
+        f_hi = f[i1 - 1] + (f[i1] - f[i1 - 1]) * (log_thr - r0) / (r1 - r0)
     return float(f_hi - f_lo)
 
 
@@ -403,7 +418,7 @@ def _dsh_fm_psd(samples: ArrayType, method: DshFmFit, fs: float) -> DshFmFitEsti
     # Summary layer: one transfer, host-side fit on the plot-sized spectrum.
     f_cpu = _to_host(f, np.float64)
     S_cpu = _to_host(S_beat, np.float64)
-    S2 = S_cpu[None, :] if S_cpu.ndim == 1 else S_cpu
+    S2, was_1d = as_2d(S_cpu, name="fm_psd")
     n_ch = S2.shape[0]
 
     g = np.asarray(
@@ -464,20 +479,15 @@ def _dsh_fm_psd(samples: ArrayType, method: DshFmFit, fs: float) -> DshFmFitEsti
         )
     f_used = f_cpu[used2.any(axis=0)]
 
-    def per_channel(a: np.ndarray) -> Any:
-        """The channel axis dropped for 1-D input."""
-        return a[0] if S_cpu.ndim == 1 else a
-
-    was_1d = dphi.ndim == 1
     return DshFmFitEstimate(
         value=to_report_scalar(np.pi * theta[:, 0], was_1d=was_1d),
         method=method,
         f_shift=f_hat,
         frequencies=f_cpu,
-        fm_psd=per_channel(S_laser),
-        fm_psd_model=per_channel(model),
+        fm_psd=restore_1d(was_1d, S_laser),
+        fm_psd_model=restore_1d(was_1d, model),
         valid=valid,
-        used=per_channel(used2),
+        used=restore_1d(was_1d, used2),
         band=(float(f_used[0]), float(f_used[-1])),
         num_segments=k_seg,
         flicker=to_report_scalar(theta[:, 1], was_1d=was_1d),
@@ -562,7 +572,7 @@ def _dsh_lorentzian(
     # nperseg-sized spectrum - host-side NumPy on purpose.
     f_cpu = _to_host(f, np.float64)
     P_cpu = _to_host(P, np.float64)
-    P2 = P_cpu[None, :] if P_cpu.ndim == 1 else P_cpu
+    P2, _ = as_2d(P_cpu, name="psd")
     c = P2.shape[0]
 
     r_deep = 10.0 ** (level_db / 10.0)
@@ -586,6 +596,10 @@ def _dsh_lorentzian(
 
         i_pk = int(np.argmax(p))
         f_peak[ch] = f_cpu[i_pk]
+        # Median of the whole two-sided spectrum, empty half of an analytic
+        # real beat included: within ~1 dB of the same beat as IQ (measured,
+        # 1-20 MHz lines, 10-30 dB SNR); the positive side alone sits ~6 dB
+        # higher, in the line's wings.
         dyn_db = 10.0 * np.log10(p[i_pk] / np.median(p))
         if dyn_db < level_db + 10.0:
             logger.warning(

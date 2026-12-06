@@ -2,7 +2,7 @@
 
 Single source of the nonlinear fiber model used by
 ``impairments.apply_fiber_propagation`` (the channel) and
-``filtering.correct_fiber_propagation`` (digital backpropagation, DBP):
+``equalization.correct_fiber_propagation`` (digital backpropagation, DBP):
 
 - :class:`Fiber`: the fiber's description (loss, dispersion and its slope,
   Kerr coefficient, PMD).
@@ -65,6 +65,7 @@ the fused kernels and the graph.
 
 from __future__ import annotations
 
+import functools
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -141,18 +142,18 @@ class Fiber:
             value = getattr(self, name)
             if value is None and name == "dispersion_slope_ps_nm2_km":
                 continue
-            if not isinstance(value, int | float | np.integer | np.floating) or (
-                not math.isfinite(value)
-            ):
-                raise ValueError(
-                    f"Fiber: {name} must be a finite number, got {value!r}."
-                )
-            object.__setattr__(self, name, float(value))
-        for name in ("attenuation_db_km", "nonlinearity_per_w_km", "pmd_ps_sqrt_km"):
-            if getattr(self, name) < 0:
-                raise ValueError(
-                    f"Fiber: {name} must be >= 0, got {getattr(self, name)}."
-                )
+            nonnegative = name in (
+                "attenuation_db_km",
+                "nonlinearity_per_w_km",
+                "pmd_ps_sqrt_km",
+            )
+            value = require_finite(
+                value,
+                f"Fiber: {name}",
+                low=0.0 if nonnegative else None,
+                inclusive=True,
+            )
+            object.__setattr__(self, name, value)
 
     @property
     def alpha_per_km(self) -> float:
@@ -393,67 +394,65 @@ class _Ops:
         return x
 
 
-_KERNELS: dict[str, Any] = {}
-
-
+@functools.cache
 def _cupy_kernels() -> dict[str, Any]:
     """Fused CuPy elementwise kernels of the three stages (complex64)."""
-    if not _KERNELS:
-        import cupy as cp
+    import cupy as cp
 
-        _KERNELS["linear"] = cp.ElementwiseKernel(
-            "float32 phi, float32 scale",
-            "complex64 x",
-            """
-            float s, c;
-            sincosf(phi, &s, &c);
-            x = x * complex<float>(scale * c, scale * s);
-            """,
-            "commkit_fiber_linear",
-        )
-        _KERNELS["linear_pmd"] = cp.ElementwiseKernel(
-            "float32 phi, float32 omega, float32 scale, "
-            "float32 half_tau, raw complex64 u, int32 k",
-            "complex64 x0, complex64 x1",
-            """
-            float s, c, sd, cd;
-            sincosf(phi, &s, &c);
-            sincosf(omega * half_tau, &sd, &cd);
-            const complex<float> h(scale * c, scale * s);
-            const complex<float> u00 = u[4 * k], u01 = u[4 * k + 1];
-            const complex<float> u10 = u[4 * k + 2], u11 = u[4 * k + 3];
-            const complex<float> y0 =
-                (u00 * x0 + u01 * x1) * h * complex<float>(cd, -sd);
-            const complex<float> y1 =
-                (u10 * x0 + u11 * x1) * h * complex<float>(cd, sd);
-            x0 = conj(u00) * y0 + conj(u10) * y1;
-            x1 = conj(u01) * y0 + conj(u11) * y1;
-            """,
-            "commkit_fiber_linear_pmd",
-        )
-        _KERNELS["kerr1"] = cp.ElementwiseKernel(
-            "float32 k",
-            "complex64 x",
-            """
-            float s, c;
-            sincosf(-k * norm(x), &s, &c);
-            x = x * complex<float>(c, s);
-            """,
-            "commkit_fiber_kerr1",
-        )
-        _KERNELS["kerr2"] = cp.ElementwiseKernel(
-            "float32 k",
-            "complex64 x0, complex64 x1",
-            """
-            float s, c;
-            sincosf(-k * (norm(x0) + norm(x1)), &s, &c);
-            const complex<float> r(c, s);
-            x0 = x0 * r;
-            x1 = x1 * r;
-            """,
-            "commkit_fiber_kerr2",
-        )
-    return _KERNELS
+    kernels: dict[str, Any] = {}
+    kernels["linear"] = cp.ElementwiseKernel(
+        "float32 phi, float32 scale",
+        "complex64 x",
+        """
+        float s, c;
+        sincosf(phi, &s, &c);
+        x = x * complex<float>(scale * c, scale * s);
+        """,
+        "commkit_fiber_linear",
+    )
+    kernels["linear_pmd"] = cp.ElementwiseKernel(
+        "float32 phi, float32 omega, float32 scale, "
+        "float32 half_tau, raw complex64 u, int32 k",
+        "complex64 x0, complex64 x1",
+        """
+        float s, c, sd, cd;
+        sincosf(phi, &s, &c);
+        sincosf(omega * half_tau, &sd, &cd);
+        const complex<float> h(scale * c, scale * s);
+        const complex<float> u00 = u[4 * k], u01 = u[4 * k + 1];
+        const complex<float> u10 = u[4 * k + 2], u11 = u[4 * k + 3];
+        const complex<float> y0 =
+            (u00 * x0 + u01 * x1) * h * complex<float>(cd, -sd);
+        const complex<float> y1 =
+            (u10 * x0 + u11 * x1) * h * complex<float>(cd, sd);
+        x0 = conj(u00) * y0 + conj(u10) * y1;
+        x1 = conj(u01) * y0 + conj(u11) * y1;
+        """,
+        "commkit_fiber_linear_pmd",
+    )
+    kernels["kerr1"] = cp.ElementwiseKernel(
+        "float32 k",
+        "complex64 x",
+        """
+        float s, c;
+        sincosf(-k * norm(x), &s, &c);
+        x = x * complex<float>(c, s);
+        """,
+        "commkit_fiber_kerr1",
+    )
+    kernels["kerr2"] = cp.ElementwiseKernel(
+        "float32 k",
+        "complex64 x0, complex64 x1",
+        """
+        float s, c;
+        sincosf(-k * (norm(x0) + norm(x1)), &s, &c);
+        const complex<float> r(c, s);
+        x0 = x0 * r;
+        x1 = x1 * r;
+        """,
+        "commkit_fiber_kerr2",
+    )
+    return kernels
 
 
 class _FusedOps(_Ops):
@@ -575,7 +574,7 @@ def _ase_std(link: _Link, noise_figure_db: float, sampling_rate: float) -> float
     return math.sqrt(density * sampling_rate / 2.0)
 
 
-def _outer_band_fraction(X: ArrayType, xp: ModuleType, sampling_rate: float) -> float:
+def _outer_band_fraction(X: ArrayType, xp: ModuleType) -> float:
     """Fraction of the spectrum's power beyond 0.4 f_s."""
     n = X.shape[-1]
     k = int(0.4 * n)  # |f| > 0.4 f_s: FFT bins k + 1 .. n - k - 1, contiguous
@@ -672,7 +671,7 @@ def propagate(
 
     def check_aliasing(X: ArrayType) -> None:
         """Warn when the spectrum after the first span reaches the outer band."""
-        fraction = _outer_band_fraction(X, xp, sampling_rate)
+        fraction = _outer_band_fraction(X, xp)
         if fraction > _ALIASING_FRACTION:
             logger.warning(
                 "Fiber propagation: %.2g of the power lies beyond 0.4 f_s after "
@@ -695,7 +694,8 @@ def propagate(
 
 
 def _pointer(x: Any) -> int:
-    """Device address of a CuPy array's buffer."""
+    """Device address of a CuPy array's buffer (``ArrayType`` includes NumPy,
+    whose ``data`` is a ``memoryview``, so the CuPy attribute is read here)."""
     return int(x.data.ptr)
 
 

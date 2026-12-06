@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 
 from .. import _fft
-from ..backend import _to_host, get_array_module, to_device
+from ..backend import _to_host, get_array_module
 from ..core._signal_input import SignalInput
 from ..frequency import PilotSlopeEstimate
 from ..recovery import (
@@ -42,7 +42,7 @@ def plot_carrier_phase_trajectory(
     phase: Any,
     *,
     num_train_symbols: int = 0,
-    ax=None,
+    ax: Any | None = None,
     label: str | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
@@ -114,7 +114,7 @@ def _plot_trajectory(
     block_centers: Any,
     *,
     num_train_symbols: int = 0,
-    ax=None,
+    ax: Any | None = None,
     label: str | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
@@ -144,8 +144,8 @@ def _plot_trajectory(
             **_reference_line(),
         )
 
-    phi_mean = float(phi_deg.mean())
-    phi_std = float(phi_deg.std())
+    xp = get_array_module(phi_deg)
+    phi_mean, phi_std = _to_host(xp.stack([phi_deg.mean(), phi_deg.std()]))
     axi.set_title(f"{title}  [$\\mu$={phi_mean:.1f}°,  $\\sigma$={phi_std:.2f}°]")
     axi.set_xlabel("Symbol Index")
     axi.set_ylabel("Phase [deg]")
@@ -164,7 +164,7 @@ def _plot_pilot_phases(
     legend: bool | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
-    ax=None,
+    ax: Any | None = None,
     show: bool = False,
     title: str = "Pilot Phase Estimate",
     max_points: int = 4000,
@@ -178,16 +178,13 @@ def _plot_pilot_phases(
     panels = _select(
         quantity, ("pilots", "trajectory"), label=label, xlim=xlim, ylim=ylim
     )
-    pilot_phase = estimate.pilot_phase
     is_phase = isinstance(estimate, CarrierPhaseEstimate)
-    pilot_indices = _to_host(estimate.pilot_indices)
-    phi_pilots_u = _to_host(pilot_phase)
+    pilot_indices = np.asarray(estimate.pilot_indices, dtype=np.float64)
+    phi_pilots = _device_channels(estimate.pilot_phase)  # (C, P), on its device
+    xp = get_array_module(phi_pilots)
     phi_full = _device_channels(estimate.value) if is_phase else None
     f_est = None if is_phase else np.atleast_1d(_to_host(estimate.value))
-    pilot_indices = to_device(pilot_indices, "cpu").astype(float)
-    if phi_pilots_u.ndim == 1:
-        phi_pilots_u = phi_pilots_u[None, :]
-    C, P = phi_pilots_u.shape
+    C, P = phi_pilots.shape
 
     f_ests: list[float] | None
     if f_est is None:
@@ -197,6 +194,23 @@ def _plot_pilot_phases(
     else:
         f_ests = [float(f_est)] * C
 
+    # Least-squares line φ(t) = slope·t + φ₀ per channel, fitted on the
+    # device: only the 2C coefficients and the decimated pilots cross.  Pilot
+    # indices are samples of the estimated record: seconds with a sampling
+    # rate (PilotSlope), symbols otherwise (PilotInterpolation).
+    t_pilots = pilot_indices / (sampling_rate or 1.0)
+    t_mean = float(np.mean(t_pilots)) if P else 0.0
+    t_c = t_pilots - t_mean
+    t_var = float(np.dot(t_c, t_c))
+    phi_mean = xp.mean(phi_pilots, axis=-1)
+    if P > 1 and t_var > 0:
+        dev = xp.asarray(t_c, dtype=phi_pilots.real.dtype)
+        slopes = (phi_pilots - phi_mean[:, None]) @ dev / t_var
+    else:
+        slopes = xp.zeros_like(phi_mean)
+    slope_h, mean_h = _to_host(xp.stack([slopes, phi_mean]), np.float64)
+    ends = pilot_indices[[0, -1]] if P else pilot_indices
+
     has_full = phi_full is not None
     if quantity == "trajectory" and not has_full:
         raise ValueError("quantity='trajectory' requires a carrier-phase estimate")
@@ -204,24 +218,15 @@ def _plot_pilot_phases(
         panels = tuple(p for p in panels if p != "trajectory")
     fig, axes = _panel_grid(ax, C, len(panels))
 
-    # Pilot indices are samples of the estimated record: seconds with a
-    # sampling rate (PilotSlope), symbols otherwise (PilotInterpolation).
-    t_pilots = pilot_indices / (sampling_rate or 1.0)
     for i in range(C):
-        phi_p = phi_pilots_u[i]
+        slope = float(slope_h[i])
+        phi_fit = slope * (ends / (sampling_rate or 1.0) - t_mean) + mean_h[i]
+        # Decimated by pilot number on the device; the host maps the kept
+        # numbers to their indices.
+        kept, pilots_deg = _trace(phi_pilots[i] * (180.0 / np.pi), max_points)
+        pilots_x = pilot_indices[kept.astype(np.int64)]
         ch_suffix = f" - Ch {i}" if C > 1 else ""
 
-        # Linear fit: φ(t) = 2π·Δf·t + φ₀
-        if P > 1:
-            t_c = t_pilots - np.mean(t_pilots)
-            t_var = float(np.dot(t_c, t_c))
-            slope = (
-                float(np.dot(t_c, phi_p - np.mean(phi_p)) / t_var) if t_var > 0 else 0.0
-            )
-            phi_fit = slope * t_pilots + (np.mean(phi_p) - slope * np.mean(t_pilots))
-        else:
-            slope = 0.0
-            phi_fit = phi_p.copy()
         if f_ests is not None:
             fit_label = f"Fit  $\\Delta f$={f_ests[i]:.3f} Hz"
         elif sampling_rate is not None:
@@ -232,14 +237,14 @@ def _plot_pilot_phases(
         if "pilots" in panels:
             ax1 = axes[i, panels.index("pilots")]
             ax1.scatter(
-                pilot_indices,
-                np.degrees(phi_p),
+                pilots_x,
+                pilots_deg,
                 s=_marker_area(0.62),
                 zorder=5,
                 label=label or r"Pilot $\phi$ (unwrapped)",
             )
             ax1.plot(
-                pilot_indices,
+                ends,
                 np.degrees(phi_fit),
                 "--",
                 color="C3",
@@ -259,8 +264,8 @@ def _plot_pilot_phases(
                 label=label or r"$\hat{\phi}$ (interpolated)",
             )
             ax2.scatter(
-                pilot_indices,
-                np.degrees(phi_p),
+                pilots_x,
+                pilots_deg,
                 s=_marker_area(0.53),
                 color="C3",
                 zorder=5,
@@ -285,7 +290,7 @@ def _plot_pilot_tone(
     legend: bool | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
-    ax=None,
+    ax: Any | None = None,
     show: bool = False,
     title: str = "CPR - Pilot Tone",
     max_points: int = 4000,
@@ -387,8 +392,8 @@ def _plot_pilot_tone(
     for i, row in enumerate(theta_deg):
         ph_label = f"Ch {i}" if len(theta_deg) > 1 else None
         ax_phase.plot(*_trace(row, max_points), label=ph_label)
-    th_mean = float(theta_deg.mean())
-    th_std = float(theta_deg.std())
+    xt = get_array_module(theta_deg)
+    th_mean, th_std = _to_host(xt.stack([theta_deg.mean(), theta_deg.std()]))
     ax_phase.set_title(
         f"{title} - Recovered $\\hat{{\\theta}}$  "
         f"[$\\mu$={th_mean:.1f}°, $\\sigma$={th_std:.2f}°]"
@@ -409,7 +414,7 @@ def _plot_pilot_tones(
     legend: bool | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
-    ax=None,
+    ax: Any | None = None,
     show: bool = False,
     title: str = "CPR - Pilot Tones (MRC)",
     max_points: int = 4000,
@@ -484,7 +489,7 @@ def plot_carrier_phase_estimate(
     legend: bool | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
-    ax=None,
+    ax: Any | None = None,
     show: bool = False,
     title: str | None = None,
     max_points: int = 4000,
@@ -563,7 +568,7 @@ def plot_carrier_phase_estimate(
             f"plot_carrier_phase_estimate(): a {type(estimate).__name__} draws "
             f"{', '.join(_PANELS[kind])}, got quantity={quantity!r}."
         )
-    common = dict(
+    common: dict[str, Any] = dict(
         quantity=quantity,
         label=label,
         legend=legend,

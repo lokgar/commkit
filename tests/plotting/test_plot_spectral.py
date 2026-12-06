@@ -215,7 +215,7 @@ class TestPlotSpectrogram:
             pulse=RRC(0.35),
             rng=42,
         )
-        sig = sig.replace(samples=xp.asarray(sig.samples))
+        sig = sig.to("cpu" if xp is np else "gpu")
 
         spec = spectral.spectrogram(sig, nperseg=64, noverlap=32)
         assert isinstance(spec.frequencies, xp.ndarray)
@@ -275,6 +275,19 @@ class TestSpectrogramImage:
             im.get_extent(),
             [f[0] - df / 2, f[-1] + df / 2, t[0] - dt / 2, t[-1] + dt / 2],
         )
+
+    def test_time_crop_keeps_the_segments_inside_ylim(self, xp: Any) -> None:
+        """The crop placed from the grid's first two times keeps the segments
+        of ``ylim[0] <= t <= ylim[1]``, bounds on grid points included."""
+        x = xp.asarray(np.random.default_rng(2).standard_normal(8192))
+        fs = 1e6
+        spec = spectral.spectrogram(x, sampling_rate=fs, nperseg=128)
+        t = to_numpy(spec.times)
+        full = 10 * np.log10(to_numpy(spec.values) + 1e-20).T
+        for lo, hi in [(t[3], t[10]), (t[3] + 1e-7, t[10] - 1e-7), (-1.0, 1.0)]:
+            _, ax = plot_spectrogram(x, sampling_rate=fs, nperseg=128, ylim=(lo, hi))
+            keep = (t >= lo) & (t <= hi)
+            np.testing.assert_allclose(ax.get_images()[0].get_array(), full[keep])
 
     def test_crop_happens_before_drawing(self, xp: Any) -> None:
         x = xp.asarray(np.random.default_rng(1).standard_normal(8192))

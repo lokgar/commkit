@@ -1,5 +1,6 @@
 """Tests for soft-decision (LLR) demapping."""
 
+import dataclasses
 from typing import Any
 
 import numpy as np
@@ -117,6 +118,27 @@ class TestComputeLLRCore:
         assert isinstance(llrs, xp.ndarray)
         assert llrs.dtype == xp.float32
         assert llrs.shape == (len(bits),)
+
+    def test_real_symbols_on_a_complex_constellation(self, xp: Any) -> None:
+        """Real symbols are ``r + 0j`` on every device and kernel: 8-PSK (the
+        general kernel) keeps its points' imaginary parts, as the GPU and the
+        separable kernels did (the CPU kernel zeroed them)."""
+        c = Constellation.psk(8)
+        r = np.linspace(-1.2, 1.2, 25).astype(np.float32)
+        llrs = to_numpy(
+            mapping.compute_llr(xp.asarray(r), noise_var=0.1, constellation=c)
+        )
+        # Real noise of variance s2: the in-phase likelihood of 2 s2 complex.
+        d2 = np.abs(r[:, None].astype(np.complex128) - c.points[None]) ** 2 / 0.2
+        expect = np.stack(
+            [
+                np.max(-d2[:, c.bit_labels[:, b] == 0], axis=1)
+                - np.max(-d2[:, c.bit_labels[:, b] == 1], axis=1)
+                for b in range(3)
+            ],
+            axis=1,
+        ).reshape(-1)
+        np.testing.assert_allclose(llrs, expect, rtol=1e-5, atol=1e-4)
 
     def test_qpsk_llr_matches_closed_form(self, xp: Any, xpt: Any) -> None:
         """Gray QPSK: each bit depends on one quadrature only, so exact and
@@ -467,14 +489,15 @@ class TestClosedFormMaxLog:
     def test_matches_level_metrics(
         self, xp: Any, xpt: Any, monkeypatch: Any, order: int, labeling: str
     ) -> None:
-        """Bit for bit on the CPU (the closed form forced at every order);
-        to float rounding on the GPU.  Symbols beyond the outer levels too."""
+        """Bit for bit on the CPU (the same metric expressions, relative to
+        the same nearest level); to float rounding on the GPU, whose
+        compiler may contract them differently.  Symbols beyond the outer
+        levels too."""
         from commkit.mapping import _demap as llr_module
 
         c = _axis_labelled(order, labeling, seed=order)
         x = xp.asarray(1.3 * _noisy(c, (2, 3000), 0.05, seed=order))
         noise_var = 0.5 / order
-        monkeypatch.setattr(llr_module, "_CLOSED_FORM_MIN_LEVELS_CPU", 2)
         closed = mapping.compute_llr(x, noise_var=noise_var, constellation=c)
         monkeypatch.setattr(llr_module, "_closed_form", lambda *a: False)
         level = mapping.compute_llr(x, noise_var=noise_var, constellation=c)
@@ -484,12 +507,12 @@ class TestClosedFormMaxLog:
             xpt.assert_allclose(closed, level, rtol=1e-6, atol=1e-6)
 
     @pytest.mark.parametrize(
-        ("constellation", "method", "cpu_closed"),
+        ("constellation", "method"),
         [
-            (Constellation.qam(256), "maxlog", True),
-            (Constellation.qam(64), "maxlog", False),  # CPU: below 16 levels per axis
-            (Constellation.qam(256), "exact", False),
-            (Constellation.qam(256).shaped(nu=0.02), "maxlog", False),
+            (Constellation.qam(256), "maxlog"),
+            (Constellation.qam(64), "maxlog"),
+            (Constellation.qam(256), "exact"),
+            (Constellation.qam(256).shaped(nu=0.02), "maxlog"),
         ],
         ids=["256qam", "64qam", "256qam-exact", "shaped256qam"],
     )
@@ -499,10 +522,9 @@ class TestClosedFormMaxLog:
         monkeypatch: Any,
         constellation: Any,
         method: str,
-        cpu_closed: bool,
     ) -> None:
-        """Only max-log without a prior takes the closed form (on the CPU from
-        16 levels per axis, on the GPU always); the rest the level metrics."""
+        """Only max-log without a prior takes the closed form, on both
+        devices; the rest the level metrics."""
         from commkit import _cuda
         from commkit.mapping import _demap as llr_module
 
@@ -518,7 +540,6 @@ class TestClosedFormMaxLog:
                     return getattr(kernels, name)
 
             monkeypatch.setattr(llr_module, "_numba", Spy)
-            expect_closed = cpu_closed
         else:
             real = _cuda.get_kernel
             monkeypatch.setattr(
@@ -526,7 +547,7 @@ class TestClosedFormMaxLog:
                 "get_kernel",
                 lambda name, **kw: used.append(name) or real(name, **kw),
             )
-            expect_closed = method == "maxlog" and constellation.pmf is None
+        expect_closed = method == "maxlog" and constellation.pmf is None
         x = xp.asarray(_noisy(constellation, (500,), 0.05, seed=1))
         mapping.compute_llr(
             x, noise_var=0.01, constellation=constellation, method=method
@@ -552,6 +573,86 @@ class TestClosedFormMaxLog:
         assert launch(
             x, axis, (lev, lab, nb, nb, xp.asarray([1], xp.int32)), inv_s2=1.0
         ).shape == (4, 2)
+
+
+_FAR_CASES = [
+    (Constellation.qam(16), "maxlog"),  # closed form
+    (Constellation.qam(16).shaped(nu=0.1), "maxlog"),  # level metrics
+    (Constellation.qam(16).shaped(nu=0.1), "exact"),
+    (Constellation.psk(8), "maxlog"),  # metrics of every point
+    (Constellation.psk(8), "exact"),
+    (Constellation.qam(128), "maxlog"),
+    (Constellation.qam(128), "exact"),
+]
+_FAR_IDS = [
+    "16qam-closed",
+    "shaped16-maxlog",
+    "shaped16-exact",
+    "8psk-maxlog",
+    "8psk-exact",
+    "cross128-maxlog",
+    "cross128-exact",
+]
+
+
+class TestFarSymbols:
+    """Symbols far outside the constellation (clipped bursts, a tiny
+    noise_var): the metrics are taken relative to the nearest point and
+    factored, so they neither overflow nor round the LLRs away."""
+
+    @pytest.mark.parametrize(("constellation", "method"), _FAR_CASES, ids=_FAR_IDS)
+    def test_far_symbols_keep_float32_accuracy(
+        self, xp: Any, constellation: Any, method: str
+    ) -> None:
+        """At |x| = 3000 the LLRs match a float64 brute force to float32
+        rounding of the largest LLR of each symbol: measured <= 2.5e-7 on
+        every path, where squared distances in float32 (the earlier metric)
+        were off by 4e-4 to 7e-4 and grew linearly with |x|."""
+        rng = np.random.default_rng(3)
+        x = (3000.0 * np.exp(2j * np.pi * rng.random(2000))).astype(np.complex64)
+        nv = 0.1
+        got = to_numpy(
+            mapping.compute_llr(
+                xp.asarray(x), noise_var=nv, constellation=constellation, method=method
+            )
+        ).reshape(x.size, -1)
+        pts = constellation.points.astype(np.complex128)
+        prior = np.log(constellation.pmf) if constellation.pmf is not None else 0.0
+        metric = -(np.abs(x[:, None] - pts[None, :]) ** 2) / nv + prior
+        labels = constellation.bit_labels
+        expected = np.empty(got.shape)
+        for b in range(labels.shape[1]):
+            m0, m1 = metric[:, labels[:, b] == 0], metric[:, labels[:, b] == 1]
+            if method == "maxlog":
+                expected[:, b] = m0.max(1) - m1.max(1)
+            else:
+                expected[:, b] = np.logaddexp.reduce(m0, 1) - np.logaddexp.reduce(m1, 1)
+        scale = np.abs(expected).max(axis=1, keepdims=True)
+        assert np.max(np.abs(got - expected) / scale) < 1e-6
+
+    @pytest.mark.parametrize(("constellation", "method"), _FAR_CASES, ids=_FAR_IDS)
+    def test_huge_symbols_have_finite_llrs(
+        self, xp: Any, constellation: Any, method: str
+    ) -> None:
+        """At |x| = 1e20, |x - s|^2 / sigma^2 overflows float32 for every
+        point (the earlier metric gave -inf - (-inf) = NaN); relative to the
+        nearest point the LLRs stay finite with the signs of its label."""
+        pts = constellation.points
+        outer = pts[np.argmax(np.abs(pts))]
+        x = np.full(64, 1e20 * outer / abs(outer), dtype=np.complex64)
+        got = to_numpy(
+            mapping.compute_llr(
+                xp.asarray(x),
+                noise_var=0.01,
+                constellation=constellation,
+                method=method,
+            )
+        ).reshape(x.size, -1)
+        assert np.all(np.isfinite(got))
+        # As |x| grows, the nearest point is the one projecting furthest on x.
+        along = (pts * np.conj(x[0])).real
+        label = constellation.bit_labels[np.argmax(along)]
+        np.testing.assert_array_equal(got < 0, np.broadcast_to(label == 1, got.shape))
 
 
 class TestNoiseConvention:
@@ -612,7 +713,59 @@ class TestNoiseConvention:
         s = mapping.map_bits(bits, constellation=c)
         values = []
         for dtype in (np.float32, np.complex64):
-            r = apply_awgn(xp.asarray(s.astype(dtype)), esn0_db=8.0, sps=1, rng=10)
-            values.append(metrics.mi(r, esn0_db=8.0, constellation=c))
+            s_dev = xp.asarray(s.astype(dtype))
+            r = apply_awgn(s_dev, esn0_db=8.0, sps=1, rng=10)
+            values.append(metrics.mi(r, s_dev, esn0_db=8.0, constellation=c))
         assert values[0] == pytest.approx(values[1], abs=0.012)
         assert 1.0 < values[0] < 2.0
+
+    @pytest.mark.parametrize("method", ["maxlog", "exact"])
+    @pytest.mark.parametrize("separable", [True, False], ids=["separable", "general"])
+    def test_zero_pmf_points_excluded_at_high_snr(
+        self, xp: Any, method: str, separable: bool
+    ) -> None:
+        """Zero-PMF points are excluded (-inf log prior), not clipped to 1e-40."""
+        base = Constellation.qam(4) if separable else Constellation.psk(4)
+        mask_b0 = base.bit_labels[:, 0] == 0
+        pmf_half = np.where(mask_b0, 0.5, 0.0)
+        c = dataclasses.replace(base, pmf=pmf_half)
+        possible = np.flatnonzero(mask_b0)
+        rx = xp.asarray([c.points[possible[0]]], dtype=xp.complex64)
+        llrs = to_numpy(
+            mapping.compute_llr(rx, noise_var=1e-4, constellation=c, method=method)
+        )
+        assert not np.any(np.isnan(llrs))
+        expected_sign1 = 1.0 if c.bit_labels[possible[0], 1] == 0 else -1.0
+        assert llrs[0] == np.inf
+        assert np.sign(llrs[1]) == expected_sign1
+        assert np.isfinite(llrs[1]) and abs(llrs[1]) > 1e3
+
+        # Partial-half zero PMF: points[3] is impossible even at rx == points[3].
+        pmf_partial = np.array([0.4, 0.3, 0.3, 0.0])
+        c_part = dataclasses.replace(base, pmf=pmf_partial)
+        rx_part = xp.asarray([base.points[3]], dtype=xp.complex64)
+        llrs_part = to_numpy(
+            mapping.compute_llr(
+                rx_part, noise_var=1e-3, constellation=c_part, method=method
+            )
+        )
+        # Independent float64 oracle over only positive-PMF points.
+        pts = base.points[:3].astype(np.complex128)
+        lp = np.log(pmf_partial[:3])
+        labels = base.bit_labels[:3]
+        inv_nv = 1.0 / 1e-3
+        y = np.complex128(base.points[3])
+        metric = -((y.real - pts.real) ** 2 + (y.imag - pts.imag) ** 2) * inv_nv + lp
+        expected = np.empty(2, dtype=np.float64)
+        for b in range(2):
+            m0 = metric[labels[:, b] == 0]
+            m1 = metric[labels[:, b] == 1]
+            if method == "maxlog":
+                expected[b] = np.max(m0) - np.max(m1)
+            else:
+                expected[b] = (
+                    np.max(m0)
+                    + np.log(np.sum(np.exp(m0 - np.max(m0))))
+                    - (np.max(m1) + np.log(np.sum(np.exp(m1 - np.max(m1)))))
+                )
+        np.testing.assert_allclose(llrs_part, expected, rtol=1e-5, atol=1e-4)

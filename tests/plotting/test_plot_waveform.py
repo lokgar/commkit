@@ -76,27 +76,33 @@ class TestTimeDomainEnvelope:
     """Long views are drawn as a min/max envelope reduced on the device."""
 
     def test_envelope_keeps_every_extreme(self, xp: Any) -> None:
-        from commkit.plotting.waveform import _envelope
+        from commkit.plotting.theme import _trace
 
         rng = np.random.default_rng(1)
         y = rng.standard_normal(100_003)
-        y[-1] = 50.0  # a spike in the trailing partial bucket
+        y[-1] = 50.0  # a spike in the trailing short bucket
         y[12_345] = -40.0
-        t, env = _envelope(xp.asarray(y), 1e3, 1000, xp)
+        t, env = _trace(xp.asarray(y), 1000, dx=1e-3)
         assert env.size <= 1000 + 2 and t.shape == env.shape
         assert env.max() == 50.0 and env.min() == -40.0
         assert np.all(np.diff(t) >= 0)
-        # Each bucket's pair is its true minimum and maximum.
-        width = int(round(t[2] * 1e3))
-        np.testing.assert_array_equal(env[0:2], [y[:width].min(), y[:width].max()])
+        # Each bucket's pair is its true minimum and maximum, at their times.
+        width = -(-y.size // 500)
+        for b in (0, 7, env.size // 2 - 1):
+            bucket = y[b * width : (b + 1) * width]
+            pair = env[2 * b : 2 * b + 2]
+            np.testing.assert_array_equal(np.sort(pair), [bucket.min(), bucket.max()])
+            idx = np.rint(t[2 * b : 2 * b + 2] * 1e3).astype(int)
+            np.testing.assert_array_equal(y[idx], pair)
 
     def test_short_view_is_drawn_as_is(self, xp: Any) -> None:
-        from commkit.plotting.waveform import _envelope
+        from commkit.plotting.theme import _trace
 
         y = np.arange(50.0)
-        t, env = _envelope(xp.asarray(y), 10.0, 1000, xp)
-        np.testing.assert_array_equal(env, y)
-        np.testing.assert_allclose(t, np.arange(50) / 10.0)
+        for max_points in (1000, None, 0):
+            t, env = _trace(xp.asarray(y), max_points, dx=0.1)
+            np.testing.assert_array_equal(env, y)
+            np.testing.assert_allclose(t, np.arange(50) / 10.0)
 
     def test_plot_slices_before_reducing(self, xp: Any) -> None:
         """A symbol window is cut first; max_points=None draws every sample."""
@@ -121,3 +127,16 @@ def test_waveform_comparison_labels(xp: Any) -> None:
         "after Q",
     ]
     assert len(ax.get_legend().get_texts()) == 4
+
+
+@pytest.mark.parametrize("n", [4001, 5999, 123_457])
+def test_decimation_bounds_the_points(xp: Any, n: int) -> None:
+    """At most max_points + 2 points whatever the remainder (the raw tail
+    kept before drew all 5999 points of a 5999-sample trace)."""
+    from commkit.plotting.theme import _decimate_minmax
+
+    y = xp.asarray(np.random.default_rng(n).standard_normal(n))
+    x = xp.arange(n, dtype=xp.float64)
+    xd, yd = _decimate_minmax(x, y, 4000)
+    assert yd.size <= 4002 and xd.shape == yd.shape
+    assert float(yd.max()) == float(y.max()) and float(yd.min()) == float(y.min())

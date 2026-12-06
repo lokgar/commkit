@@ -13,6 +13,7 @@ from .theme import (
     _device_channels,
     _finish,
     _panel_grid,
+    _reference_line,
     _require,
     _select,
     _trace,
@@ -32,7 +33,7 @@ def plot_timing_estimate(
     legend: bool | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
-    ax=None,
+    ax: Any | None = None,
     show: bool = False,
     title: str = "Timing Correlation",
     max_points: int = 4000,
@@ -89,6 +90,8 @@ def plot_timing_estimate(
     fig, axes = _panel_grid(ax, C, len(panels))
 
     zoom_w = 40
+    # The detection threshold: a reference line, dotted apart from the peak.
+    threshold_line = {**_reference_line(), "linestyle": ":"}
     for i in range(C):
         c_ch = corr[i]
         pk_idx = int(peak_indices[i]) if i < len(peak_indices) else 0
@@ -107,10 +110,10 @@ def plot_timing_estimate(
                 *_trace(c_ch, max_points, x0=offset),
                 label=label or f"Ch {i}  metric={metric_val:.2f}",
             )
-            ax1.axhline(peak_val, color="C3", linestyle="--", label="Peak")
-            ax1.axvline(pk_idx + offset, color="C3", linestyle="--")
+            ax1.axhline(peak_val, label="Peak", **_reference_line())
+            ax1.axvline(pk_idx + offset, **_reference_line())
             if abs_thresh > 0:
-                ax1.axhline(abs_thresh, color="C2", linestyle=":", label="Thresh")
+                ax1.axhline(abs_thresh, label="Thresh", **threshold_line)
             ax1.set_title(f"{title}{ch_suffix}")
             ax1.set_xlabel("Sample Index")
             ax1.set_ylabel("|R|")
@@ -121,13 +124,10 @@ def plot_timing_estimate(
             x_zoom = np.arange(s_z, e_z) + offset
             ax2.plot(x_zoom, zoom, label=label or "Peak area")
             ax2.axvline(
-                pk_idx + offset,
-                color="C3",
-                linestyle="--",
-                label=f"Pk @ {pk_idx + offset}",
+                pk_idx + offset, label=f"Pk @ {pk_idx + offset}", **_reference_line()
             )
             if abs_thresh > 0:
-                ax2.axhline(abs_thresh, color="C2", linestyle=":", label="Thresh")
+                ax2.axhline(abs_thresh, label="Thresh", **threshold_line)
             ax2.set_title(f"{title}{ch_suffix} - Detail")
             ax2.set_xlabel("Sample Index")
             ax2.set_ylabel("|R|")

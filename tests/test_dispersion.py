@@ -169,3 +169,23 @@ class TestRealInputOpticalTransforms:
         for y in (y_cd, y_cdc_wr, y_cdc_fir, y_pmd):
             assert y.dtype == np.complex64
             assert bool(xp.any(xp.abs(y.imag) > 1e-4))
+
+
+class TestBandIntegral:
+    """The exact band integral behind the least-squares CD compensation taps."""
+
+    @pytest.mark.parametrize("a", [1e-12, -1e-9, 1e-6])
+    def test_weak_dispersion_is_the_band_limited_impulse(self, a: float) -> None:
+        """For ``|a| W^2`` near 0 the integral is the band-limited impulse
+        ``(W/π) sinc(n W/π)`` up to ``|a| W^3/π`` (< 1e-5 here, 1e-11 at
+        a = 1e-12).  Fresnel integrals cancel there: their error grows as
+        ~1e-12/|a| (6e-4 at a = 1e-12, 6e-7 at -1e-9); quadrature keeps
+        ~4e-14."""
+        from commkit._dispersion import _band_integral
+
+        n = np.arange(-40, 41)
+        for half_band in (np.pi, 0.6 * np.pi):
+            got = _band_integral(a, n, half_band)
+            impulse = (half_band / np.pi) * np.sinc(half_band * n / np.pi)
+            tol = 1e-13 + abs(a) * half_band**3 / np.pi
+            np.testing.assert_allclose(got, impulse, rtol=0, atol=tol)

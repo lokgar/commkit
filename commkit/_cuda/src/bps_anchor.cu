@@ -6,10 +6,13 @@
 // joint), unwrapped from the previous phase over 2 pi.  The window
 // continues across blocks through the last K-1 products.
 //
-// One block of threads.  Phase 1: each thread slides the window sum over a
-// contiguous chunk of symbols (K + n/T steps) and writes the raw angles;
-// float32 products, sums and atan2f (an error of ~1e-6 rad over the window,
-// against float64 throughput 1/64 of float32 on consumer GPUs).  Phase 2,
+// One block of threads (the joint sum adds the channels' windows, and a
+// block of training columns is short).  Phase 1: each thread slides the
+// window sum over a contiguous chunk of symbols (K + n/T steps) and writes
+// the raw angles; float32 products and atan2f, the running sum in float64 so
+// that adding and removing a float32 product is exact and the slide never
+// drifts (two double adds per symbol; float64 throughput is 1/64 of float32
+// on consumer GPUs, so only the sum is widened).  Phase 2,
 // after a barrier: the float64 unwrap as a parallel prefix sum.  One launch
 // per block keeps the block loop free of a host synchronization, which the
 // per-block D2H -> NumPy -> H2D round trip costs.
@@ -68,20 +71,22 @@ extern "C" __global__ void bps_anchor(const complex<float>* __restrict__ y,
 
     // Phase 1: sliding window sums over this thread's chunk.
     for (int c = 0; c < C && i0 < i1; ++c) {
-        complex<float> s(0.0f, 0.0f);
+        complex<double> s(0.0, 0.0);
         for (int j = i0; j < i0 + K; ++j) {
-            s += z_at(y, d, hist_in, c, j, n, H);
+            s += complex<double>(z_at(y, d, hist_in, c, j, n, H));
         }
         for (int i = i0; i < i1; ++i) {
             if (i > i0) {
-                s += z_at(y, d, hist_in, c, i + K - 1, n, H) -
-                     z_at(y, d, hist_in, c, i - 1, n, H);
+                s += complex<double>(z_at(y, d, hist_in, c, i + K - 1, n, H));
+                s -= complex<double>(z_at(y, d, hist_in, c, i - 1, n, H));
             }
+            const complex<float> sf(static_cast<float>(s.real()),
+                                    static_cast<float>(s.imag()));
             if (joint) {
-                total[i] += s;
+                total[i] += sf;
             } else {
                 phi[static_cast<long long>(c) * n + i] =
-                    static_cast<double>(atan2f(s.imag(), s.real()));
+                    static_cast<double>(atan2f(sf.imag(), sf.real()));
             }
         }
     }

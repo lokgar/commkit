@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 
 from commkit import Signal
+from commkit._array import require_integer_sps
 from commkit.core import Reference
 from commkit.core._signal_input import (
     SignalInput,
     reference_of,
-    require_integer_sps,
     require_value,
 )
 from commkit.filtering import RRC
@@ -246,3 +246,56 @@ class TestRequire:
     def test_fractional_sps_never_truncated(self, sps: float) -> None:
         with pytest.raises(ValueError, match="positive integer"):
             require_integer_sps(sps, "f()")
+
+
+class TestReviewFixes:
+    """Validation of supplied properties, optional lookups and accessors."""
+
+    @pytest.mark.parametrize(
+        ("value", "error"),
+        [(True, TypeError), ("1e9", TypeError), (-5.0, ValueError), (0.0, ValueError)],
+    )
+    def test_supplied_rates_are_validated(self, value: Any, error: type) -> None:
+        inp = SignalInput(np.zeros(8, np.complex64), "f()")
+        with pytest.raises(error, match="sampling_rate"):
+            inp.sampling_rate(value)
+
+    def test_bool_never_equals_a_property(self) -> None:
+        sig = Signal(samples=np.zeros(8), sampling_rate=1.0, symbol_rate=1.0)
+        with pytest.raises(TypeError):
+            SignalInput(sig, "f()").sps(True)
+
+    def test_domain_is_case_insensitive(self) -> None:
+        sig = Signal(
+            samples=np.zeros(8, np.complex64),
+            sampling_rate=1.0,
+            domain="OPT",
+            center_frequency=193e12,
+        )
+        assert SignalInput(sig, "f()").domain("opt") == "OPT"
+        assert SignalInput(np.zeros(8), "f()").domain("rf") == "RF"
+        with pytest.raises(ValueError, match="domain"):
+            SignalInput(np.zeros(8), "f()").domain("baseband")
+
+    def test_optional_property(self) -> None:
+        arr = SignalInput(np.zeros(8), "f()")
+        assert arr.sampling_rate(required=False) is None
+        assert arr.sampling_rate(2.0, required=False) == 2.0
+        sig = Signal(samples=np.zeros(8), sampling_rate=4.0)
+        inp = SignalInput(sig, "f()")
+        assert inp.sampling_rate(required=False) == 4.0
+        assert inp.symbol_rate(required=False) is None
+        with pytest.raises(ValueError, match="conflicts"):
+            inp.sampling_rate(3.0, required=False)
+
+    def test_reference_and_frame_accessors(self) -> None:
+        ref = Reference(symbols=np.zeros(8))
+        sig = Signal(
+            samples=np.zeros(8), sampling_rate=1.0, symbol_rate=1.0, reference=ref
+        )
+        assert SignalInput(sig, "f()").reference() is ref
+        assert SignalInput(sig, "f()").frame() is None
+        arr = SignalInput(np.zeros(8), "f()")
+        assert arr.reference() is None and arr.frame() is None
+        with pytest.raises(ValueError, match="reference for its metric"):
+            arr.reference(required=True, purpose=" for its metric")

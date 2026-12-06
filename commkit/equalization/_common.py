@@ -11,9 +11,8 @@ from typing import Any
 
 import numpy as np
 
-from .._array import restore_1d
+from .._array import as_2d, require_integer_sps, restore_1d
 from ..backend import _to_host, dispatch, to_device
-from ..core._signal_input import require_integer_sps
 from ..logger import logger
 from ..math import rms
 from .result import EqualizerResult, EqualizerState
@@ -86,6 +85,14 @@ def _normalize_inputs(samples: Any, input_norm_factor: Any = None) -> tuple[Any,
         return samples, input_norm_factor
 
     norm_vec = rms(samples, axis=-1)
+    # A channel without power has no scale (dividing gave NaN everywhere).
+    silent = to_device(norm_vec == 0, "cpu")
+    if np.any(silent):
+        raise ValueError(
+            "The equalizer input has no power"
+            + ("" if samples.ndim == 1 else f" on channel(s) {np.flatnonzero(silent)}")
+            + ": nothing to equalize."
+        )
     if samples.ndim == 1:
         input_norm_factor = float(norm_vec)
         samples = samples / float(norm_vec)
@@ -98,61 +105,49 @@ def _normalize_inputs(samples: Any, input_norm_factor: Any = None) -> tuple[Any,
 
 
 def _build_padded_samples(
-    samples_np: Any,
+    samples: Any,
     pad_left: int,
     pad_right: int,
     samples_prefix: Any,
     pad_mode: str,
     eq_norm: Any,
-    sps: int,
 ) -> Any:
-    """Construct the padded input array for the equalizer.
+    """Construct the padded ``(C, pad_left + N + pad_right)`` equalizer input.
 
     When ``samples_prefix`` is supplied its last ``pad_left`` samples replace the
     leading zero-pad, eliminating the warm-start transient.  Otherwise the
     leading edge is filled according to ``pad_mode``.
 
-    Device-generic: runs on whichever device ``samples_np`` lives on (NumPy
-    callers see unchanged behavior; ``apply_taps`` can pad GPU-resident
-    signals without a host round trip).
+    Runs on the device of ``samples``, so ``apply_taps`` pads GPU-resident
+    signals without a host round trip.
     """
-    samples_arr, xp, _ = dispatch(samples_np)
+    arr, xp, _ = dispatch(samples)
+    x, _ = as_2d(arr, name="samples")
     if samples_prefix is not None:
-        # Normalize prefix by the same factor used for the main block.
-        work_dtype = samples_arr.dtype
         prefix = xp.ascontiguousarray(
-            to_device(samples_prefix, "cpu" if xp is np else "gpu"),
-            dtype=work_dtype,
+            to_device(samples_prefix, "cpu" if xp is np else "gpu"), dtype=x.dtype
         )
-        if prefix.ndim == 1:
-            prefix = prefix[None, :]
+        prefix, _ = as_2d(prefix, name="samples_prefix")
         if prefix.shape[-1] < pad_left:
             raise ValueError(
                 f"samples_prefix last axis length {prefix.shape[-1]} is less than "
                 f"pad_left={pad_left}. Provide at least pad_left samples."
             )
         if eq_norm is not None:
+            # Normalize the prefix by the same factor as the main block.
             nf_arr = _to_host(eq_norm, np.float64).ravel()
             if prefix.shape[0] == 1:
                 prefix = prefix / float(nf_arr[0])
             else:
                 prefix = prefix / xp.asarray(nf_arr, dtype=prefix.real.dtype)[:, None]
-        left_pad = prefix[:, -pad_left:]
-        if samples_arr.ndim == 1:
-            samples_2d = samples_arr[None, :]
-        else:
-            samples_2d = samples_arr
-        right_zero = xp.zeros((samples_2d.shape[0], pad_right), dtype=work_dtype)
-        padded = xp.concatenate([left_pad, samples_2d, right_zero], axis=-1)
-        return padded
+        right_zero = xp.zeros((x.shape[0], pad_right), dtype=x.dtype)
+        # Not ``prefix[:, -pad_left:]``, which takes all of it at pad_left = 0.
+        left = prefix[:, prefix.shape[-1] - pad_left :]
+        return xp.concatenate([left, x, right_zero], axis=-1)
     if pad_mode == "zeros":
-        if samples_arr.ndim == 1:
-            return xp.pad(samples_arr, (pad_left, pad_right))[None, :]
-        return xp.pad(samples_arr, ((0, 0), (pad_left, pad_right)))
+        return xp.pad(x, ((0, 0), (pad_left, pad_right)))
     if pad_mode in ("edge", "reflect"):
-        if samples_arr.ndim == 1:
-            return xp.pad(samples_arr, (pad_left, pad_right), mode=pad_mode)[None, :]
-        return xp.pad(samples_arr, ((0, 0), (pad_left, pad_right)), mode=pad_mode)
+        return xp.pad(x, ((0, 0), (pad_left, pad_right)), mode=pad_mode)
     raise ValueError(
         f"pad_mode must be 'zeros', 'edge', or 'reflect'. Got {pad_mode!r}."
     )
@@ -202,9 +197,9 @@ def _prepare_training(
     """
     if training_symbols is None:
         return np.zeros((num_ch, 0), dtype=np.complex64), 0
-    train_arr = np.asarray(training_symbols, dtype=np.complex64)
-    if train_arr.ndim == 1:
-        train_arr = train_arr[None, :]
+    train_arr, _ = as_2d(
+        np.asarray(training_symbols, dtype=np.complex64), name="training_symbols"
+    )
     n_train_aligned = max(0, min(train_arr.shape[1], n_sym))
     train_full = np.empty((num_ch, n_train_aligned), dtype=np.complex64)
     train_full[:] = train_arr[:, :n_train_aligned]
@@ -409,7 +404,7 @@ def _check_cma_kurtosis(kurtosis: float, gaussian: float, name: str) -> None:
 
 
 def _rde_ring_radii(constellation: Any) -> np.ndarray:
-    """Unique ring radii (float32) of the unit-power constellation."""
+    """Unique ring radii (float32) of the constellation, at its own scale."""
     if constellation is None:
         return np.array([1.0], dtype=np.float32)
     raw = np.abs(np.asarray(constellation.points)).astype(np.float32)

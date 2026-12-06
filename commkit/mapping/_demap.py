@@ -11,12 +11,13 @@ Three paths: the metrics of every point (any constellation); the metrics
 of the levels of each axis of a separable square lattice (exact LLRs, or a
 shaping prior); and, for max-log LLRs of a uniform separable lattice, a
 closed form.  There the largest metric of each bit's half is that of the
-nearest level with that bit value: the snapped level for its own value,
-and for the other value the nearer of the two levels just outside the
-snapped level's run of equal bits (1 + 2k metrics per axis instead of
-sqrt(M)), on the GPU at every order and on the CPU from 256-QAM, below
-which the level metrics are as fast.  A prior moves the maxima off the
-nearest levels, so it keeps the level metrics.
+nearest level with that bit value: the nearest level itself for its own
+value (metric 0, the reference of every metric), and for the other value
+the nearer of the two levels just outside the nearest level's run of equal
+bits (2k metrics per axis instead of sqrt(M)).  It is the faster path at
+every order on both devices (2^18 symbols on the CPU: 0.76x the level
+metrics at 16-QAM, 0.69x at 64, 0.44x at 256).  A prior moves the maxima
+off the nearest levels, so it keeps the level metrics.
 """
 
 from __future__ import annotations
@@ -102,18 +103,10 @@ def _opposite_levels(labels: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return lo, hi
 
 
-# Fewest levels per axis from which the CPU takes the closed form.  Against
-# the level metrics, 2^18 symbols: 1.21x at 16-QAM (4 levels), 1.05x at 64,
-# 0.65x at 256, 0.40x at 1024, 0.23x at 4096; on the GPU it is faster at
-# every order, so the GPU always takes it.
-_CLOSED_FORM_MIN_LEVELS_CPU = 16
-
-
-def _closed_form(axes: tuple[Axis, Axis], method: str, min_levels: int = 2) -> bool:
-    """Max-log LLRs of a uniform separable constellation, with at least
-    ``min_levels`` levels per axis: the closed form."""
+def _closed_form(axes: tuple[Axis, Axis], method: str) -> bool:
+    """Max-log LLRs of a uniform separable constellation: the closed form."""
     return method == "maxlog" and all(
-        a.pmf is None and a.levels.size >= min_levels for a in axes
+        a.pmf is None and a.levels.size >= 2 for a in axes
     )
 
 
@@ -123,10 +116,14 @@ def _check_method(method: str) -> None:
 
 
 def _log_prior(pmf: np.ndarray | None, order: int) -> np.ndarray:
-    """float32 log prior; zeros (a constant that cancels) for no prior."""
+    """float32 log prior (``-inf`` where ``pmf == 0``); zeros for no prior."""
     if pmf is None:
         return np.zeros(order, dtype=np.float32)
-    return np.log(np.clip(np.asarray(pmf, np.float64), 1e-40, None)).astype(np.float32)
+    p = np.asarray(pmf, np.float64)
+    out = np.full(order, -np.inf, dtype=np.float32)
+    nz = p > 0
+    out[nz] = np.log(p[nz]).astype(np.float32)
+    return out
 
 
 def _real_imag(flat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -187,7 +184,9 @@ def _llr(
         _numba().llr_kernel(
             *_real_imag(sym_flat),
             c_re,
-            c_im if is_complex else np.zeros(order, np.float32),
+            # Real symbols are the complex ones r + 0j, as on the GPU and in
+            # the separable kernels: the points keep their imaginary parts.
+            c_im,
             log_pmf_cpu,
             halves,
             inv_sigma2,
@@ -240,16 +239,15 @@ def _llr_separable(
     The metric splits as ``m(s) = m_re(s_re) + m_im(s_im)`` and every bit
     depends on one axis, so the other axis's factor cancels from its LLR in
     both methods: 2·sqrt(M) metrics per symbol instead of M.  Max-log LLRs
-    without a prior take the closed form (module docstring) from 256-QAM
-    (``_CLOSED_FORM_MIN_LEVELS_CPU``), where it is faster on the CPU.  The
-    tables are cached on ``owner``.
+    without a prior take the closed form (module docstring).  The tables
+    are cached on ``owner``.
     """
     _check_method(method)
     re, im = axes
     flat = np.asarray(symbols).reshape(-1)
     k = re.bits.size + im.bits.size
     llrs = np.empty((flat.size, k), dtype=np.float32)
-    if _closed_form(axes, method, _CLOSED_FORM_MIN_LEVELS_CPU):
+    if _closed_form(axes, method):
 
         def build_closed() -> tuple[np.ndarray, ...]:
             """Levels, packed labels, opposite levels and bit positions per axis."""

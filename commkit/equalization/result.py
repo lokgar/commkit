@@ -358,14 +358,18 @@ def _attach_equalized_signal(
     """Attach the 1-SPS output Signal for Signal input.
 
     The Signal holds the output symbols that belong to ``signal``'s own
-    samples (after the ``state.overlap`` symbols that a continued call
-    recomputes for the previous chunk), with the reference cut to them (RLS
-    drops its tail), at ``sampling_rate = symbol_rate``.  ``y_hat`` stays an
-    array.
+    samples (after any ``(pending - lead) // sps`` symbols carried over from
+    the previous chunk, covering both recomputed overlaps and trimmed RLS
+    tails), with the reference cut to match, at ``sampling_rate =
+    symbol_rate``.  ``y_hat`` stays an array.
     """
     if signal is None:
         return result
-    leading = 0 if state is None else state.overlap
+    leading = (
+        0
+        if state is None
+        else max(0, (state.pending.shape[-1] - state.lead) // state.sps)
+    )
     y = result.y_hat[..., leading:]
     reference = signal.reference
     if reference is not None:

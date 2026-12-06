@@ -21,6 +21,7 @@ NumPy arrays: they live on the host (device arrays given to the constructor
 are copied there), and methods that take data run on the data's device.
 """
 
+import math
 from dataclasses import dataclass, replace
 from functools import cache, cached_property
 from typing import Any
@@ -192,6 +193,10 @@ class Constellation:
         """
         if (nu is None) == (entropy is None):
             raise ValueError("shaped() takes exactly one of nu or entropy.")
+        if nu is not None:
+            nu = require_finite(nu, "shaped(): nu", low=0.0, inclusive=True)
+        if entropy is not None:
+            entropy = require_finite(entropy, "shaped(): entropy", low=0.0)
         energies = _grid_energies(self.points)
         if np.ptp(energies) < 1e-9:
             raise ValueError(
@@ -204,7 +209,16 @@ class Constellation:
         if nu < 0:
             raise ValueError(f"nu must be >= 0, got {nu}.")
         pmf = _mb_pmf(energies, float(nu)).copy()
-        scale = 1.0 / np.sqrt(np.dot(pmf, np.abs(self.points) ** 2))
+        power = float(np.dot(pmf, np.abs(self.points) ** 2))
+        # A point at the origin (unipolar PAM) takes all the probability as
+        # nu grows; no rescaling brings that prior to unit power.
+        if not power > 1e-300:
+            raise ValueError(
+                f"shaped(): nu={nu} puts all the probability on the point at "
+                "the origin, whose power cannot be normalized to 1; use a "
+                "smaller nu."
+            )
+        scale = 1.0 / math.sqrt(power)
         return replace(self, points=self.points * scale, pmf=pmf)
 
     # -- properties ----------------------------------------------------------
@@ -403,6 +417,13 @@ class Constellation:
         state = self.__dict__.copy()
         state.pop("_hash", None)
         return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        # Copies (deepcopy, pickle) rebuild the arrays writable.
+        for value in state.values():
+            if isinstance(value, np.ndarray):
+                value.setflags(write=False)
+        self.__dict__.update(state)
 
     def __repr__(self) -> str:
         name = self.family.upper() if self.family else "custom"

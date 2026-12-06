@@ -148,8 +148,7 @@ def apply_awgn(
     num_channels = 1 if x.ndim == 1 else x.shape[0]
 
     if noise_var is not None:
-        if inp.signal is not None and sps is not None:
-            inp.sps(sps)
+        inp.sps(sps, required=False)  # a conflict raises
         logger.info("Adding AWGN (noise variance given).")
         var = xp.asarray(noise_var, dtype=xp.float64)
         if not bool(xp.all(xp.isfinite(var) & (var >= 0))):
@@ -166,8 +165,7 @@ def apply_awgn(
         return inp.wrap(x + _noise(x, xp, var, rng))
 
     if snr_db is not None:
-        if inp.signal is not None and sps is not None:
-            inp.sps(sps)
+        inp.sps(sps, required=False)  # a conflict raises
         logger.info("Adding AWGN (SNR target: %.2f dB).", snr_db)
         power = xp.mean(xp.abs(x) ** 2, axis=-1, keepdims=True)
         if not per_channel:
@@ -456,10 +454,10 @@ def apply_coherent_detection(
         rin_var = 10 ** (lo_rin_db_hz / 10) * fs / 2
         inv_snr = shot_thermal + 2.0 * leak * leak * (p_lo / p_c) * rin_var
     if logger.isEnabledFor(logging.INFO):
-        sig = inp.signal
         snr_db = -10 * np.log10(inv_snr)
-        if sig is not None and inp.symbol_rate():
-            esn0_db = snr_db + 10 * np.log10(fs / inp.symbol_rate())
+        symbol_rate = inp.symbol_rate(required=False)
+        if symbol_rate:
+            esn0_db = snr_db + 10 * np.log10(fs / symbol_rate)
             logger.info(
                 "Coherent detection: Es/N0 %s dB per channel (%.2f dBm received, "
                 "%.2f dBm LO).",
@@ -626,10 +624,7 @@ def apply_photodetection(
         "" if not sum_channels else " (one diode)",
     )
     out = y[0] if (was_1d or sum_channels) else y
-    sig = inp.signal
-    if sig is None:
-        return inp.wrap(out)
-    reference = sig.reference
+    reference = inp.reference()
     if sum_channels and reference is not None and reference.symbols.ndim > 1:
         reference = None
     return inp.wrap(out, domain="DIG", center_frequency=0.0, reference=reference)

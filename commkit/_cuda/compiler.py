@@ -1,6 +1,7 @@
 """Lazy CUDA kernel compilation with in-process caching (private).
 
-Also :func:`check_arrays`, the argument check of the launch wrappers.
+Also :func:`check_arrays`, the argument check of the launch wrappers, and
+:func:`null`, their placeholder for unused pointer arguments.
 
 Kernel sources are ``.cu`` files under ``commkit/_cuda/src/`` (shipped as
 package data), compiled through :class:`cupy.RawModule` with C++17 and
@@ -92,6 +93,25 @@ def get_raw_kernel(
     kernel = module.get_function(name_expression)
     _KERNEL_CACHE[key] = (module, kernel)
     return kernel
+
+
+# (device id, dtype) -> zero-size array.
+_NULLS: dict[tuple[int, str], Any] = {}
+
+
+def null(dtype: Any) -> Any:
+    """A zero-size CuPy array of ``dtype`` on the current device.
+
+    The argument of a kernel pointer that a specialization never
+    dereferences, allocated once per device instead of on every launch.
+    """
+    import cupy as cp
+
+    key = (int(cp.cuda.Device().id), np.dtype(dtype).str)
+    arr = _NULLS.get(key)
+    if arr is None:
+        arr = _NULLS.setdefault(key, cp.empty(0, dtype=dtype))
+    return arr
 
 
 def check_arrays(*arrays: tuple[str, Any, Any, tuple[int | None, ...]]) -> None:

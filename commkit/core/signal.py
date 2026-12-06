@@ -32,8 +32,10 @@ from ..backend import (
 __all__ = ["Reference", "Signal"]
 
 if TYPE_CHECKING:
+    from ..coding.base import _Code
     from ..filtering.pulses import Pulse
     from ..mapping import Constellation
+    from .frame import SingleCarrierFrame
 
 
 @dataclass(frozen=True, eq=False)
@@ -80,7 +82,7 @@ class Reference(_Record):
     bits: Any | None = None
     info_bits: Any | None = None
     code_block: tuple[int, int] | None = None
-    code: Any | None = None
+    code: _Code | None = None
 
     def __post_init__(self) -> None:
         symbols = validate_array(self.symbols, name="symbols")
@@ -115,15 +117,11 @@ class Reference(_Record):
         )
         object.__setattr__(self, "info_bits", info_bits)
         code_block = self.code_block
-        if (
-            not isinstance(code_block, tuple)
-            or len(code_block) != 2
-            or not all(isinstance(v, int | np.integer) and v >= 1 for v in code_block)
-        ):
+        if not isinstance(code_block, tuple) or len(code_block) != 2:
             raise ValueError(
                 f"code_block must be a tuple (n, k) of positive integers, got {code_block!r}."
             )
-        n, k = (int(v) for v in code_block)
+        n, k = (require_int(v, "code_block", low=1) for v in code_block)
         object.__setattr__(self, "code_block", (n, k))
         if info_bits.shape[-1] != (bits.shape[-1] // n) * k:
             raise ValueError(
@@ -167,7 +165,13 @@ class Reference(_Record):
 
     @property
     def _uncoded(self) -> bool:
-        return self.info_bits is self.bits
+        # A rate-1 code may hand info_bits over as bits itself: the code
+        # still has to travel with the Reference.
+        return (
+            self.code is None
+            and self.code_block == (1, 1)
+            and self.info_bits is self.bits
+        )
 
     @property
     def num_blocks(self) -> int | None:
@@ -181,6 +185,24 @@ class Reference(_Record):
         if self.bits is None or self.code_block is None:
             return None
         return int(self.bits.shape[-1] // self.code_block[0])
+
+    def _copy(self) -> Reference:
+        """A Reference with copies of the arrays (``info_bits`` that is
+        ``bits`` stays the same array)."""
+        if self.bits is None:
+            return Reference(symbols=self.symbols.copy())
+        bits = self.bits.copy()
+        if self.info_bits is None or self.info_bits is self.bits:
+            info_bits = None if self.info_bits is None else bits
+        else:
+            info_bits = self.info_bits.copy()
+        return Reference(
+            symbols=self.symbols.copy(),
+            bits=bits,
+            info_bits=info_bits,
+            code_block=self.code_block,
+            code=self.code,
+        )
 
     def to(self, device: str) -> Reference:
         """Return a Reference with its arrays on ``device`` ("cpu" or "gpu").
@@ -239,8 +261,10 @@ class Signal(_Record):
         ``(C, N)`` for C channels.  Time is always the last axis.
     sampling_rate : float
         Sampling rate in Hz (a property).
-    symbol_rate : float
-        Symbol rate in Hz (a property).  ``sps`` is derived from the two rates.
+    symbol_rate : float, optional
+        Symbol rate in Hz (a property).  ``sps`` is derived from the two
+        rates.  ``None`` for a waveform without symbols (a CW laser or beat
+        note capture); functions that need it then raise.
     constellation : Constellation, optional
         The constellation the symbols were drawn from.  Functions use it as
         their default decision constellation; an explicit argument wins.
@@ -273,12 +297,12 @@ class Signal(_Record):
 
     samples: Any
     sampling_rate: float
-    symbol_rate: float
+    symbol_rate: float | None = None
 
     constellation: Constellation | None = None
     pulse: Pulse | None = None
     reference: Reference | None = None
-    frame: Any | None = field(default=None, repr=False)
+    frame: SingleCarrierFrame | None = field(default=None, repr=False)
     center_frequency: float = 0.0
     domain: str = "DIG"
 
@@ -287,6 +311,7 @@ class Signal(_Record):
             value = getattr(self, f.name)
             object.__setattr__(self, f.name, _validate_field(f.name, value))
         _check_carrier(self)
+        _check_reference(self)
 
     def replace(self, **changes: Any) -> Signal:
         """Return a new Signal with ``changes`` applied.
@@ -308,6 +333,8 @@ class Signal(_Record):
         for name, value in changes.items():
             object.__setattr__(new, name, _validate_field(name, value))
         _check_carrier(new)
+        if "samples" in changes or "reference" in changes:
+            _check_reference(new)
         return new
 
     # -------------------------------------------------------------------------
@@ -337,7 +364,7 @@ class Signal(_Record):
             ("Pulse", repr(self.pulse) if self.pulse else "None"),
             ("Symbol rate", _format_si(self.symbol_rate, "Baud")),
         ]
-        if self.constellation is not None:
+        if self.constellation is not None and self.symbol_rate is not None:
             rows.append(
                 (
                     "Bit rate",
@@ -348,7 +375,7 @@ class Signal(_Record):
             )
         rows += [
             ("Sampling rate", _format_si(self.sampling_rate, "Hz")),
-            ("Samples per symbol", f"{self.sps:.2f}"),
+            ("Samples per symbol", "None" if self.sps is None else f"{self.sps:.2f}"),
             ("Duration", _format_si(self.duration, "s")),
             ("Domain", _DOMAIN_NAMES[self.domain]),
         ]
@@ -358,7 +385,7 @@ class Signal(_Record):
                 carrier += f"  ({self.center_wavelength_nm:.2f} nm)"
             rows.append(("Center frequency", carrier))
         rows += [
-            ("Backend", self.backend.upper()),
+            ("Device", self.device),
             (
                 "Configuration",
                 "SISO" if self.num_channels == 1 else f"MIMO ({self.num_channels}x)",
@@ -424,11 +451,13 @@ class Signal(_Record):
                     + (f"  + {filler} filler bits" if filler else ""),
                 )
             )
-            info = ref.info_bits.shape[-1] / ref.bits.shape[-1]
-            m = ref.bits.shape[-1] / ref.symbols.shape[-1]
-            rows.append(
-                ("Information rate", _format_si(self.symbol_rate * m * info, "bps"))
-            )
+            # An empty record has no rate to show.
+            if ref.bits.shape[-1] and self.symbol_rate is not None:
+                info = ref.info_bits.shape[-1] / ref.bits.shape[-1]
+                m = ref.bits.shape[-1] / ref.symbols.shape[-1]
+                rows.append(
+                    ("Information rate", _format_si(self.symbol_rate * m * info, "bps"))
+                )
         rows.append(("frame attached", _yn(frame)))
         return rows
 
@@ -449,8 +478,15 @@ class Signal(_Record):
     # -------------------------------------------------------------------------
 
     def clone(self) -> Signal:
-        """Return an independent copy, arrays included."""
-        return copy.deepcopy(self)
+        """Return an independent copy of the waveform and the reference.
+
+        The samples and the reference's arrays are copied; the immutable
+        description (constellation, pulse, frame, codes) is shared.
+        """
+        ref = self.reference
+        return self.replace(
+            samples=self.samples.copy(), reference=None if ref is None else ref._copy()
+        )
 
     def to(self, device: str) -> Signal:
         """Return a new Signal with its arrays on ``device``.
@@ -490,9 +526,14 @@ class Signal(_Record):
         return get_scipy_module(self.xp)
 
     @property
-    def backend(self) -> str:
-        """``"CPU"`` or ``"GPU"``: where the samples live."""
-        return "CPU" if self.xp is np else "GPU"
+    def device(self) -> str:
+        """``"cpu"`` or ``"gpu"``: where the samples live (as ``to()`` takes it)."""
+        return "cpu" if self.xp is np else "gpu"
+
+    @property
+    def num_samples(self) -> int:
+        """Samples per channel, ``samples.shape[-1]``."""
+        return int(self.samples.shape[-1])
 
     @property
     def num_channels(self) -> int:
@@ -515,8 +556,11 @@ class Signal(_Record):
         return float(self.samples.shape[-1] / self.sampling_rate)
 
     @property
-    def sps(self) -> float:
-        """Samples per symbol, ``sampling_rate / symbol_rate``."""
+    def sps(self) -> float | None:
+        """Samples per symbol, ``sampling_rate / symbol_rate``; ``None``
+        without a symbol rate."""
+        if self.symbol_rate is None:
+            return None
         return self.sampling_rate / self.symbol_rate
 
     @property
@@ -547,7 +591,9 @@ def _validate_samples(v: Any) -> Any:
         )
     if arr.ndim == 2:
         s0, s1 = arr.shape
-        if s0 > s1 and s0 > 32:
+        # A record of many samples on a few channels, transposed; a short
+        # capture of many channels, (64, 32), is valid as it is.
+        if s0 > s1 and s0 > 32 and s1 <= 16:
             raise ValueError(
                 f"samples has shape {arr.shape}, which looks like (N, C). "
                 "Time is the last axis: pass (C, N), e.g. samples.T."
@@ -564,10 +610,30 @@ def _check_carrier(signal: Signal) -> None:
         )
 
 
+def _check_reference(signal: Signal) -> None:
+    """The reference lives where the samples do, with their channel layout."""
+    ref = signal.reference
+    if ref is None:
+        return
+    samples, symbols = signal.samples, ref.symbols
+    if get_array_module(symbols) is not get_array_module(samples):
+        raise ValueError(
+            "reference and samples must be on the same device; move them "
+            "together with Signal.to()."
+        )
+    if symbols.ndim != samples.ndim or symbols.shape[:-1] != samples.shape[:-1]:
+        raise ValueError(
+            f"reference symbols {symbols.shape} and samples {samples.shape} have "
+            "different channels: (N,) goes with (N_s,), (C, N) with (C, N_s)."
+        )
+
+
 def _validate_field(name: str, value: Any) -> Any:
     """Validate and coerce one Signal field."""
     if name == "samples":
         return _validate_samples(value)
+    if name == "symbol_rate" and value is None:
+        return None
     if name in ("sampling_rate", "symbol_rate"):
         return require_finite(value, name, low=0.0)
     if name == "center_frequency":
@@ -594,6 +660,13 @@ def _validate_field(name: str, value: Any) -> Any:
         if not isinstance(value, Reference):
             raise TypeError(
                 f"reference must be a Reference, got {type(value).__name__}."
+            )
+    elif name == "frame":
+        from .frame import SingleCarrierFrame
+
+        if not isinstance(value, SingleCarrierFrame):
+            raise TypeError(
+                f"frame must be a SingleCarrierFrame, got {type(value).__name__}."
             )
     return value
 

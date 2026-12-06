@@ -416,8 +416,9 @@ def _unit_power(symbols: np.ndarray) -> np.ndarray:
 
 
 def _block_interp(phi_blocks: np.ndarray, n: int, block_size: int) -> np.ndarray:
-    """Linear interpolation between block centres, held flat at the edges."""
-    centers = np.arange(phi_blocks.shape[-1]) * block_size + block_size / 2
+    """Linear interpolation between block centres (the mean index of each
+    block's symbols), held flat at the edges."""
+    centers = np.arange(phi_blocks.shape[-1]) * block_size + (block_size - 1) / 2
     return np.interp(np.arange(n, dtype=np.float64), centers, phi_blocks)
 
 

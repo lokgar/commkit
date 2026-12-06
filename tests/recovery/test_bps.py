@@ -246,3 +246,18 @@ class TestWienerTracking:
         rms_bps = scoring.phase_rms(bps, phase, symmetry=4)
         assert rms_bps < 0.05
         assert rms_bps < 0.5 * scoring.phase_rms(vv, phase, symmetry=4)
+
+
+def test_complex128_keeps_the_lattice_in_double(xp) -> None:
+    """Symbols on the 256-QAM lattice, rotated by none of the candidates but
+    the first, are at distance 0 in double precision: the square-lattice
+    slicer's levels were rounded to float32, which left 4.9e-14 per block
+    (measured)."""
+    from commkit.recovery.bps import _bps_metrics
+
+    c = Constellation.qam(256)
+    s = xp.asarray(c.points[np.random.default_rng(0).integers(0, 256, (1, 512))])
+    phasors = xp.exp(1j * xp.linspace(0.0, 0.1, 4))
+    metrics = to_numpy(_bps_metrics(s, phasors, c, 64, 8))
+    assert metrics.dtype == np.float64
+    assert float(metrics[..., 0].max()) < 1e-24

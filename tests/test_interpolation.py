@@ -108,3 +108,14 @@ def test_negative_subulp_instant_does_not_produce_nan(xp, xpt):
     out = interp.interpolate_piecewise(x, np.array([[-1e-17, 1.0]]), sub=2)
     assert bool(xp.isfinite(out).all())
     xpt.assert_allclose(out[:, 0], xp.asarray([1.0 + 0.0j], dtype=xp.complex64))
+
+
+def test_extreme_int64_base_returns_zeros(xp, xpt):
+    """Extreme int64 base indices must never overflow into an OOB read."""
+    x = xp.ones((2, 64), dtype=xp.complex64)
+    i64_max = np.iinfo(np.int64).max
+    i64_min = np.iinfo(np.int64).min
+    base = xp.asarray([i64_max, i64_min, i64_max - 10], dtype=xp.int64)
+    frac = xp.asarray([0.5, 0.25, 0.5], dtype=xp.float32)
+    out = interp.interpolate_at(x, base, frac)
+    xpt.assert_array_equal(out, xp.zeros((2, 3), dtype=xp.complex64))

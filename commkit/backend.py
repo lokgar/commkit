@@ -81,7 +81,10 @@ def _is_cupy_array(data: Any) -> bool:
     return type(data).__module__ == "cupy"
 
 
-# Any for CuPy array to avoid a hard dependency in the type hint if not installed
+# A NumPy or CuPy array.  CuPy has no type stubs, so the union is ``Any`` to
+# the checker; it documents the contract rather than enforcing it, and
+# narrowing it to ``np.ndarray`` would reject the CuPy-only attributes the
+# device code uses.
 ArrayType = np.ndarray | Any
 
 

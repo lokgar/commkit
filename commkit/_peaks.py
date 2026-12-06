@@ -51,8 +51,11 @@ def parabolic_peak_offset(
         Array module (``numpy``/``cupy``) providing ``log``, ``maximum``,
         ``abs``, ``where``, ``ones_like``, ``zeros_like``, ``clip``.
     log : bool, default False
-        Fit ``log(max(y, log_eps))``, the usual fit for spectral magnitudes,
-        instead of ``y``.
+        Fit ``log(y)``, the usual fit for spectral magnitudes, instead of
+        ``y``.  Where a sample is not positive (a sign-changing correlation,
+        an empty bin) the logarithm does not exist and the plain parabola is
+        used there: flooring the sample to ``log_eps`` instead pulled the
+        vertex towards it by up to half a sample.
     log_eps : float, default 1e-300
         Floor applied before the logarithm, with ``log=True`` only.
     denom_eps : float, optional
@@ -65,12 +68,20 @@ def parabolic_peak_offset(
         Offset from the center sample in ``[-0.5, 0.5]``, the type of the
         inputs.
     """
-    if denom_eps is None:
-        denom_eps = 1e-30 if log else 1e-15
     if log:
-        y_prev = xp.log(xp.maximum(y_prev, log_eps))
-        y_curr = xp.log(xp.maximum(y_curr, log_eps))
-        y_next = xp.log(xp.maximum(y_next, log_eps))
+        linear = parabolic_peak_offset(y_prev, y_curr, y_next, xp, denom_eps=denom_eps)
+        positive = (y_prev > 0) & (y_curr > 0) & (y_next > 0)
+        fitted = parabolic_peak_offset(
+            xp.log(xp.maximum(y_prev, log_eps)),
+            xp.log(xp.maximum(y_curr, log_eps)),
+            xp.log(xp.maximum(y_next, log_eps)),
+            xp,
+            denom_eps=1e-30 if denom_eps is None else denom_eps,
+        )
+        delta = xp.where(positive, fitted, linear)
+        return delta[()] if delta.ndim == 0 else delta
+    if denom_eps is None:
+        denom_eps = 1e-15
 
     denom = y_prev - 2.0 * y_curr + y_next
     valid = xp.abs(denom) > denom_eps

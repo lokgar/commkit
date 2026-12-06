@@ -290,6 +290,38 @@ class TestBlockLMSWeightHandling:
         )
         assert r_clip.num_train_symbols == 256
 
+    @pytest.mark.parametrize("with_bps", [False, True])
+    def test_mimo_with_1d_shared_training(self, xp, with_bps: bool):
+        """1-D shared training_symbols broadcasts to all MIMO channels without GPU OOB."""
+        s1, sym1 = _qam16(n_sym=1024, snr_db=30.0, sps=2)
+        s2, sym2 = _qam16(n_sym=1024, snr_db=30.0, sps=2)
+        wave = xp.stack([xp.asarray(s1), xp.asarray(s2)], axis=0)
+        # Shared preamble/training pattern across channels.
+        train_1d = xp.asarray(sym1[:256])
+        wave[1, :512] = wave[0, :512]
+        res = block_lms(
+            wave,
+            train_1d,
+            num_taps=11,
+            sps=2,
+            constellation=Constellation.qam(16),
+            block_size=128,
+            cpr=BPS(test_phases=16, block_size=32) if with_bps else None,
+        )
+        assert res.y_hat.shape == (2, 1024)
+
+    def test_training_longer_than_record_raises(self, xp):
+        samples, syms = _qam16(n_sym=256, snr_db=30.0, sps=2)
+        with pytest.raises(ValueError, match="training_symbols"):
+            block_lms(
+                xp.asarray(samples),
+                xp.asarray(np.concatenate([syms, syms])),
+                num_taps=11,
+                sps=2,
+                constellation=Constellation.qam(16),
+                block_size=64,
+            )
+
 
 class TestBlockLMSCPRIntegration:
     """BPS carrier phase recovery, cycle slip correction, and state persistence."""

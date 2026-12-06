@@ -100,7 +100,7 @@ tag = true
 sign_tags = false
 tag_name = "v{new_version}"
 tag_message = "Bump version: {current_version} -> {new_version}"
-allow_dirty = true
+allow_dirty = false
 commit = true
 message = "Bump version: {current_version} -> {new_version}"
 moveable_tags = []
@@ -141,39 +141,16 @@ ignore = [
 logger-objects = ["commkit.logger.logger"]
 
 [tool.ruff.lint.per-file-ignores]
-# Package re-export hubs deliberately import names for the public namespace.
-"commkit/equalization/__init__.py" = ["F401"]
-"commkit/plotting/__init__.py" = ["F401"]
-"commkit/recovery/__init__.py" = ["F401"]
 "tests/**" = ["B011", "E741"]
 
 [tool.mypy]
 ignore_missing_imports = true
 warn_unused_ignores = true
-# Strictness is ratcheted per-module via overrides below as modules are
-# cleaned up; the default stays lenient so the whole tree type-checks today.
+# Every commkit module is checked strictly (the override below); the Numba
+# kernel modules are exempted by name in the second override.
 
 [[tool.mypy.overrides]]
-module = [
-    "commkit._array",
-    "commkit._dispersion",
-    "commkit._overlap_save",
-    "commkit._random",
-    "commkit._sequences",
-    "commkit.backend",
-    "commkit.core.*",
-    "commkit.equalization.*",
-    "commkit.filtering.*",
-    "commkit.impairments.*",
-    "commkit.logger",
-    "commkit.frequency",
-    "commkit.mapping.*",
-    "commkit.math",
-    "commkit.multirate",
-    "commkit.smoothing",
-    "commkit.spectral",
-    "commkit.timing.*",
-]
+module = ["commkit", "commkit.*"]
 # `strict` is global-only in mypy; these are its per-module flags.
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
@@ -188,7 +165,12 @@ warn_return_any = true
 # documented in the docstrings instead.  The getters that return them are
 # annotated.
 module = [
+    "commkit._numba_frequency",
+    "commkit._numba_interpolation",
+    "commkit.coding._numba_loops",
+    "commkit.coding._numba_trellis",
     "commkit.equalization._numba_loops",
+    "commkit.filtering._numba_loops",
     "commkit.mapping._numba_llr",
     "commkit.recovery._numba_loops",
     "commkit.timing._numba_loops",

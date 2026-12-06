@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .._array import require_finite
 from ..backend import ArrayType, dispatch, to_device
 from ..mapping._lattice import square_grid
 from ..math import normalize
@@ -74,13 +75,20 @@ class PLL:
     cycle_slip: CycleSlip | None = None
 
     def __post_init__(self) -> None:
-        bt = self.normalized_bandwidth
-        if not (0.0 < bt < 0.5):
+        bt = require_finite(
+            self.normalized_bandwidth, "PLL: normalized_bandwidth", low=0.0
+        )
+        if bt >= 0.5:
             raise ValueError(
                 f"PLL: normalized_bandwidth must be in (0, 0.5) (a fraction of the "
                 f"symbol rate), got {bt}."
             )
-        # validates integral_gain
+        require_finite(self.phase_init, "PLL: phase_init")
+        for name in ("proportional_gain", "integral_gain"):
+            value = getattr(self, name)
+            if value is not None:
+                require_finite(value, f"PLL: {name}", low=0.0, inclusive=True)
+        # raises for integral_gain without proportional_gain
         _resolve_pll_gains(bt, self.proportional_gain, self.integral_gain)
 
     @property

@@ -60,6 +60,18 @@ class TestAllanDeviation:
             out = analysis.allan_deviation(xp.asarray(y), sampling_rate=R, num_taus=10)
             np.testing.assert_allclose(out.adev, 0.0, atol=1e-6)
 
+    def test_large_offset_keeps_the_wander(self, xp: Any) -> None:
+        """A 10 GHz offset over 10 Hz white FM: ADEV is that of the wander
+        alone (the offset cancels).  The running sum of the raw frequency
+        reaches ~6.5e14 Hz·samples, whose float64 rounding put the ADEV
+        off by up to 1.4e-4 relative (measured at m = 1024)."""
+        y = np.random.default_rng(2).normal(0.0, 10.0, 1 << 16)
+        ref = analysis.allan_deviation(xp.asarray(y), sampling_rate=R, num_taus=8)
+        out = analysis.allan_deviation(
+            xp.asarray(y + 1e10), sampling_rate=R, num_taus=8
+        )
+        np.testing.assert_allclose(out.adev, ref.adev, rtol=1e-6)
+
     def test_channels_are_independent(self, xp: Any) -> None:
         """Two channels with different white-FM levels give their own ADEV."""
         rng = np.random.default_rng(2)

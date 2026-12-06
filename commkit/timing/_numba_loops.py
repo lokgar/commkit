@@ -43,38 +43,49 @@ _HALF = 8
 
 
 @_step
-def _ted(x, c, p_prev, p_mid, p, power):
-    """Timing error at the strobe ``p`` (negative when late)."""
+def _ted_and_power(x, c, p_prev, p_mid, p, power):
+    """Timing error at strobe ``p`` (negative when late) and sample power ``|y_k|²``."""
     a_re, a_im = interp(x, c, p_prev, _HALF)
     m_re, m_im = interp(x, c, p_mid, _HALF)
     b_re, b_im = interp(x, c, p, _HALF)
+    pb = b_re * b_re + b_im * b_im
     if power:
         pa = a_re * a_re + a_im * a_im
-        pb = b_re * b_re + b_im * b_im
-        return -(m_re * m_re + m_im * m_im) * (pa - pb)
-    return m_re * (a_re - b_re) + m_im * (a_im - b_im)
+        return -(m_re * m_re + m_im * m_im) * (pa - pb), pb
+    return m_re * (a_re - b_re) + m_im * (a_im - b_im), pb
+
+
+@_step
+def _ted(x, c, p_prev, p_mid, p, power):
+    """Timing error at the strobe ``p`` (negative when late)."""
+    return _ted_and_power(x, c, p_prev, p_mid, p, power)[0]
 
 
 @_fast
 def ted_curve(x, pad, sps, offsets, block, num_blocks, power):
-    """Mean detector output at fixed strobe offsets (open loop), per block.
+    """Mean detector output and mean power ``|y_k|²`` at fixed strobe offsets.
 
     Strobes at ``pad + (k + offset) · sps``; block ``b`` averages symbols
-    ``k = 1 + b · block .. (b + 1) · block``.  Returns
-    ``(C, num_blocks, len(offsets))`` float64.
+    ``k = 1 + b · block .. (b + 1) · block``.  Returns two
+    ``(C, num_blocks, len(offsets))`` float64 arrays ``(curves, powers)``.
     """
     C = x.shape[0]
     J = offsets.shape[0]
     out = np.zeros((C, num_blocks, J))
+    pwr = np.zeros((C, num_blocks, J))
     for c in range(C):
         for b in range(num_blocks):
             for j in range(J):
                 acc = 0.0
+                acc_p = 0.0
                 for k in range(1 + b * block, 1 + (b + 1) * block):
                     p = pad + (k + offsets[j]) * sps
-                    acc += _ted(x, c, p - sps, p - 0.5 * sps, p, power)
+                    e_k, pb_k = _ted_and_power(x, c, p - sps, p - 0.5 * sps, p, power)
+                    acc += e_k
+                    acc_p += pb_k
                 out[c, b, j] = acc / block
-    return out
+                pwr[c, b, j] = acc_p / block
+    return out, pwr
 
 
 @_step
@@ -90,7 +101,9 @@ def _clamp_step(step, sps):
 
 
 @_step
-def _track(x, c0, c1, pad, sps, p0, nu0, mu, beta, nu_max, power, n_valid, pos, err):
+def _track(
+    x, c0, c1, pad, sps, p0, nu0, mu, beta, nu_max, power, pol, n_valid, pos, err
+):
     """One loop over channels ``c0 .. c1 - 1`` (their mean error drives it);
     fills ``pos`` and ``err`` and returns the number of strobes.  The
     integrator starts at ``nu0`` and stays within ``±nu_max``."""
@@ -106,7 +119,7 @@ def _track(x, c0, c1, pad, sps, p0, nu0, mu, beta, nu_max, power, n_valid, pos, 
         e = 0.0
         for c in range(c0, c1):
             e += _ted(x, c, p - period, p - 0.5 * period, p, power)
-        e /= c1 - c0
+        e = pol * (e / (c1 - c0))
         pos[k] = p
         err[k] = e
         k += 1
@@ -119,7 +132,7 @@ def _track(x, c0, c1, pad, sps, p0, nu0, mu, beta, nu_max, power, n_valid, pos, 
 
 @numba.njit(cache=True, fastmath=True, nogil=True, parallel=True)
 def gardner_loop(
-    x, pad, sps, p0, nu0, mu, beta, nu_max, power, joint, n_valid, num_out
+    x, pad, sps, p0, nu0, mu, beta, nu_max, power, polarity, joint, n_valid, num_out
 ):
     """Track the symbol strobes of every channel (or one joint loop).
 
@@ -142,8 +155,13 @@ def gardner_loop(
     nu_max : float
         Bound of the integrator ``|ν|``, the largest clock offset tracked
         (fraction, not ppm).
-    power, joint : bool
-        Power detector; one loop driven by the mean error of all channels.
+    power : bool
+        Power detector.
+    polarity : numpy.ndarray
+        Detector sign ``+1.0`` or ``-1.0`` per row, float64 (from open-loop
+        calibration).
+    joint : bool
+        One loop driven by the mean error of all channels.
     n_valid : int
         Unpadded record length ``N``; strobes stop at its last sample.
     num_out : int
@@ -178,6 +196,7 @@ def gardner_loop(
             beta[r],
             nu_max,
             power,
+            polarity[r],
             n_valid,
             pos[r],
             err[r],

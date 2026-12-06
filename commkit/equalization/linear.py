@@ -201,12 +201,15 @@ def correct_channel(
 
     else:
         # MIMO: per-bin (CxC) matrix inversion - cannot reduce to scalar multiply.
-        H_f = _fft.fft(channel_estimate, n=N_fft, axis=-1)
+        # The inverse is designed in complex128 and cast to the samples'
+        # precision: in complex64 a near-singular H H^H loses the 1e-12
+        # regularization (det = ad - bc cancels to 0, then NaN).
+        H_f = _fft.fft(channel_estimate, n=N_fft, axis=-1).astype(xp.complex128)
         Hk = xp.transpose(H_f, (2, 0, 1))  # (N_fft, C_rx, C_tx)
         Hk_H = xp.conj(xp.transpose(Hk, (0, 2, 1)))  # (N_fft, C_tx, C_rx)
         HHh = Hk @ Hk_H  # (N_fft, C_rx, C_rx)
 
-        eye = xp.eye(num_ch, dtype=x.dtype)[None, :, :]
+        eye = xp.eye(num_ch, dtype=xp.complex128)[None, :, :]
         if num_ch == 2:
             # Fast-path: Explicit 2x2 matrix inversion via Cramer's Rule avoiding
             # GPU LAPACK solver overheads (e.g. cuSOLVER batch inversion).
@@ -225,7 +228,7 @@ def correct_channel(
         else:
             inv_term = xp.linalg.inv(HHh + reg * eye)
 
-        Wk = Hk_H @ inv_term  # (N_fft, C_tx, C_rx)
+        Wk = (Hk_H @ inv_term).astype(x.dtype)  # (N_fft, C_tx, C_rx)
 
         def process(Y: ArrayType) -> ArrayType:
             """Each bin's (C, C) inverse times the bin's channel vector.
@@ -356,7 +359,6 @@ def apply_taps(
             samples_prefix,
             pad_mode,
             _at_eq_norm,
-            sps,
         )
     N_fft = max(1024, _next_pow2(4 * num_taps))
     # h[k] at index k mod N_fft, so H = conj(FFT of W placed at -shift + t).
@@ -458,9 +460,8 @@ def estimate_channel(
     )
     if num_taps is not None:
         num_taps = require_int(num_taps, "estimate_channel(): num_taps", low=1)
-    single = x.ndim == 1
-    if single:
-        x, y = x[None, :], y[None, :]
+    x, single = as_2d(x, name="reference")
+    y, _ = as_2d(y, name="samples")
     # Windows, FFTs and the window sums of the cross-spectra in the inputs'
     # precision (complex64 by default; complex128 changed the estimate by
     # under 1e-6, far below its statistical error); the small per-bin solve runs in complex128.
@@ -468,6 +469,8 @@ def estimate_channel(
     x = x.astype(cdtype, copy=False)
     y = y.astype(cdtype, copy=False)
     C, N = x.shape
+    if N < 2:
+        raise ValueError(f"estimate_channel(): needs at least 2 samples, got {N}.")
     nfft = int(min(nfft, N))
     win = xp.hanning(nfft).astype(np.empty(0, cdtype).real.dtype)
 
@@ -608,10 +611,10 @@ def estimate_gain(
             f"{name}: num_skip_symbols={skip} leaves no symbol of {y2.shape[-1]}."
         )
     y2, d2 = y2[:, skip:], d2[:, skip:]
-    g = _data_aided_gain(y2, d2, xp).astype(xp.float64)[:, 0]
+    g = _data_aided_gain(y2, d2, xp, dtype=xp.float64)[:, 0]
     if logger.isEnabledFor(logging.INFO):
         logger.info("estimate_gain: g = %s", np.round(to_device(g, "cpu"), 4).tolist())
-    return GainEstimate(value=g[0] if was_1d else g)
+    return GainEstimate(value=restore_1d(was_1d, g))
 
 
 def correct_gain(samples: S, how: GainEstimate) -> S:

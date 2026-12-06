@@ -341,8 +341,10 @@ def _gray_qam_square(order: int) -> np.ndarray:
 def _gray_qam_cross(order: int) -> np.ndarray:
     """Generate a Cross-QAM constellation using a Quasi-Gray mapping.
 
-    Cross constellations are used for QAM orders where log2(M) is odd (e.g., 32, 128)
-    to maintain a more circular/compact shape than a purely rectangular grid.
+    8-QAM uses a 4 x 2 Gray rectangle.  Higher odd powers of 2 (32, 128,
+    512, ...) use Smith / Vitthaladevuni's four-quadrant mirrored 8-block
+    Quasi-Gray construction, giving nearest-neighbour Hamming distance at
+    most 2.
 
     Parameters
     ----------
@@ -354,72 +356,41 @@ def _gray_qam_cross(order: int) -> np.ndarray:
     numpy.ndarray
         Complex array of cross QAM constellation points.
     """
-    # M = 2^(2k+1).
     k_total = int(np.log2(order))
+    if k_total == 3:
+        inv_i = gray_to_binary(2)
+        inv_q = gray_to_binary(1)
+        s = np.arange(8)
+        geo_i = inv_i[s >> 1]
+        geo_q = inv_q[s & 1]
+        return np.asarray((-3 + 2 * geo_i).astype(float) + 1j * (-1 + 2 * geo_q))
 
-    # I bits n = ceil(k_total/2) = (k+1)//2
-    # Q bits m = floor(k_total/2) = k // 2
-    n = (k_total + 1) // 2
-    m = k_total // 2
-
-    width = 2**n
-    height = 2**m
-
-    # 1. Inverse Gray tables of the underlying rectangular grid
-    #    (Gray symbol -> geometric index)
-    inv_gray_i = gray_to_binary(n)
-    inv_gray_q = gray_to_binary(m)
-
-    # 2. Decompose input Symbols into I and Q components
+    m = k_total // 2  # order = 2^(2m + 1), m >= 2
+    b_sub = m - 2
+    S = 1 << b_sub
+    inv_sub = gray_to_binary(b_sub)
     s = np.arange(order)
-    mask_q = (1 << m) - 1
-    idx_i_sym = s >> m
-    idx_q_sym = s & mask_q  # This is the Gray-coded Symbol Value for Q
 
-    # 3. Map Symbols to Geometric Indices (0..Width-1, 0..Height-1)
-    geo_i = inv_gray_i[idx_i_sym]
-    geo_q = inv_gray_q[idx_q_sym]
+    # 2 quadrant MSBs reflected symmetrically across I = 0 and Q = 0.
+    qi = (s >> (k_total - 1)) & 1
+    qq = (s >> (k_total - 2)) & 1
 
-    # 4. Determine Folding Parameters
-    n_shift = 0
-    if n >= 3:
-        n_shift = 2 ** (n - 3)
+    # 3 sub-block bits mapped to {(0,0),(1,0),(2,0),(0,1),(1,1),(2,1),(0,2),(1,2)}.
+    blk = (s >> (2 * b_sub)) & 7
+    bx_lut = np.array([0, 1, 2, 2, 0, 1, 0, 1], dtype=int)
+    by_lut = np.array([0, 0, 0, 1, 1, 1, 2, 2], dtype=int)
+    bx = bx_lut[blk]
+    by = by_lut[blk]
 
-    if n_shift == 0:
-        # No wings to fold: the rectangular grid is the constellation.
-        val_i = (-width + 1 + 2 * geo_i).astype(float)
-        val_q = (-height + 1 + 2 * geo_q).astype(float)
-        return np.asarray(val_i + 1j * val_q)
+    # 2 * (m - 2) intra-block Gray bits mirrored across odd block seams.
+    mask_sub = (1 << b_sub) - 1
+    lx = inv_sub[(s >> b_sub) & mask_sub]
+    ly = inv_sub[s & mask_sub]
+    lx = np.where((bx & 1) == 1, S - 1 - lx, lx)
+    ly = np.where((by & 1) == 1, S - 1 - ly, ly)
 
-    # 5. Identify Wings
-    mask_left = geo_i < n_shift
-    mask_right = geo_i >= (width - n_shift)
-
-    # 6. Calculate Rotation/Translation
-    center_offset = (width - height) // 2
-
-    # Left Wing -> Top Cap
-    rotated_i_left = geo_q + center_offset
-    rotated_q_left = height + (n_shift - 1 - geo_i)
-
-    # Right Wing -> Bottom Cap
-    rotated_i_right = geo_q + center_offset
-    rotated_q_right = -1 - (geo_i - (width - n_shift))
-
-    # Apply Updates
-    geo_i_final = geo_i.copy()
-    geo_q_final = geo_q.copy()
-
-    geo_i_final = np.where(mask_left, rotated_i_left, geo_i_final)
-    geo_i_final = np.where(mask_right, rotated_i_right, geo_i_final)
-
-    geo_q_final = np.where(mask_left, rotated_q_left, geo_q_final)
-    geo_q_final = np.where(mask_right, rotated_q_right, geo_q_final)
-
-    # Convert Final Geometric Indices to Values
-    final_i_vals = (-width + 1 + 2 * geo_i_final).astype(float)
-    final_q_vals = (-height + 1 + 2 * geo_q_final).astype(float)
-
-    constellation = final_i_vals + 1j * final_q_vals
-
-    return np.asarray(constellation)
+    mag_i = (2 * (bx * S + lx) + 1).astype(float)
+    mag_q = (2 * (by * S + ly) + 1).astype(float)
+    val_i = np.where(qi == 0, mag_i, -mag_i)
+    val_q = np.where(qq == 0, mag_q, -mag_q)
+    return np.asarray(val_i + 1j * val_q)

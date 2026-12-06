@@ -23,6 +23,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from pytest_benchmark.utils import get_machine_id
+
 ROOT = Path(__file__).resolve().parent
 STORAGE = ROOT / "baselines"
 
@@ -63,7 +65,10 @@ def main() -> None:
 
     assert template is not None
     template["benchmarks"] = sorted(best.values(), key=lambda b: b["fullname"])
-    machine = STORAGE / next(iter(sorted(d.name for d in STORAGE.iterdir())))
+    # pytest-benchmark's own directory for this platform and Python, which
+    # --benchmark-compare searches.
+    machine = STORAGE / get_machine_id()
+    machine.mkdir(exist_ok=True)
     numbers = [int(p.name[:4]) for p in machine.glob("[0-9][0-9][0-9][0-9]_*.json")]
     target = machine / f"{max(numbers, default=0) + 1:04d}_{args.name}.json"
     target.write_text(json.dumps(template, indent=4))

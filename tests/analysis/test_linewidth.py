@@ -610,6 +610,48 @@ class TestPolarizationDiversity:
         assert lor.value == pytest.approx(2e6, rel=0.2)
 
 
+class TestLinewidthEdgeCases:
+    """Empty spectral bins and records too short for the requested lags."""
+
+    def test_lorentzian_width_across_empty_bins(self):
+        """A crossing into an empty (zero) bin lands on its above-threshold
+        neighbor, the limit of the log interpolation; log 0 gave
+        inf / inf = NaN."""
+        from commkit.analysis.linewidth.dsh import _lorentzian_widths
+
+        f = np.arange(11.0)
+        p = np.array([0, 0, 0, 1, 50, 100, 50, 1, 0, 0, 0], dtype=float)
+        # -30 dB: crossings between the empty bins 2, 8 and the bins 3, 7.
+        assert _lorentzian_widths(f, p, 1000.0) == 4.0
+        # -6 dB: the occupied neighbors still interpolate in log-power.
+        frac = np.log(25.0) / np.log(50.0)
+        expected = (7.0 - frac) - (3.0 + frac)
+        assert _lorentzian_widths(f, p, 4.0) == pytest.approx(expected, rel=1e-12)
+
+    @pytest.mark.parametrize(
+        ("method", "n"),
+        [
+            (IncrementSlope(lags=(1, 2, 8)), 8),  # no increment at lag 8
+            (IncrementSlope(edge_trim=4), 10),  # 2 samples after trimming
+            (IncrementSubtract(edge_trim=5), 11),  # 1 sample after trimming
+        ],
+        ids=["lag-beyond-record", "slope-over-trimmed", "subtract-over-trimmed"],
+    )
+    def test_short_phase_records_raise(self, xp, method, n):
+        """Records too short for the lags or the trim raise instead of
+        returning the variance of no increments (NaN)."""
+        phi = xp.asarray(_wiener_phase(1e6, n, seed=1))
+        with pytest.raises(ValueError, match="samples"):
+            analysis.estimate_linewidth(phi, method, sampling_rate=R)
+
+    def test_short_dsh_record_raises(self, xp):
+        """DshIncrement on a differential phase shorter than its largest lag."""
+        z, _ = make_dsh_beat(1e6, 64, 50, 80e6, seed=2)
+        method = DshIncrement(delay=200 / FS, f_shift=80e6, lags=(10, 100))
+        with pytest.raises(ValueError, match="samples"):
+            analysis.estimate_linewidth(xp.asarray(z), method, sampling_rate=FS)
+
+
 class TestEstimateLinewidthContract:
     """Dispatch, input kinds and method validation."""
 

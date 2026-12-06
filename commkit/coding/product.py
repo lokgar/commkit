@@ -130,7 +130,7 @@ class _StaircaseComponent(_Algebraic):
 
     @cached_property
     def _locator_logs(self) -> np.ndarray:
-        return self.field._tables[1][self.locators]
+        return np.asarray(self.field._tables[1][self.locators])
 
     @cached_property
     def parity_check(self) -> np.ndarray:
@@ -415,7 +415,7 @@ class Concatenated(_Code):
     @property
     def num_inner(self) -> int:
         """Inner codewords per outer codeword."""
-        return -(-self.outer.n // self.inner.k)
+        return int(-(-self.outer.n // self.inner.k))
 
     @property
     def n(self) -> int:

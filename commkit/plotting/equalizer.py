@@ -16,6 +16,7 @@ from ..equalization import ChannelEstimate, correct_channel
 from ..smoothing import moving_average
 from .theme import (
     _decimate_minmax,
+    _device_channels,
     _finish,
     _guide,
     _panel_grid,
@@ -29,7 +30,7 @@ __all__ = ["plot_channel_correction", "plot_equalizer_result"]
 
 
 def plot_equalizer_result(
-    result,
+    result: Any,
     *,
     smoothing: int = 50,
     annotations: bool = True,
@@ -38,7 +39,7 @@ def plot_equalizer_result(
     legend: bool | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
-    ax=None,
+    ax: Any | None = None,
     title: str | None = None,
     show: bool = False,
 ) -> tuple[Any, Any] | None:
@@ -98,7 +99,7 @@ def plot_equalizer_result(
         # --- Panel 1: MSE convergence ---
         ax_conv = axes[panels.index("convergence")]
 
-        def _smooth_mse(mse, smoothing):
+        def _smooth_mse(mse: Any, smoothing: int) -> tuple[Any, Any]:
             """Return host (x_coords, smoothed_mse_db) in raw-symbol-index space.
 
             The smoothing window is clipped to at most n//3 so the curve always
@@ -178,7 +179,7 @@ def plot_equalizer_result(
         ax_phase = axes[panels.index("phase")]
         xp = get_array_module(phase_traj)
         phi = phase_traj * (180.0 / np.pi)
-        rows = phi[None] if phi.ndim == 1 else phi
+        rows = _device_channels(phi)
         idx = xp.arange(rows.shape[-1], dtype=xp.float64)
         for ch in range(rows.shape[0]):
             n_d, p_d = _decimate_minmax(idx, rows[ch])
@@ -208,7 +209,7 @@ def plot_equalizer_result(
 
 
 def plot_channel_correction(
-    how,
+    how: Any,
     *,
     noise_var: float = 0.0,
     center_tap: int | None = None,
@@ -218,7 +219,7 @@ def plot_channel_correction(
     annotations: bool = True,
     label: str | None = None,
     legend: bool | None = None,
-    ax=None,
+    ax: Any | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
     show: bool = False,

@@ -347,6 +347,25 @@ def cs_push(n, H, Sy, Sxy, y_old, y):
     return Sy + y, Sxy + np.float64(n) * y
 
 
+@_step
+def cs_refresh(buf):
+    """The sums ``(Sy, Sxy)`` of a full window, recomputed from its values.
+
+    ``buf`` holds the window oldest first (the circular buffer just after
+    its write position wraps to 0).  The callers refresh there, once every
+    ``H`` pushes: the rolling updates of :func:`cs_push` accumulate the
+    rounding of an ever-growing phase (a frequency offset), which put the
+    prediction 0.28 rad off after 1e7 values against a π/4 slip threshold.
+    The array argument costs only on these calls.
+    """
+    Sy = 0.0
+    Sxy = 0.0
+    for j in range(buf.shape[0]):
+        Sy += buf[j]
+        Sxy += np.float64(j) * buf[j]
+    return Sy, Sxy
+
+
 @_strict
 def cycle_slip(phi_u, symmetry, history_length, threshold):
     """Detect and correct cycle slips by linear extrapolation (Numba).
@@ -397,9 +416,11 @@ def cycle_slip(phi_u, symmetry, history_length, threshold):
             buf[slot] = y
             last = y
             slot += 1
-            if slot == H:
-                slot = 0
             if n < H:
                 n += 1
+            if slot == H:
+                slot = 0
+                if n == H:
+                    Sy, Sxy = cs_refresh(buf)
 
     return phi_u

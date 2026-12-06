@@ -41,11 +41,11 @@ __all__ = [
 
 
 def _log_phase_summary(
-    phi,
+    phi: ArrayType,
     prefix_fmt: str,
-    prefix_args: tuple,
+    prefix_args: tuple[Any, ...],
     suffix_fmt: str,
-    suffix_args: tuple,
+    suffix_args: tuple[Any, ...],
 ) -> None:
     r"""Log the mean and standard deviation of a CPR phase in degrees (INFO).
 
@@ -202,14 +202,19 @@ def smooth_phase(
     # Real, even Wiener gain H(ω); keep DC (H[0]=1) where S_φ -> ∞.  The phase
     # track is real, so the filter runs on the half spectrum (rfft/irfft) -
     # half the transform work and spectrum memory of the full complex FFT.
-    omega = 2.0 * xp.pi * xp.fft.rfftfreq(N)
+    # The track is mirrored to 2N samples first: the FFT filters circularly,
+    # and a walk's two ends (which detrending does not bring together) were
+    # blended across the wrap: 2.7x the interior error at the edges.
+    omega = 2.0 * xp.pi * xp.fft.rfftfreq(2 * N)
     denom_w = 2.0 - 2.0 * xp.cos(omega)
     denom_w = xp.where(denom_w <= 0.0, xp.full_like(denom_w, 1e-300), denom_w)
     S = q / denom_w
     H = S / (S + r)
     H[0] = 1.0
 
-    phi_s = _fft.irfft(_fft.rfft(phi_c, axis=-1) * H[None, :], n=N, axis=-1)
+    mirrored = xp.concatenate([phi_c, phi_c[:, ::-1]], axis=-1)
+    spectrum = _fft.rfft(mirrored, axis=-1) * H[None, :]
+    phi_s = _fft.irfft(spectrum, n=2 * N, axis=-1)[:, :N]
     phi_s = phi_s + slope[:, None] * xc[None, :]
 
     if logger.isEnabledFor(logging.INFO):
@@ -454,8 +459,13 @@ def _data_aided(
             f"num_skip_symbols={skip} must be less than the number of known "
             f"symbols used ({n})."
         )
-    corr = xp.sum(x[:, skip:n] * xp.conj(ref[:, skip:n]), axis=-1)  # (C,)
-    theta = xp.angle(corr).astype(xp.float64)
+    # Products in the samples' precision (a complex128 reference would
+    # promote the whole record), summed in double.
+    ref = ref.astype(xp.result_type(x.dtype, xp.complex64), copy=False)
+    corr = xp.sum(
+        x[:, skip:n] * xp.conj(ref[:, skip:n]), axis=-1, dtype=xp.complex128
+    )  # (C,)
+    theta = xp.angle(corr)
     if logger.isEnabledFor(logging.INFO):
         deg = np.degrees(to_device(theta, "cpu"))
         logger.info(
@@ -472,7 +482,7 @@ def _data_aided(
 # Both correct a Signal's samples against reference.symbols.
 
 
-def _pairing_scores(y, s, xp, metric: str):
+def _pairing_scores(y: ArrayType, s: ArrayType, xp: Any, metric: str) -> np.ndarray:
     """``(C_out, C_ref)`` match scores between output and reference streams.
 
     Higher is better, so the assignment below maximizes the total score.
@@ -494,16 +504,19 @@ def _pairing_scores(y, s, xp, metric: str):
         sn = s / xp.maximum(xp.linalg.norm(s, axis=-1, keepdims=True), 1e-12)
         return to_device(xp.abs(yn @ xp.conj(sn).T), "cpu")
     if metric == "phase_increment":
-        s = s.astype(np.result_type(y.dtype, np.complex64), copy=False)
-        cols = [
-            xp.var(
-                xp.diff(
-                    xp.angle(y * xp.conj(s[j][None, :])).astype(xp.float64), axis=-1
-                ),
-                axis=-1,
+        if y.shape[-1] < 2:
+            raise ValueError(
+                "resolve_channel_permutation(metric='phase_increment') needs at "
+                f"least 2 symbols, got {y.shape[-1]}."
             )
-            for j in range(s.shape[0])
-        ]
+        s = s.astype(np.result_type(y.dtype, np.complex64), copy=False)
+        cols = []
+        for j in range(s.shape[0]):
+            d = xp.diff(
+                xp.angle(y * xp.conj(s[j][None, :])).astype(xp.float64), axis=-1
+            )
+            d -= xp.round(d / (2.0 * np.pi)) * (2.0 * np.pi)
+            cols.append(xp.var(d, axis=-1))
         return to_device(-xp.stack(cols, axis=-1), "cpu")
     raise ValueError(
         f"Unknown metric {metric!r} (use 'coherence' or 'phase_increment')."
@@ -764,9 +777,18 @@ def _resolve_phase_ambiguity_array(
     corr = xp.sum(seg_y * xp.conj(seg_r), axis=-1)  # (C,)
     theta_np = -to_device(xp.angle(corr), "cpu")  # (C,) float64, one transfer
     best_k_np = np.round(theta_np / step).astype(np.int64) % symmetry
-    phasors = xp.asarray(
-        np.exp(1j * best_k_np * step).astype(symbols.dtype)
-    )  # (C,) - built on host from host indices, single H2D
+    rotation = np.exp(1j * best_k_np * step)
+    if not xp.iscomplexobj(symbols):
+        # A real record (PAM, BPSK) can only be turned by 0 or π.
+        if np.any(np.abs(rotation.imag) > 1e-9):
+            raise ValueError(
+                "resolve_phase_ambiguity(): a real record can only be rotated "
+                f"by 0 or 180°, but symmetry={symmetry} chose "
+                f"{np.round(np.degrees(best_k_np * step), 1).tolist()}°."
+            )
+        rotation = rotation.real
+    # (C,) - built on host from host indices, single H2D
+    phasors = xp.asarray(rotation.astype(symbols.dtype))
     out = symbols * phasors[:, None]
 
     logger.info(

@@ -21,7 +21,7 @@ from ..math import _data_aided_gain
 
 
 def _log_per_channel(
-    label: str, fmt: str, *arrays: ArrayType, extra: tuple = ()
+    label: str, fmt: str, *arrays: ArrayType, extra: tuple[Any, ...] = ()
 ) -> None:
     """Log one INFO line with every channel's values, after one D2H per array.
 
@@ -55,7 +55,7 @@ def _reference(
     """The explicit reference, else the Signal's ``reference.<field>``."""
     if reference is not None:
         return reference
-    ref = None if inp.signal is None else inp.signal.reference
+    ref = inp.reference()
     value = None if ref is None else getattr(ref, field)
     if value is None:
         raise ValueError(

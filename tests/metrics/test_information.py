@@ -95,9 +95,9 @@ class TestInformationMetrics:
         M = 16
         c = Constellation.qam(M)
         rng = np.random.default_rng(42)
-        symbols = c.points[rng.integers(0, M, 500)]
+        symbols = xp.asarray(c.points[rng.integers(0, M, 500)])
 
-        mi_val = metrics.mi(xp.asarray(symbols), noise_var=1e-8, constellation=c)
+        mi_val = metrics.mi(symbols, symbols, noise_var=1e-8, constellation=c)
         assert mi_val > np.log2(M) - 0.1
 
     def test_mi_never_exceeds_log2m(self, xp: Any) -> None:
@@ -105,24 +105,24 @@ class TestInformationMetrics:
         M = 4
         c = Constellation.qam(M)
         rng = np.random.default_rng(7)
-        symbols = c.points[rng.integers(0, M, 200)]
+        symbols = xp.asarray(c.points[rng.integers(0, M, 200)])
 
         for noise_var in [1e-4, 0.1, 1.0, 10.0]:
-            mi_val = metrics.mi(
-                xp.asarray(symbols), noise_var=noise_var, constellation=c
-            )
+            mi_val = metrics.mi(symbols, symbols, noise_var=noise_var, constellation=c)
             assert mi_val <= np.log2(M) + 1e-6
 
     def test_mi_multichannel(self, xp: Any) -> None:
         """(C, N) symbols give one MI per channel (1.x pooled the channels)."""
         c = Constellation.qam(16)
         rng = np.random.default_rng(4)
-        symbols = c.points[rng.integers(0, 16, (2, 300))]
-        symbols[1] += 0.3 * rng.standard_normal(300)
-        out = metrics.mi(xp.asarray(symbols), noise_var=0.05, constellation=c)
+        tx = c.points[rng.integers(0, 16, (2, 300))]
+        rx = tx.copy()
+        rx[1] += 0.3 * rng.standard_normal(300)
+        rx_d, tx_d = xp.asarray(rx), xp.asarray(tx)
+        out = metrics.mi(rx_d, tx_d, noise_var=0.05, constellation=c)
         assert out.shape == (2,)
         assert out[0] == pytest.approx(
-            metrics.mi(xp.asarray(symbols[0]), noise_var=0.05, constellation=c)
+            metrics.mi(rx_d[0], tx_d[0], noise_var=0.05, constellation=c)
         )
         assert out[1] < out[0]
 
@@ -131,15 +131,16 @@ class TestInformationMetrics:
         three channels of 256-QAM."""
         c = Constellation.qam(256)
         rng = np.random.default_rng(5)
-        symbols = c.points[rng.integers(0, 256, (3, 200))]
-        symbols = symbols + 0.05 * (
+        tx = c.points[rng.integers(0, 256, (3, 200))]
+        symbols = tx + 0.05 * (
             rng.standard_normal((3, 200)) + 1j * rng.standard_normal((3, 200))
         )
         x = xp.asarray(symbols.astype(np.complex64))
-        whole = metrics.mi(x, noise_var=0.005, constellation=c)
+        ref = xp.asarray(tx.astype(np.complex64))
+        whole = metrics.mi(x, ref, noise_var=0.005, constellation=c)
         monkeypatch.setattr(information, "_MI_ELEMENTS", 3 * 256 * 7)
         np.testing.assert_allclose(
-            metrics.mi(x, noise_var=0.005, constellation=c), whole, rtol=1e-12
+            metrics.mi(x, ref, noise_var=0.005, constellation=c), whole, rtol=1e-12
         )
 
     def test_mi_decreases_with_noise(self, xp: Any) -> None:
@@ -149,9 +150,30 @@ class TestInformationMetrics:
         rng = np.random.default_rng(99)
         symbols = xp.asarray(c.points[rng.integers(0, M, 500)])
 
-        mi_low_noise = metrics.mi(symbols, noise_var=0.01, constellation=c)
-        mi_high_noise = metrics.mi(symbols, noise_var=1.0, constellation=c)
+        mi_low_noise = metrics.mi(symbols, symbols, noise_var=0.01, constellation=c)
+        mi_high_noise = metrics.mi(symbols, symbols, noise_var=1.0, constellation=c)
         assert mi_low_noise > mi_high_noise
+
+    def test_mi_mismatched_channel_penalizes_noise_and_rotation(self, xp: Any) -> None:
+        """Reference-aided AIR rejects pure noise and 90-degree phase rotations."""
+        c = Constellation.qam(16)
+        rng = np.random.default_rng(11)
+        tx = c.points[rng.integers(0, 16, 4000)].astype(np.complex64)
+        noise = (rng.standard_normal(4000) + 1j * rng.standard_normal(4000)).astype(
+            np.complex64
+        ) / np.sqrt(2.0)
+        assert (
+            metrics.mi(
+                xp.asarray(noise), xp.asarray(tx), noise_var=1.0, constellation=c
+            )
+            < 0.05
+        )
+        assert (
+            metrics.mi(
+                xp.asarray(1j * tx), xp.asarray(tx), noise_var=0.1, constellation=c
+            )
+            < 0.0
+        )
 
 
 class TestGMIShaped:
@@ -164,7 +186,12 @@ class TestGMIShaped:
         idx = rng.choice(c.order, n, p=c.pmf)
         noise = rng.standard_normal(n) + 1j * rng.standard_normal(n)
         rx = c.points[idx] + np.sqrt(nv / 2) * noise
-        return rx.astype(np.complex64), c.bit_labels[idx].reshape(-1), nv
+        return (
+            rx.astype(np.complex64),
+            c.points[idx].astype(np.complex64),
+            c.bit_labels[idx].reshape(-1),
+            nv,
+        )
 
     @staticmethod
     def _bmd_rate(c: Constellation, rx, bits, nv) -> float:
@@ -195,12 +222,14 @@ class TestGMIShaped:
     def test_shaped_gmi_matches_bmd_oracle_and_bounds(self, c, esn0_db, xp) -> None:
         """GMI equals the independently computed BMD rate and obeys
         GMI <= MI <= H(X)."""
-        rx, bits, nv = self._received(c, esn0_db)
+        rx, ref_sym, bits, nv = self._received(c, esn0_db)
         llrs = compute_llr(
             xp.asarray(rx), noise_var=nv, constellation=c, method="exact"
         )
         g = metrics.gmi(llrs, xp.asarray(bits), constellation=c)
-        m = metrics.mi(xp.asarray(rx), noise_var=nv, constellation=c)
+        m = metrics.mi(
+            xp.asarray(rx), xp.asarray(ref_sym), noise_var=nv, constellation=c
+        )
         assert g == pytest.approx(self._bmd_rate(c, rx, bits, nv), abs=2e-4)
         assert g <= m + 1e-3
         assert m <= c.entropy + 1e-9
@@ -228,7 +257,7 @@ class TestGMIShaped:
             rates.append(
                 (
                     metrics.gmi(llrs, xp.asarray(bits), constellation=c),
-                    metrics.mi(rx, noise_var=nv, constellation=c),
+                    metrics.mi(rx, xp.asarray(sym), noise_var=nv, constellation=c),
                 )
             )
         assert rates[0][0] == pytest.approx(rates[1][0], abs=0.02)

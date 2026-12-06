@@ -29,6 +29,7 @@ Matplotlib, change warning filters, or touch the GPU.
 """
 
 import importlib as _importlib
+from typing import TYPE_CHECKING as _TYPE_CHECKING
 from typing import Any as _Any
 
 __version__ = "3.11.0"
@@ -50,13 +51,11 @@ from .mapping import Constellation
 _SUBMODULES = frozenset(
     {
         "analysis",
-        "backend",
         "coding",
         "equalization",
         "filtering",
         "frequency",
         "impairments",
-        "mapping",
         "math",
         "metrics",
         "multirate",
@@ -68,6 +67,26 @@ _SUBMODULES = frozenset(
     }
 )
 
+
+# What the checker sees of the lazy names below (PEP 562 hides them).
+if _TYPE_CHECKING:
+    from . import (
+        analysis,
+        coding,
+        equalization,
+        filtering,
+        frequency,
+        impairments,
+        math,
+        metrics,
+        multirate,
+        plotting,
+        recovery,
+        smoothing,
+        spectral,
+        timing,
+    )
+    from .filtering import RC, RRC, Gaussian, Rect, SmoothRect
 
 # Value objects re-exported at top level from modules that are loaded lazily.
 _LAZY_NAMES = {

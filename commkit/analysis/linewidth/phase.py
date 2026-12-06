@@ -17,6 +17,7 @@ from ..._array import (
     broadcast_channels,
     freeze_host,
     require_int,
+    restore_1d,
     to_report_scalar,
 )
 from ..._value import _Value
@@ -263,6 +264,11 @@ def _trimmed(p: ArrayType, edge_trim: int, xp: Any) -> tuple[ArrayType, slice, i
     """``(C, N)`` float64 phase with ``edge_trim`` samples dropped per end."""
     p2, _ = as_2d(p, name="phase")
     n_full = p2.shape[-1]
+    if n_full - 2 * edge_trim < 3:
+        raise ValueError(
+            f"the phase has {n_full} samples, {max(n_full - 2 * edge_trim, 0)} "
+            f"after edge_trim={edge_trim} per end; at least 3 are needed."
+        )
     sl = slice(edge_trim, n_full - edge_trim) if edge_trim > 0 else slice(None)
     return p2[:, sl].astype(xp.float64), sl, n_full
 
@@ -349,7 +355,7 @@ def _beta_separation(
     # fit and the area below are host-side arithmetic on these arrays.
     f_cpu = _to_host(f, np.float64)
     S_cpu = _to_host(S_f, np.float64)
-    S2c = S_cpu[None, :] if S_cpu.ndim == 1 else S_cpu
+    S2c, was_1d = as_2d(S_cpu, name="fm_psd")
     n_ch = S2c.shape[0]
 
     # One-sided Welch axis: f[0] = 0, f[1] is the first non-zero bin.
@@ -438,11 +444,6 @@ def _beta_separation(
                 _BETA_MIN_BINS,
             )
 
-    def per_channel(a: np.ndarray) -> Any:
-        """The channel axis dropped for 1-D input."""
-        return a[0] if S_cpu.ndim == 1 else a
-
-    was_1d = phi.ndim == 1
     return BetaSeparationEstimate(
         value=to_report_scalar(lw_cpu, was_1d=was_1d),
         method=method,
@@ -453,10 +454,10 @@ def _beta_separation(
         area_hz2=to_report_scalar(area_cpu, was_1d=was_1d),
         frequencies=f_cpu,
         fm_psd=S_cpu,
-        fm_psd_model=per_channel(model),
+        fm_psd_model=restore_1d(was_1d, model),
         beta_line=beta_cpu,
-        above=per_channel(above_cpu),
-        used=per_channel(used2),
+        above=restore_1d(was_1d, above_cpu),
+        used=restore_1d(was_1d, used2),
         band=(fmin, fmax),
     )
 

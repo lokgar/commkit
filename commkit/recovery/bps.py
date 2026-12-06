@@ -8,7 +8,7 @@ import numpy as np
 from .._array import require_int
 from ..backend import ArrayType, dispatch
 from ..logger import logger
-from ..mapping._lattice import slicer_params
+from ..mapping._lattice import square_grid
 from ..math import normalize
 from ._common import _Context, _interp_block_phases, _mfold_unwrap, _num_blocks, _numba
 from .corrections import CycleSlip, _log_phase_summary, _repair_slips
@@ -138,7 +138,7 @@ def _bps(symbols: ArrayType, method: BPS, ctx: _Context) -> BlockPhaseEstimate:
     return BlockPhaseEstimate(
         value=phi_full,
         block_centers=np.arange(N_blocks, dtype=np.float64) * block_size
-        + block_size / 2,
+        + (block_size - 1) / 2,
         block_phase=phi_u,
     )
 
@@ -158,10 +158,14 @@ def _bps_metrics(
     per-axis slicer for square QAM and from a scan of the points otherwise.
     The GPU runs the fused kernel within its limits (complex64, at most 128
     phases, a table of at most 1024 points) and the chunked array path
-    beyond them; the CPU runs the Numba kernels.
+    beyond them (documented input limits, not a fallback); the CPU runs the
+    Numba kernels.
     """
     xp = dispatch(symbols)[1]
-    grid = slicer_params(constellation)
+    # The lattice in float64, cast to the symbols' precision by each path
+    # (slicer_params rounds it to float32, which complex128 input must not).
+    sq = square_grid(constellation)
+    grid = (0, 0.0, 1.0) if sq is None else (sq[2], sq[0], sq[1])
     B = phasors.size
     if xp is np:
         return _bps_metrics_numba(
@@ -181,7 +185,7 @@ def _bps_metrics_kernel(
     symbols: ArrayType,
     phasors: ArrayType,
     constellation: Any,
-    grid: tuple[int, Any, Any],
+    grid: tuple[int, float, float],
     block_size: int,
     n_blocks: int,
 ) -> ArrayType:
@@ -199,7 +203,9 @@ def _bps_metrics_kernel(
     kern = _cuda.get_kernel("bps_min_d2", mode="grid" if side > 0 else "table")
     points = None if side > 0 else xp.asarray(constellation.points.astype(np.complex64))
     metrics = xp.empty((C, n_blocks, B), dtype=xp.float32)
-    chunk = ((131072 + block_size - 1) // block_size) * block_size
+    # Whole blocks whose (B, C, chunk) minima hold at most 2^24 elements
+    # (64 MB), whatever B and C.
+    chunk = max(block_size, (2**24 // (B * C)) // block_size * block_size)
     n_trunc = n_blocks * block_size
     for n0 in range(0, n_trunc, chunk):
         n1 = min(n0 + chunk, n_trunc)
@@ -224,7 +230,7 @@ def _bps_metrics_numba(
     symbols: np.ndarray,
     phasors: np.ndarray,
     constellation: Any,
-    grid: tuple[int, Any, Any],
+    grid: tuple[int, float, float],
     block_size: int,
     n_blocks: int,
 ) -> np.ndarray:
@@ -258,7 +264,7 @@ def _bps_metrics_array(
     symbols: ArrayType,
     phasors: ArrayType,
     constellation: Any,
-    grid: tuple[int, Any, Any],
+    grid: tuple[int, float, float],
     block_size: int,
     n_blocks: int,
 ) -> ArrayType:
@@ -268,8 +274,7 @@ def _bps_metrics_array(
     ``(chunk, B, M)`` for a table, within about 2^22 elements.
     """
     xp = dispatch(symbols)[1]
-    side, lev_min_f32, d_grid_f32 = grid
-    lev_min, d_grid = float(lev_min_f32), float(d_grid_f32)
+    side, lev_min, d_grid = grid
     C, B = symbols.shape[0], phasors.size
     real = xp.float32 if symbols.dtype == xp.complex64 else xp.float64
     points = xp.asarray(constellation.points.astype(phasors.dtype))

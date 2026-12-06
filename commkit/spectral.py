@@ -250,8 +250,10 @@ def add_pilot_tone(
     Raises
     ------
     ValueError
-        If any requested frequency lies outside ``(-fs/2, fs/2)``, or if a
-        per-channel sequence is given whose length does not equal ``C``.
+        If any requested frequency lies outside ``(-fs/2, fs/2)``, if a
+        per-channel sequence is given whose length does not equal ``C``, or
+        if a real tone snapped to DC or Nyquist has no power at
+        ``phase_init`` (``cos(phase_init) = 0``).
 
     Notes
     -----
@@ -269,9 +271,7 @@ def add_pilot_tone(
     x, was_1d = as_2d(x, name="samples")
     C, N = x.shape
 
-    # Normalize ``frequency`` to a per-channel (C,) host array.  A scalar is
-    # broadcast to every channel (and returns a scalar for back-compat); a
-    # sequence must supply exactly one frequency per channel.
+    # One host frequency per channel; a scalar frequency gives a scalar back.
     scalar_input = np.ndim(frequency) == 0
     if scalar_input:
         f_req = [float(cast(float, frequency))] * C
@@ -322,14 +322,17 @@ def add_pilot_tone(
                 f"has C={C} channel(s); supply one PSR per channel."
             )
 
-    # Per-channel signal power and the tone amplitude that realizes the PSR.
-    # A real cosine has E[cos^2] = 1/2, so real input takes sqrt(2) amplitude.
-    p_signal = xp.mean(xp.abs(x) ** 2, axis=-1, keepdims=True)  # (C, 1) float
-    psr_lin = (10.0 ** (xp.asarray(psr_req, dtype=xp.float64) / 10.0)).reshape(
-        C, 1
-    )  # (C, 1)
     is_complex = xp.iscomplexobj(x)
-    amp = xp.sqrt((1.0 if is_complex else 2.0) * p_signal * psr_lin)  # (C, 1)
+    if not is_complex:
+        # A real tone is cos(phase): on the grid its power is 1/2 except at
+        # DC (cos^2 phase_init) and Nyquist ((-1)^n cos phase_init).
+        for f in actual:
+            on_edge = f == 0.0 or abs(f) == nyq
+            if on_edge and abs(np.cos(phase_init)) < 1e-6:
+                raise ValueError(
+                    f"a real tone at {f} Hz (frequency snapped to DC or "
+                    f"Nyquist) with phase_init={phase_init} has no power."
+                )
 
     # Per-channel phase ramp (C, N) in float64, wrapped by _phasor before the
     # trigonometry in the samples' precision (long ramps keep their accuracy).
@@ -340,6 +343,19 @@ def add_pilot_tone(
     if not is_complex:
         tone = tone.real
     tone = tone.astype(x.dtype, copy=False)  # (C, N)
+
+    # Per-channel signal power and the tone amplitude that realizes the PSR,
+    # from the tone's own power (1 for a complex tone; 1/2 for a real one
+    # off the band edges).
+    p_signal = xp.mean(xp.abs(x) ** 2, axis=-1, keepdims=True)  # (C, 1) float
+    psr_lin = (10.0 ** (xp.asarray(psr_req, dtype=xp.float64) / 10.0)).reshape(
+        C, 1
+    )  # (C, 1)
+    if is_complex:
+        p_tone = 1.0
+    else:
+        p_tone = xp.mean(tone.astype(xp.float64) ** 2, axis=-1, keepdims=True)
+    amp = xp.sqrt(p_signal * psr_lin / p_tone)  # (C, 1)
     out = x + amp.astype(x.dtype) * tone  # (C, N)
 
     if renormalize:
@@ -496,6 +512,10 @@ def _welch(
     loop over the segments; here the segments are a strided view,
     windowed and transformed in batches.
     """
+    if not np.issubdtype(x.dtype, np.inexact):
+        # Integer ADC codes: the PSD is in the float precision that holds
+        # them (float32 up to 16 bits), not cast back to integers (zeros).
+        x = x.astype(np.result_type(x.dtype, np.float32))
     n = x.shape[-1]
     real = x.real.dtype
     if isinstance(window, str | tuple):
