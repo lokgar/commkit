@@ -1,12 +1,14 @@
 """Input resolution and logging shared by the metrics (private).
 
-The reference, constellation and data-aided gain lookups and the
-per-channel log lines of :mod:`commkit.metrics.quality`,
-:mod:`commkit.metrics.error_rates` and :mod:`commkit.metrics.information`.
+The reference, constellation and data-aided gain lookups, the warning on a
+rotation against the reference, and the per-channel log lines of
+:mod:`commkit.metrics.quality`, :mod:`commkit.metrics.error_rates` and
+:mod:`commkit.metrics.information`.
 """
 
 import functools
 import logging
+import math
 from typing import Any
 
 import numpy as np
@@ -42,6 +44,77 @@ def _log_per_channel(
         ]
         parts.append(f"ch{ch} " + fmt % (*values, *extra))
     logger.info("%s: %s", label, ", ".join(parts))
+
+
+# A common rotation against the reference beyond this (and significant) warns.
+_ROTATION_LIMIT = math.pi / 8
+# Standard deviations of the angle's noise a flagged rotation must exceed.
+_ROTATION_SIGNIFICANCE = 5.0
+# N rho^2 a flagged channel must exceed: noise alone has N rho^2 ~ Exp(1)
+# (complex) or chi^2_1 (real), beyond 30 with probability below 1e-7.
+_SIGNAL_PRESENT = 30.0
+
+
+def _correlation(rx: ArrayType, tx: ArrayType, xp: Any) -> ArrayType:
+    """``<r s*>`` per channel, ``(..., 1)`` complex128 on the device."""
+    return xp.mean(rx * xp.conj(tx), axis=-1, keepdims=True, dtype=xp.complex128)
+
+
+def _warn_if_rotated(
+    rx: ArrayType,
+    xp: Any,
+    name: str,
+    correlation: ArrayType,
+    tx_power: ArrayType,
+) -> None:
+    """Log a WARNING for channels whose symbols are rotated against the reference.
+
+    The data-aided metrics fit only the magnitude of the gain, so a common
+    rotation ``θ = arg <r s*>`` counts as error and caps the SNR at
+    ``-10 log10(2 - 2 cos θ)`` dB: -3.01 dB at 90°, a reading easily taken
+    for noise.  ``θ`` is flagged beyond ``π/8`` when it is also significant.
+    With ``ρ² = |<r s*>|² / (<|r|²> <|s|²>)``, the reference must be present
+    in the symbols, ``N ρ² > 30`` (noise alone has ``N ρ² ~ Exp(1)``, the
+    angle of its correlation is uniform and would often pass the next test,
+    whose deviation is estimated from that same correlation), and ``θ`` must
+    exceed 5 standard deviations of its noise, ``sqrt((1/ρ² - 1) / 2N)``
+    with ``1/ρ² - 1`` the noise-to-signal ratio left after a complex gain
+    fit.  ``correlation`` and ``tx_power`` are ``<r s*>`` and ``<|s|²>``,
+    ``(..., 1)``.  One reduction and one small host transfer; none when
+    WARNING logging is off.
+    """
+    if not logger.isEnabledFor(logging.WARNING):
+        return
+    rx_power = xp.mean(xp.abs(rx) ** 2, axis=-1, keepdims=True, dtype=xp.float64)
+    theta = xp.angle(correlation)
+    # NaN for a channel without power on either side: never flagged.
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rho2 = xp.abs(correlation) ** 2 / (rx_power * tx_power)
+        angle_var = (1.0 / rho2 - 1.0) / (2.0 * rx.shape[-1])
+    present = rho2 * rx.shape[-1] > _SIGNAL_PRESENT
+    flagged = (
+        present
+        & (xp.abs(theta) > _ROTATION_LIMIT)
+        & (theta**2 > _ROTATION_SIGNIFICANCE**2 * angle_var)
+    )
+    degrees = to_device(xp.where(flagged, xp.rad2deg(theta), xp.nan), "cpu")
+    degrees = degrees.reshape(-1)
+    if not np.any(np.isfinite(degrees)):
+        return
+    if rx.ndim == 1:
+        where = f"{degrees[0]:.1f}°"
+    else:
+        where = ", ".join(
+            f"ch{ch} {d:.1f}°" for ch, d in enumerate(degrees) if np.isfinite(d)
+        )
+    logger.warning(
+        "%s: the symbols are rotated against the reference (%s).  The rotation "
+        "counts as error and caps the SNR at -10 log10(2 - 2 cos θ) dB (-3.01 dB "
+        "at 90°): correct the carrier phase or its ambiguity, or check the "
+        "alignment with the reference.",
+        name,
+        where,
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -157,15 +230,18 @@ def _reference_scaled(
     """Divide a Signal's symbols by their data-aided gain.
 
     The gain is estimated against the reference symbols after the first
-    ``num_skip``.  Arrays and Signals without a reference are returned as
-    given.
+    ``num_skip``, warning on a rotation against them.  Arrays and Signals
+    without a reference are returned as given.
     """
     reference = inp.reference_symbols()
     if reference is None:
         return rx
     _, ref = _paired(rx, reference, xp, name)
-    measured = _skip(rx, num_skip, name)
-    return rx / _data_aided_gain(measured, _skip(ref, num_skip, name), xp)
+    measured, ref = _skip(rx, num_skip, name), _skip(ref, num_skip, name)
+    corr = _correlation(measured, ref, xp)
+    ref_pwr = xp.mean(xp.abs(ref) ** 2, axis=-1, keepdims=True, dtype=xp.float64)
+    _warn_if_rotated(measured, xp, name, corr, ref_pwr)
+    return rx / _data_aided_gain(measured, ref, xp, ref_pwr, correlation=corr)
 
 
 def _skip(x: ArrayType, n: int, name: str) -> ArrayType:

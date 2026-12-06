@@ -4,7 +4,13 @@ import numpy as np
 import pytest
 
 from commkit import math as ckmath
-from commkit.math import _linear_trend_slope, _remove_linear_trend
+from commkit.backend import to_device
+from commkit.math import (
+    _linear_trend_slope,
+    _moment_gain,
+    _moments,
+    _remove_linear_trend,
+)
 
 
 class TestNormalization:
@@ -180,3 +186,41 @@ class TestLinearTrend:
         detrended, slope = _remove_linear_trend(y)
         assert np.isfinite(float(slope[0]))
         assert float(detrended[0, 0]) == 4.0
+
+
+class TestMoments:
+    """``_moments``: the fused GPU reduction against the plain NumPy sums."""
+
+    @pytest.mark.parametrize("dtype", ["complex64", "complex128", "float32", "float64"])
+    def test_matches_the_host_reference(self, xp, dtype):
+        """``<|x|²>`` and ``<|x|⁴>`` per channel in float64, within float32
+        rounding of the double-precision host sums (3 channels, a different
+        power per channel): 2^17 + 5 samples take the two-stage GPU path with
+        a remainder, 3000 the single stage."""
+        rng = np.random.default_rng(0)
+        for n in (2**17 + 5, 3000):
+            x = rng.standard_normal((3, n)) * np.array([[0.5], [1.0], [3.0]])
+            if dtype.startswith("complex"):
+                x = x + 1j * rng.standard_normal(x.shape)
+            x = x.astype(dtype)
+            p = np.abs(x.astype(np.complex128)) ** 2
+            m2, m4 = _moments(xp.asarray(x), xp)
+            assert m2.dtype == np.float64 and m2.shape == (3, 1)
+            rtol = 1e-6 if dtype in ("complex64", "float32") else 1e-12
+            m2, m4 = to_device(m2, "cpu")[:, 0], to_device(m4, "cpu")[:, 0]
+            np.testing.assert_allclose(m2, p.mean(axis=-1), rtol=rtol)
+            np.testing.assert_allclose(m4, (p * p).mean(axis=-1), rtol=rtol)
+
+    @pytest.mark.parametrize("kurtosis", [1.0, 1.32, 1.95])
+    def test_gain_matches_the_host_formula(self, xp, kurtosis):
+        """The fused GPU gain equals the NumPy formula: moment estimate,
+        clipped to ``[0, M2]``, the power gain without moment contrast
+        (``kurtosis`` 1.95, within ``_MOMENT_GAP`` of 2) or without a moment
+        estimate (the third channel, ``2 M2² < M4``), and 1 without power."""
+        m2 = np.array([[1.3], [0.7], [1.0], [0.0]])
+        m4 = np.array([[2.1], [0.8], [2.5], [0.0]])
+        want = _moment_gain(m2, m4, np, kurtosis, 2.0, True, np.float32)
+        got = _moment_gain(xp.asarray(m2), xp.asarray(m4), xp, kurtosis, 2.0, True,
+                           np.float32)  # fmt: skip
+        assert got.dtype == np.float32
+        np.testing.assert_allclose(to_device(got, "cpu"), want, rtol=1e-7)

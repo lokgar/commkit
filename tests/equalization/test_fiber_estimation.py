@@ -207,12 +207,14 @@ class TestEstimateChromaticDispersion:
         )
         assert abs(float(est.value[0]) - 3400.0) < 25.0
 
-    def test_correct_with_the_method_compensates(self, xp: Any) -> None:
+    def test_correct_with_the_method_compensates(self, xp: Any, caplog: Any) -> None:
         """correct(x, ClockToneScan()) estimates then compensates; at 20 dB
         Es/N0 the SNR after the matched filter is within 1 dB of the
         known-dispersion compensation (measured 0.5 dB: the estimate's
         25 ps/nm residual, which an adaptive equalizer absorbs), and an
-        uncompensated record is far below (the baseline)."""
+        uncompensated record is far below (the baseline), whose correlation
+        with the reference is turned by about 45° (the Fresnel phase of the
+        quadratic all-pass), which ``snr`` reports."""
         from commkit import metrics, multirate
         from commkit.impairments import apply_awgn
 
@@ -235,7 +237,10 @@ class TestEstimateChromaticDispersion:
             )
         )
         assert blind > known - 1.0
-        assert snr(y) < known - 10
+        assert "rotated" not in caplog.text
+        with caplog.at_level(logging.WARNING, logger="commkit"):
+            assert snr(y) < known - 10
+        assert "rotated against the reference" in caplog.text
 
     def test_estimate_feeds_the_taps(self, xp: Any) -> None:
         """The estimate's value designs the filter to study."""

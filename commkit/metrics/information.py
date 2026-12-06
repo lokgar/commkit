@@ -18,12 +18,14 @@ from ..mapping import Constellation
 from ..mapping._demap import _noise_variance
 from ..math import _data_aided_gain
 from ._common import (
+    _correlation,
     _log_per_channel,
     _paired,
     _reference,
     _reference_scaled,
     _require_points,
     _skip,
+    _warn_if_rotated,
 )
 
 __all__ = ["gmi", "mi", "ngmi"]
@@ -314,15 +316,17 @@ def mi(
     c = inp.constellation(constellation, required=True)
     ref_raw = _reference(inp, reference, "symbols", name)
     rx, ref = _paired(rx, ref_raw, xp, name)
+    measured, ref = (
+        _skip(rx, num_skip_symbols, name),
+        _skip(ref, num_skip_symbols, name),
+    )
+    corr = _correlation(measured, ref, xp)
+    ref_pwr = xp.mean(xp.abs(ref) ** 2, axis=-1, keepdims=True, dtype=xp.float64)
+    _warn_if_rotated(measured, xp, name, corr, ref_pwr)
     if inp.signal is not None:
-        gain = _data_aided_gain(
-            _skip(rx, num_skip_symbols, name),
-            _skip(ref, num_skip_symbols, name),
-            xp,
-        )
-        rx = rx / gain
-    rx = _skip(rx, num_skip_symbols, name)
-    ref = _skip(ref, num_skip_symbols, name)
+        rx = measured / _data_aided_gain(measured, ref, xp, ref_pwr, correlation=corr)
+    else:
+        rx = measured
     decisions = c._nearest(ref.reshape(-1)).reshape(ref.shape)
     _require_points(ref, c, xp, name, decisions=decisions)
     noise_var = _noise_variance(noise_var, esn0_db, c, rx.dtype.kind != "c", name)

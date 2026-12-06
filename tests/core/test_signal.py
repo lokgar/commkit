@@ -560,17 +560,17 @@ class TestSignalDSPOperations:
         assert s.sampling_rate == 1.0
 
     def test_decimate_at_one_sps(self, xp):
-        """At 1 sps there is nothing to drop: an array comes back unchanged,
-        a Signal rescaled to unit power (``normalize`` defaults to True)."""
+        """At 1 sps there is nothing to drop: an array and a Signal come back
+        unchanged, never rescaled."""
         x = xp.arange(1, 11).astype(xp.complex64)
         xpt_x = to_numpy(x)
         np.testing.assert_array_equal(
             to_numpy(multirate.decimate_to_symbol_rate(x, sps=1)), xpt_x
         )
         s = Signal(samples=x, sampling_rate=1.0, symbol_rate=1.0)
-        out = to_numpy(multirate.decimate_to_symbol_rate(s).samples)
-        np.testing.assert_allclose(out, xpt_x / np.sqrt(np.mean(np.abs(xpt_x) ** 2)),
-                                   rtol=1e-6)  # fmt: skip
+        np.testing.assert_array_equal(
+            to_numpy(multirate.decimate_to_symbol_rate(s).samples), xpt_x
+        )
 
     def test_signal_mimo_fir_coverage(self, xp):
         """Verify FIR filtering on multichannel signals."""

@@ -1,5 +1,6 @@
 """Tests for the metrics' information rates (metrics/information.py): MI, GMI and NGMI."""
 
+import logging
 from typing import Any
 
 import numpy as np
@@ -154,8 +155,11 @@ class TestInformationMetrics:
         mi_high_noise = metrics.mi(symbols, symbols, noise_var=1.0, constellation=c)
         assert mi_low_noise > mi_high_noise
 
-    def test_mi_mismatched_channel_penalizes_noise_and_rotation(self, xp: Any) -> None:
-        """Reference-aided AIR rejects pure noise and 90-degree phase rotations."""
+    def test_mi_mismatched_channel_penalizes_noise_and_rotation(
+        self, xp: Any, caplog: Any
+    ) -> None:
+        """Reference-aided AIR rejects pure noise and 90-degree phase rotations,
+        warning about the rotation only."""
         c = Constellation.qam(16)
         rng = np.random.default_rng(11)
         tx = c.points[rng.integers(0, 16, 4000)].astype(np.complex64)
@@ -168,12 +172,13 @@ class TestInformationMetrics:
             )
             < 0.05
         )
-        assert (
-            metrics.mi(
+        assert "rotated" not in caplog.text
+        with caplog.at_level(logging.WARNING, logger="commkit"):
+            rotated = metrics.mi(
                 xp.asarray(1j * tx), xp.asarray(tx), noise_var=0.1, constellation=c
             )
-            < 0.0
-        )
+        assert rotated < 0.0
+        assert "rotated against the reference (90.0°)" in caplog.text
 
 
 class TestGMIShaped:

@@ -9,7 +9,7 @@ from .._array import require_int
 from ..backend import ArrayType, dispatch
 from ..logger import logger
 from ..mapping._lattice import square_grid
-from ..math import normalize
+from ..math import _blind_gain
 from ._common import _Context, _interp_block_phases, _mfold_unwrap, _num_blocks, _numba
 from .corrections import CycleSlip, _log_phase_summary, _repair_slips
 from .estimates import BlockPhaseEstimate
@@ -78,10 +78,14 @@ def _bps(symbols: ArrayType, method: BPS, ctx: _Context) -> BlockPhaseEstimate:
     symbols, xp, _ = dispatch(symbols)
     C, N = symbols.shape
 
-    # Normalize each channel to unit average power so the metric is computed at
-    # the same scale as the (unit-power) constellation.  BPS is a phase estimator; it must be
-    # amplitude-agnostic.
-    symbols = normalize(symbols, mode="average_power", axis=-1)
+    # Put each channel on the constellation's scale, where the distance metric
+    # is computed: by the blind moment gain, which ignores the phase and,
+    # unlike a power normalization, does not count the noise as signal (that
+    # shrinks the symbols by 1/sqrt(1 + 1/SNR): 8.4 instead of 7.4 degrees
+    # RMS phase error on 16-QAM at 8 dB).
+    symbols = symbols / _blind_gain(
+        symbols, xp, constellation._kurtosis, constellation.power()
+    )
 
     # Candidate test phases over one ambiguity interval [0, 2π/M), in float64.
     M = int(constellation.rotational_symmetry)
@@ -153,7 +157,8 @@ def _bps_metrics(
     """Block metric of each candidate phase, ``(C, n_blocks, B)``.
 
     The sum over a block of each symbol's squared distance to the nearest
-    point of the unit-power constellation after rotation by a candidate, in
+    constellation point after rotation by a candidate (the symbols on the
+    constellation's scale), in
     the symbols' real precision.  The nearest point comes from the O(1)
     per-axis slicer for square QAM and from a scan of the points otherwise.
     The GPU runs the fused kernel within its limits (complex64, at most 128

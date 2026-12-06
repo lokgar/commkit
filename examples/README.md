@@ -56,13 +56,19 @@ The notebooks run on the GPU when CuPy works and on the CPU otherwise. They are 
 | 23 | [FEC in optical standards](23-fec-in-optical-standards.ipynb) | KP4 and IEEE 802.3dj, G.709 RS and the staircase code, the 400ZR C-FEC, PON RS and LDPC, their thresholds against overhead |
 | 24 | [End-to-end coherent transceiver](24-coherent-transceiver-end-to-end.ipynb) | every impairment and the full receiver DSP chain in one link, an LDPC-coded payload, the SNR budget |
 
-## V. Laser and carrier-phase characterization
+## V. Measuring performance
 
 | # | notebook | topics |
 | --- | --- | --- |
-| 25 | [Carrier-phase characterization](25-carrier-phase-characterization.ipynb) | data-aided phase, drift and phase noise, linewidth estimators, Allan deviation |
-| 26 | [Self-heterodyne linewidth](26-laser-linewidth-self-heterodyne.ipynb) | the delayed self-heterodyne setup and its three linewidth estimators |
-| 27 | [Short delays, flicker and fading](27-laser-linewidth-short-delay-and-flicker.ipynb) | the coherent regime, flicker FM noise, Allan deviation, polarization fading |
-| 28 | [Self-homodyne IQ linewidth](28-laser-linewidth-self-homodyne-iq.ipynb) | the AOM-free setup with a 90° hybrid, front-end calibration |
-| 29 | [Template: self-heterodyne](29-measurement-template-self-heterodyne.ipynb) | a lean notebook for real captures |
-| 30 | [Template: self-homodyne IQ](30-measurement-template-self-homodyne-iq.ipynb) | a lean notebook for real captures |
+| 25 | [Noise, SNR and metrics in the receiver](25-noise-snr-and-metrics-in-the-receiver.ipynb) | the data-aided model (gain fitted, rotation kept), SNR precision and the Cramér-Rao bound, rotations, cycle slips and lost alignment, the effective SNR and its budget, noise per constellation point, the spectral Es/N0 and the receiver's penalty, blind estimates (decisions, moments, maximum likelihood) and their blind spot, MMSE regularization, the LMS bias, LLR scaling, keeping the absolute scale through frozen taps, NGMI as the FEC threshold, a received-power sweep |
+
+## VI. Laser and carrier-phase characterization
+
+| # | notebook | topics |
+| --- | --- | --- |
+| 26 | [Carrier-phase characterization](26-carrier-phase-characterization.ipynb) | data-aided phase, drift and phase noise, linewidth estimators, Allan deviation |
+| 27 | [Self-heterodyne linewidth](27-laser-linewidth-self-heterodyne.ipynb) | the delayed self-heterodyne setup and its three linewidth estimators |
+| 28 | [Short delays, flicker and fading](28-laser-linewidth-short-delay-and-flicker.ipynb) | the coherent regime, flicker FM noise, Allan deviation, polarization fading |
+| 29 | [Self-homodyne IQ linewidth](29-laser-linewidth-self-homodyne-iq.ipynb) | the AOM-free setup with a 90° hybrid, front-end calibration |
+| 30 | [Template: self-heterodyne](30-measurement-template-self-heterodyne.ipynb) | a lean notebook for real captures |
+| 31 | [Template: self-homodyne IQ](31-measurement-template-self-homodyne-iq.ipynb) | a lean notebook for real captures |

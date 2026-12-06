@@ -216,3 +216,24 @@ class TestSignalInputPll:
 
         assert not isinstance(phi_sig, Signal)  # phase estimate stays a raw array
         xpt.assert_allclose(phi_sig, phi_arr)
+
+
+class TestPllScale:
+    def test_any_scale_of_symbols_or_constellation(self, xp):
+        """The PLL decides on the constellation's scale, found blindly from
+        the moments: the same trajectory for symbols 37 times larger and for
+        a constellation at power 9 (a power normalization compared unit-power
+        symbols with it and decided on the inner points)."""
+        rng = np.random.default_rng(8)
+        c = Constellation.qam(16)
+        s = np.asarray(c.points)[rng.integers(0, 16, 4096)]
+        phase = np.cumsum(rng.normal(0.0, 0.01, s.size))
+        n = 0.05 * (rng.normal(size=s.size) + 1j * rng.normal(size=s.size))
+        r = xp.asarray((s * np.exp(1j * phase) + n).astype(np.complex64))
+        big = Constellation(points=3 * np.asarray(c.points), bit_labels=c.bit_labels)
+        pll = recovery.PLL(normalized_bandwidth=1e-2)
+        ref = to_numpy(recovery.estimate_carrier_phase(r, pll, constellation=c).value)
+        assert np.sqrt(np.mean((ref - phase) ** 2)) < 0.1
+        for x, cc in ((r * 37, c), (r, big)):
+            phi = recovery.estimate_carrier_phase(x, pll, constellation=cc).value
+            np.testing.assert_allclose(to_numpy(phi), ref, atol=1e-5)

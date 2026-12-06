@@ -165,6 +165,37 @@ class TestPlotConstellation:
             assert np.min(points[:, 0]) == 0.0
             assert np.max(points[:, 0]) > 0.0
 
+    def test_overlay_sits_on_the_cluster_centres(self, xp: Any) -> None:
+        """16-QAM at gain 2.5 and Es/N0 = 3 dB, 2^15 symbols: the overlay is
+        at 2.5·p within 2 %, data-aided for a Signal with its reference and
+        blind for the array (spreads about 0.3 % and 0.7 %).  Scaling to the
+        RMS, the baseline, puts it sqrt(1 + 1/SNR) = 1.22 times outside."""
+        rng = np.random.default_rng(4)
+        c = Constellation.qam(16)
+        s = np.asarray(c.points)[rng.integers(0, 16, 2**15)]
+        sigma = np.sqrt(10 ** (-3 / 10) / 2)
+        r = 2.5 * (s + sigma * (rng.normal(size=s.size) + 1j * rng.normal(size=s.size)))
+        r = xp.asarray(r.astype(np.complex64))
+        sig = Signal(
+            samples=r,
+            sampling_rate=1e6,
+            symbol_rate=1e6,
+            constellation=c,
+            reference=Reference(symbols=xp.asarray(s.astype(np.complex64))),
+        )
+        for data in (sig, r):
+            _, ax = plot_constellation(data, overlay_ideal=True, constellation=c)
+            offsets = ax.collections[-1].get_offsets()
+            ratio = np.abs(offsets[:, 0] + 1j * offsets[:, 1]) / np.abs(c.points)
+            np.testing.assert_allclose(ratio, 2.5, rtol=0.02)
+            plt.close("all")
+        rms_scale = float(
+            np.sqrt(
+                np.mean(np.abs(np.asarray(r.get() if hasattr(r, "get") else r)) ** 2)
+            )
+        )
+        assert abs(rms_scale / 2.5 - 1.0) > 0.15
+
     def test_density_matches_numpy_histogram2d(self, xp: Any) -> None:
         """The device bincount reproduces numpy.histogram2d, upper edge
         included and points outside the view dropped."""

@@ -220,6 +220,7 @@ def _data_aided_gain(
     xp: Any,
     tx_power: ArrayType | None = None,
     *,
+    correlation: ArrayType | None = None,
     dtype: Any = None,
 ) -> ArrayType:
     """The data-aided gain ``g = |<r s*>| / <|s|^2>`` per channel, ``(..., 1)``.
@@ -230,11 +231,16 @@ def _data_aided_gain(
     while normalizing to unit total power shrinks the symbols by
     ``1/sqrt(1 + 1/SNR)``.  Only the magnitude is used: a rotation, ``pi``
     included, stays visible.  A channel without reference power or
-    correlation gets ``g = 1``.  ``tx_power`` is ``<|s|^2>`` ``(..., 1)``
-    when the caller has it.  Accumulated in double precision, returned in
-    ``dtype`` (default: the real precision of ``rx``).
+    correlation gets ``g = 1``.  ``tx_power`` is ``<|s|^2>`` and
+    ``correlation`` ``<r s*>`` (complex128), both ``(..., 1)``, when the
+    caller has them.  Accumulated in double precision, returned in ``dtype``
+    (default: the real precision of ``rx``).
     """
-    num = xp.abs(xp.mean(rx * xp.conj(tx), axis=-1, keepdims=True, dtype=xp.complex128))
+    if correlation is None:
+        correlation = xp.mean(
+            rx * xp.conj(tx), axis=-1, keepdims=True, dtype=xp.complex128
+        )
+    num = xp.abs(correlation)
     den = (
         xp.mean(xp.abs(tx) ** 2, axis=-1, keepdims=True, dtype=xp.float64)
         if tx_power is None
@@ -244,6 +250,150 @@ def _data_aided_gain(
         g = num / den
     out = rx.real.dtype if dtype is None else dtype
     return xp.where((den > 0) & (g > 0), g, 1.0).astype(out)
+
+
+# Smallest kurtosis gap between the noise and the constellation for which the
+# moment estimate of the signal power is used: its spread grows as 1/gap,
+# about 6x that of uniform QAM (gap 0.6-0.7) at this limit.
+_MOMENT_GAP = 0.1
+
+
+# Samples per segment of the two-stage moment reduction on the GPU.
+_MOMENT_SEGMENT = 4096
+
+
+@functools.cache
+def _cupy_moment_sums(complex_input: bool) -> Any:
+    """Fused CuPy reduction of ``(Σ|x|², Σ|x|⁴)`` in one pass.
+
+    The two float64 sums travel as the real and imaginary parts of one
+    ``complex<double>`` accumulator, since a reduction has one output: one
+    read of the record, no ``|x|²`` temporary and no float64 copy of it.
+    """
+    import cupy as cp
+
+    # The input is named z: CuPy substitutes parameter names textually, and
+    # x would also match inside "complex".
+    power = "(double)norm(z)" if complex_input else "(double)z * (double)z"
+    return cp.ReductionKernel(
+        "T z",
+        "complex128 y",
+        f"complex<double>({power}, {power} * {power})",
+        "a + b",
+        "y = a",
+        "complex<double>(0, 0)",
+        "commkit_moment_sums",
+    )
+
+
+def _moments(x: ArrayType, xp: Any) -> tuple[ArrayType, ArrayType]:
+    """``(M2, M4) = (<|x|²>, <|x|⁴>)`` per channel, ``(..., 1)`` float64 on
+    the device of ``x``, accumulated in double precision."""
+    if xp is not np:
+        kernel = _cupy_moment_sums(bool(xp.iscomplexobj(x)))
+        n = x.shape[-1]
+        # A reduction runs one thread block per output, so one long channel
+        # would reduce almost serially (2.2 ms for 2 x 2^20 samples): reduce
+        # segments of about _MOMENT_SEGMENT samples first, then their sums
+        # (0.14 ms), the remainder separately.
+        segments = n // _MOMENT_SEGMENT
+        if segments < 2:
+            sums = kernel(x, axis=-1, keepdims=True)
+        else:
+            length = n // segments
+            head = x[..., : segments * length].reshape(*x.shape[:-1], segments, length)
+            sums = kernel(head, axis=-1).sum(axis=-1, keepdims=True)
+            if segments * length < n:
+                sums = sums + kernel(
+                    x[..., segments * length :], axis=-1, keepdims=True
+                )
+        return sums.real / n, sums.imag / n
+    p = xp.abs(x) ** 2
+    m2 = xp.mean(p, axis=-1, keepdims=True, dtype=xp.float64)
+    return m2, xp.mean(p * p, axis=-1, keepdims=True, dtype=xp.float64)
+
+
+@functools.cache
+def _cupy_moment_gain() -> Any:
+    """Fused CuPy kernel of :func:`_moment_gain`: one launch instead of about
+    eight on a ``(C, 1)`` array, which dominate on short records."""
+    import cupy as cp
+
+    return cp.ElementwiseKernel(
+        "float64 m2, float64 m4, float64 noise_kurtosis, float64 gap, "
+        "float64 power, bool moments",
+        "G g",
+        """
+        double s = m2;
+        if (moments) {
+            double v = noise_kurtosis * m2 * m2 - m4;
+            double est = v > 0.0 ? sqrt(v / gap) : 0.0;
+            s = est > 0.0 ? min(est, m2) : m2;
+        }
+        double gain = sqrt(s / power);
+        g = gain > 0.0 ? (G)gain : (G)1.0;
+        """,
+        "commkit_moment_gain",
+    )
+
+
+def _moment_gain(
+    m2: ArrayType,
+    m4: ArrayType,
+    xp: Any,
+    kurtosis: float,
+    power: float,
+    complex_input: bool,
+    dtype: Any = np.float64,
+) -> ArrayType:
+    """The blind gain per channel, in ``dtype``, from the moments ``M2``,
+    ``M4`` (float64): see :func:`_blind_gain`."""
+    noise_kurtosis = 2.0 if complex_input else 3.0
+    gap = noise_kurtosis - kurtosis
+    moments = gap >= _MOMENT_GAP
+    if xp is not np:
+        out = xp.empty(m2.shape, dtype=dtype)
+        return _cupy_moment_gain()(
+            m2, m4, noise_kurtosis, gap, float(power), moments, out
+        )
+    s = m2
+    if moments:
+        s = xp.sqrt(xp.maximum(noise_kurtosis * m2**2 - m4, 0.0) / gap)
+        s = xp.where(s > 0, xp.minimum(s, m2), m2)
+    g = xp.sqrt(s / power)
+    return xp.where(g > 0, g, 1.0).astype(dtype)
+
+
+def _blind_gain(
+    x: ArrayType,
+    xp: Any,
+    kurtosis: float,
+    power: float,
+    *,
+    dtype: Any = None,
+) -> ArrayType:
+    """The blind gain ``g`` per channel, ``(..., 1)``: ``x / g`` is on the
+    scale of a constellation of ``kurtosis = E|s|^4 / E^2|s|^2`` and
+    ``power = E|s|^2``.
+
+    The moment (M2M4) estimate of the signal power ``S = g^2 power``: with
+    ``M_k = <|x|^k>`` and Gaussian noise of kurtosis ``k_n`` (2 complex, 3
+    real), ``k_n M2^2 - M4 = (k_n - kurtosis) S^2`` whatever the noise power.
+    It needs no decision and no phase, so it holds before carrier recovery
+    and under a frequency offset, and is unbiased at any SNR; normalizing to
+    unit power instead counts the noise as signal and shrinks the symbols by
+    ``1/sqrt(1 + 1/SNR)``.  Near-Gaussian constellations (shaped QAM at
+    middle entropies, ``kurtosis`` within ``_MOMENT_GAP`` of ``k_n``) carry
+    no moment contrast and get the power normalization's gain.  ``S`` is
+    clipped to ``[0, M2]``; a channel whose estimate is 0 (no detectable
+    signal) or that has no power keeps the power normalization's gain, or
+    ``g = 1``.  Accumulated in double precision in one pass over ``x`` (a
+    fused reduction on the GPU), returned in ``dtype`` (default: the real
+    precision of ``x``).
+    """
+    m2, m4 = _moments(x, xp)
+    out = x.real.dtype if dtype is None else dtype
+    return _moment_gain(m2, m4, xp, kurtosis, power, bool(xp.iscomplexobj(x)), out)
 
 
 # ---------------------------------------------------------------------------

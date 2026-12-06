@@ -134,8 +134,11 @@ class IncrementSubtract(_Value):
     Parameters
     ----------
     noise_var : float or array_like, optional
-        Complex noise variance ``σ_n²`` of unit-power symbols, one value or
-        one per channel ``(C,)``.  For an SNR in dB: ``10 ** (-snr_db / 10)``.
+        Complex noise variance ``σ_n²`` of the symbols scaled to unit power,
+        that is the noise-to-signal ratio ``1/SNR``, one value or one per
+        channel ``(C,)``: :func:`commkit.metrics.noise_variance` for a
+        factory (unit-power) constellation, divided by the constellation's
+        power otherwise.  For an SNR in dB: ``10 ** (-snr_db / 10)``.
         ``None`` subtracts nothing.
     reference : array_like, optional
         Transmitted symbols aligned with the phase, ``(N,)`` or ``(C, N)``,

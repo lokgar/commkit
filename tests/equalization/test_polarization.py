@@ -71,6 +71,50 @@ class TestDemultiplexPolarizationTones:
             # ...and rejects the other stream (cross-talk suppressed).
             assert self._corr(xp, demuxed[j], tx[1 - j]) < 0.05
 
+    @pytest.mark.parametrize("track_bandwidth", [None, 2.0])
+    def test_output_in_the_input_units(self, xp, monkeypatch, track_bandwidth):
+        """Each stream comes out at the amplitude it arrives with, whatever the
+        tone power: a lossless mixing is inverted by a unitary matrix.
+
+        Streams of power 1 and 4 with -20 dB tones: the gain of row ``j``
+        against ``tx[j]`` is 1 within 1 % (measured 1e-6 static, 3e-5
+        tracked).  Without the unit columns the matrix carries ``1/α_j``,
+        about 10, which the test must reject.
+        """
+        fs = 100.0
+        s = self._streams(xp, N=16384) * xp.asarray([[1.0], [2.0]], dtype=xp.float32)
+        tx = add_pilot_tone(
+            s, sampling_rate=fs, frequency=self.TONES, power_ratio_db=-20.0
+        )
+        f_used = grid_frequency(self.TONES, sampling_rate=fs, num_samples=s.shape[-1])
+        rx = apply_polarization_mixing(tx, theta=0.6)
+
+        def gains(trimmed=True):
+            track = _estimate(
+                rx,
+                sampling_rate=fs,
+                tone_frequencies=f_used,
+                track_bandwidth=track_bandwidth,
+            )
+            y = equalization.correct_polarization(rx, track, trim_edges=trimmed)
+            ref = tx[:, track.edge : tx.shape[-1] - track.edge]
+            g = xp.abs(xp.sum(y * xp.conj(ref), axis=-1)) / xp.sum(
+                xp.abs(ref) ** 2, axis=-1
+            )
+            return np.asarray([float(v) for v in g]), track
+
+        g, track = gains()
+        np.testing.assert_allclose(g, 1.0, rtol=0.01)
+        if track_bandwidth is None:
+            sv = np.linalg.svd(np.asarray([[complex(v) for v in row]
+                                           for row in track.matrix]), compute_uv=False)  # fmt: skip
+            np.testing.assert_allclose(sv, 1.0, rtol=0.01)
+
+        monkeypatch.setattr(
+            "commkit.equalization.polarization._unit_columns", lambda T, xp: T
+        )
+        assert np.all(np.abs(gains()[0] - 1.0) > 1.0)
+
     def test_demux_robust_to_noise(self, xp):
         """The tone-phasor estimate still locks under moderate AWGN."""
 
@@ -440,7 +484,7 @@ class TestCorrectPolarization:
         M_full = Md[lo] + (Md[lo + 1] - Md[lo]) * frac[:, None, None]
         ref = xp.einsum("lkc,cl->kl", M_full, x.astype(xp.complex128))
         out = equalization.correct_polarization(
-            x, equalization.PolarizationEstimate(M, gp), normalize=False
+            x, equalization.PolarizationEstimate(M, gp)
         )
         assert out.shape == (2, N)
         assert out.dtype == dtype
@@ -457,7 +501,7 @@ class TestCorrectPolarization:
             xp.complex64
         )
         out = equalization.correct_polarization(
-            x, equalization.PolarizationEstimate(M, gp), normalize=False
+            x, equalization.PolarizationEstimate(M, gp)
         )
         xpt.assert_allclose(out, M2 @ x, rtol=1e-4, atol=1e-4)
 

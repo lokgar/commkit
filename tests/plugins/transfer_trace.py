@@ -95,6 +95,8 @@ _DOCUMENTED: dict[str, str] = {
     "frequency.py::_pilot_slope": _HOST_VALUE + " (pilot symbols and indices)",
     "filtering/linear.py::_iir_device_tables": _HOST_VALUE
     + " (the IIR sections and state transitions, cached per device)",
+    "metrics/_blind.py::_histogram": _REPORT
+    + " (the blind fit's histogram: one copy per pass, independent of N)",
     "metrics/_common.py::_paired": _HOST_VALUE + " (reference symbols)",
     "coding/performance.py::error_rate_curve": _PAYLOAD + " (per batch of blocks)",
     "recovery/corrections.py::_data_aided": _HOST_VALUE + " (reference symbols)",

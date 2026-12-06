@@ -405,14 +405,28 @@ def _blind_reference(samples, *, num_taps, sps, step_size, radii, r2):
 # Carrier-phase recovery
 # -----------------------------------------------------------------------------
 #
-# Shared contract: symbols are 1-SPS; BPS and the PLL normalize each channel to
-# unit average power before estimation (Viterbi-Viterbi does not); the result is
-# a per-symbol phase trajectory in radians, shape (C, N).
+# Shared contract: symbols are 1-SPS; BPS and the PLL scale each channel onto
+# the constellation by the blind moment (M2M4) gain before estimation
+# (Viterbi-Viterbi does not); the result is a per-symbol phase trajectory in
+# radians, shape (C, N).
 
 
-def _unit_power(symbols: np.ndarray) -> np.ndarray:
+def _on_constellation(symbols: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """Divide each channel by its moment gain against uniform ``points``.
+
+    For ``r = g s + n`` with circular Gaussian ``n``:
+    ``E|r|^2 = S + N`` and ``E|r|^4 = k S^2 + 4 S N + 2 N^2`` with
+    ``S = g^2 E|s|^2`` and ``k = E|s|^4 / E^2|s|^2``, so
+    ``S = sqrt((2 E^2|r|^2 - E|r|^4) / (2 - k))``.
+    """
     s = np.atleast_2d(np.asarray(symbols)).astype(np.complex128)
-    return s / np.sqrt(np.mean(np.abs(s) ** 2, axis=-1, keepdims=True))
+    p2 = np.abs(np.asarray(points)) ** 2
+    es, k = p2.mean(), (p2**2).mean() / p2.mean() ** 2
+    m2 = np.mean(np.abs(s) ** 2, axis=-1, keepdims=True)
+    m4 = np.mean(np.abs(s) ** 4, axis=-1, keepdims=True)
+    sig = np.sqrt(np.maximum(2 * m2**2 - m4, 0.0) / (2 - k))
+    sig = np.where(sig > 0, np.minimum(sig, m2), m2)
+    return s / np.sqrt(sig / es)
 
 
 def _block_interp(phi_blocks: np.ndarray, n: int, block_size: int) -> np.ndarray:
@@ -504,7 +518,7 @@ def bps_reference(
     joint mode); the winners are taken on the branch ``[-pi/4, pi/4)``, then
     4-fold unwrapped and interpolated.
     """
-    s = _unit_power(symbols)
+    s = _on_constellation(symbols, constellation)
     num_ch, n = s.shape
     candidates = np.arange(num_test_phases) * (np.pi / 2 / num_test_phases)
     n_blocks = n // block_size
@@ -538,7 +552,7 @@ def pll_reference(
     phase used for symbol ``n`` is recorded before
     ``phi += mu e + nu``, ``nu += beta e``.
     """
-    s = _unit_power(symbols)
+    s = _on_constellation(symbols, constellation)
     out = np.zeros(s.shape)
     for c in range(s.shape[0]):
         phi, nu = phase_init, 0.0
