@@ -122,7 +122,12 @@ class TestSymbolErrorRate:
             rng=5,
         )
         nv = 10 ** (-esn0_db / 10)
-        mi = metrics.mi(xp.asarray(sig.samples), noise_var=nv, constellation=c)
+        mi = metrics.mi(
+            xp.asarray(sig.samples),
+            xp.asarray(sig.reference.symbols),
+            noise_var=nv,
+            constellation=c,
+        )
         assert mi == pytest.approx(theory.awgn_mi(c.points, nv), abs=0.01)
 
     def test_ser_multichannel(self, xp: Any) -> None:

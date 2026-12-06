@@ -50,7 +50,8 @@ _MAX_ELEMENTS = 1 << 22
 
 
 def _q(x: np.ndarray) -> np.ndarray:
-    return 0.5 * erfc(x / math.sqrt(2.0))
+    q: np.ndarray = 0.5 * erfc(x / math.sqrt(2.0))
+    return q
 
 
 def _esn0(esn0_db: Any, name: str) -> tuple[np.ndarray, bool]:
@@ -60,7 +61,9 @@ def _esn0(esn0_db: Any, name: str) -> tuple[np.ndarray, bool]:
     return arr.reshape(-1), arr.ndim == 0
 
 
-def _out(values: np.ndarray, scalar: bool, shape: tuple) -> float | np.ndarray:
+def _out(
+    values: np.ndarray, scalar: bool, shape: tuple[Any, ...]
+) -> float | np.ndarray:
     return float(values[0]) if scalar else values.reshape(shape)
 
 
@@ -80,7 +83,7 @@ class _Geometry:
         self.points = c.points.astype(np.complex128)
         self.axes = self._axes()
 
-    def _axes(self) -> list | None:
+    def _axes(self) -> list[Any] | None:
         c = self.c
         all_bits = np.arange(self.k)
         line = _line_angle(self.points)
@@ -134,7 +137,8 @@ def _interval_probabilities(levels: np.ndarray, sigma: np.ndarray) -> np.ndarray
     lower = (bounds[None, None, :-1] - a[None, :, None]) / s
     p_sorted = _q(lower) - _q(upper)  # P(lower < n < upper)
     inv = np.argsort(order)
-    return p_sorted[:, inv][:, :, inv]
+    probabilities: np.ndarray = p_sorted[:, inv][:, :, inv]
+    return probabilities
 
 
 def _n0(geom: _Geometry, esn0: np.ndarray) -> np.ndarray:
@@ -168,7 +172,7 @@ def _union_rates(geom: _Geometry, esn0: np.ndarray) -> tuple[np.ndarray, np.ndar
     return np.minimum(ser, 1.0), np.minimum(ber, 1.0)
 
 
-def _rates(constellation: Constellation, esn0_db: Any, name: str) -> tuple:
+def _rates(constellation: Constellation, esn0_db: Any, name: str) -> tuple[Any, ...]:
     if not isinstance(constellation, Constellation):
         raise TypeError(
             f"{name}: constellation must be a Constellation, got "
@@ -300,7 +304,8 @@ def _axis_terms(levels: np.ndarray, n0: float) -> np.ndarray:
     """``-(|x_i - x_j + n|² - |n|²)/N0`` on one axis, ``(L, L, K)``."""
     n, _ = _nodes(_ORDER_1D, n0)
     d = levels[:, None, None] - levels[None, :, None]
-    return -(d * d + 2.0 * d * n[None, None, :]) / n0
+    terms: np.ndarray = -(d * d + 2.0 * d * n[None, None, :]) / n0
+    return terms
 
 
 def _plane_rate(
@@ -404,10 +409,22 @@ def _information(
         if geom.axes is not None
         else f"{_ORDER_2D}² nodes",
     )
+    # Points of zero probability are never sent and weigh nothing in any
+    # likelihood: leaving them out is exact, where keeping them multiplied
+    # their log(0) by p = 0 (NaN).
+    axes = None
+    if geom.axes is not None:
+        axes = [
+            (levels[pmf > 0], labels[pmf > 0], pmf[pmf > 0])
+            for levels, labels, pmf, _bits in geom.axes
+        ]
+    keep = geom.pmf > 0
+    points, pmf_2d = geom.points[keep], geom.pmf[keep]
+    bit_labels = constellation.bit_labels[keep]
     for e, n0 in enumerate(_n0(geom, esn0)):
-        if geom.axes is not None:
+        if axes is not None:
             value = 0.0
-            for levels, labels, pmf, _bits in geom.axes:
+            for levels, labels, pmf in axes:
                 terms = _axis_terms(levels, float(n0))
                 weights = _nodes(_ORDER_1D, float(n0))[1]
                 if generalized:
@@ -416,10 +433,10 @@ def _information(
                     value += _mi_terms(terms, weights, pmf, pmf)
         elif generalized:
             value = constellation.entropy - _plane_rate(
-                geom.points, geom.pmf, constellation.bit_labels, float(n0)
+                points, pmf_2d, bit_labels, float(n0)
             )
         else:
-            value = _plane_rate(geom.points, geom.pmf, None, float(n0))
+            value = _plane_rate(points, pmf_2d, None, float(n0))
         out[e] = value
     if logger.isEnabledFor(logging.DEBUG) and scalar:
         logger.debug("%s %.6f bits/symbol.", name, float(out[0]))

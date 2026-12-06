@@ -16,11 +16,13 @@ from ..core.signal import Signal
 from ..logger import logger
 from ..mapping import Constellation
 from ..mapping._demap import _noise_variance
+from ..math import _data_aided_gain
 from ._common import (
     _log_per_channel,
     _paired,
     _reference,
     _reference_scaled,
+    _require_points,
     _skip,
 )
 
@@ -247,37 +249,42 @@ def ngmi(
 
 def mi(
     symbols: ArrayType | Signal,
+    reference: ArrayType | None = None,
     *,
     noise_var: float | None = None,
     esn0_db: float | None = None,
     constellation: Constellation | None = None,
     num_skip_symbols: int = 0,
 ) -> float | np.ndarray:
-    r"""Mutual information of the AWGN channel with the constellation's prior.
+    r"""Mismatched achievable information rate (MI) under an AWGN channel model.
 
-    Monte-Carlo estimate with Gaussian likelihoods (of complex or real
-    noise, after the symbols' dtype; see ``noise_var``) and prior
-    ``P(s_m)``:
+    Monte-Carlo estimate of the mutual information achievable with symbol-wise
+    decoding under Gaussian auxiliary channel likelihoods ``q(r | s)`` and
+    constellation prior ``P(s_m)``:
 
     .. math::
 
-        \mathrm{MI} = H(X) + \frac{1}{N} \sum_n \sum_m
-            p(s_m | r_n) \log_2 p(s_m | r_n)
+        \mathrm{MI} = H(X) + \frac{1}{N} \sum_n
+            \log_2 q(x_n \mid r_n), \qquad
+        q(x \mid r) = \frac{P(x) q(r \mid x)}{\sum_m P(s_m) q(r \mid s_m)}.
 
-    It upper-bounds the GMI and is achievable with non-binary coding.
+    Requires the transmitted reference symbols ``x_n`` (matching every other
+    data-aided metric); it upper-bounds :func:`gmi` on matched channels and
+    degrades cleanly under phase errors, mismatch or noise.
 
     Parameters
     ----------
     symbols : array_like or Signal
         Received symbols at one sample per symbol, ``(N,)`` or ``(C, N)``, on
-        the constellation's scale.  A Signal must be at one sample per
-        symbol; with a reference, its samples are first divided by the
-        data-aided gain ``|<r s*>| / <|s|^2>``, which puts them on the
-        constellation's scale whatever their normalization.
+        the constellation's scale.  A Signal is first divided by its
+        data-aided gain ``|<r s*>| / <|s|^2>`` against ``reference.symbols``.
+    reference : array_like, optional
+        Transmitted reference symbols, same shape as ``symbols``.  Defaults to
+        the Signal's ``reference.symbols``; required for array input.
     noise_var : float, optional
         Variance ``sigma^2 = E[|n|^2]`` of the noise in the symbols on the
         constellation's scale: circular complex noise for complex symbols
-        (``p(r | s) ∝ exp(-|r - s|^2 / sigma^2)``), real noise for real ones
+        (``q(r | s) ∝ exp(-|r - s|^2 / sigma^2)``), real noise for real ones
         (``exp(-(r - s)^2 / (2 sigma^2))``).  Give this or ``esn0_db``.
     esn0_db : float, optional
         Es/N0 of the channel in dB, instead of ``noise_var``, as for
@@ -290,25 +297,34 @@ def mi(
     Returns
     -------
     float or ndarray
-        MI in bits per symbol, in ``[0, H(X)]``: a float for ``(N,)`` input,
+        Mismatched MI in bits per symbol: a float for ``(N,)`` input,
         ``(C,)`` for ``(C, N)``.
 
     Raises
     ------
     ValueError
-        On a missing constellation, neither or both of ``noise_var`` and
-        ``esn0_db``, an empty selection, or a frame Signal or one not at one
-        sample per symbol.
+        On a missing reference or constellation, neither or both of
+        ``noise_var`` and ``esn0_db``, a shape mismatch, a zero-probability
+        reference symbol, an empty selection, or a frame Signal or one not at
+        one sample per symbol.
     """
     name = "mi()"
     inp = SignalInput(symbols, name)
     rx, xp, _ = dispatch(inp.symbols())
     c = inp.constellation(constellation, required=True)
-    rx = _reference_scaled(inp, rx, xp, name, num_skip_symbols)
-    # Per element in the symbols' precision (complex64 by default), summed in
-    # float64: single precision changed no MI by more than 5e-8 bit (QAM 4
-    # to 256, Es/N0 -5 to 30 dB), far below the Monte Carlo error.
+    ref_raw = _reference(inp, reference, "symbols", name)
+    rx, ref = _paired(rx, ref_raw, xp, name)
+    if inp.signal is not None:
+        gain = _data_aided_gain(
+            _skip(rx, num_skip_symbols, name),
+            _skip(ref, num_skip_symbols, name),
+            xp,
+        )
+        rx = rx / gain
     rx = _skip(rx, num_skip_symbols, name)
+    ref = _skip(ref, num_skip_symbols, name)
+    decisions = c._nearest(ref.reshape(-1)).reshape(ref.shape)
+    _require_points(ref, c, xp, name, decisions=decisions)
     noise_var = _noise_variance(noise_var, esn0_db, c, rx.dtype.kind != "c", name)
     if rx.dtype.kind != "c":
         noise_var = 2.0 * noise_var  # real noise: the in-phase half of 2 s2
@@ -317,8 +333,15 @@ def mi(
     real = np.empty(0, cdtype).real.dtype
     points = xp.asarray(c.points.astype(cdtype))
     if c.pmf is not None:
-        pmf = np.asarray(c.pmf, dtype=np.float64).clip(1e-300, None)
-        log_prior = xp.asarray(np.log(pmf).astype(real))
+        pmf = np.asarray(c.pmf, dtype=np.float64)
+        log_prior_np = np.full(points.size, -np.inf, dtype=real)
+        nz = pmf > 0
+        log_prior_np[nz] = np.log(pmf[nz]).astype(real)
+        log_prior = xp.asarray(log_prior_np)
+        if not bool(np.all(nz)) and bool(xp.any(xp.isneginf(log_prior[decisions]))):
+            raise ValueError(
+                f"{name}: reference contains zero-probability constellation point(s)."
+            )
     else:
         log_prior = xp.full(points.size, -np.log(points.size), dtype=real)
     inv_nv = real.type(1.0 / noise_var)
@@ -326,23 +349,25 @@ def mi(
 
     # Chunk over N so that each (C, chunk, M) intermediate holds at most 2^24
     # elements (128 MB for the complex differences), whatever C and M, and
-    # at most 65536 symbols (larger chunks measured slower); the sums
-    # accumulate on the device.
+    # at most 65536 symbols; the sums accumulate on the device.
     rows = rx.reshape(-1, rx.shape[-1])
+    dec_rows = decisions.reshape(rows.shape)
     n_sym = rows.shape[-1]
     chunk = max(1, min(65536, _MI_ELEMENTS // (rows.shape[0] * points.size)))
     acc = xp.zeros(rows.shape[0], dtype=xp.float64)
     for n0 in range(0, n_sym, chunk):
-        diff = rows[:, n0 : n0 + chunk, None] - points  # (C, chunk, M)
+        n1 = min(n0 + chunk, n_sym)
+        diff = rows[:, n0:n1, None] - points  # (C, chunk, M)
         log_joint = log_prior - (diff.real**2 + diff.imag**2) * inv_nv
-        # With d = log_joint - max and u = exp(d), the posterior is u / Z
-        # (Z = sum u), and sum_m p log p = sum(u d) / Z - log Z: one exp.
-        d = log_joint - log_joint.max(axis=-1, keepdims=True)
-        u = xp.exp(d)
-        z = xp.sum(u, axis=-1)
-        neg_entropy = xp.sum(u * d, axis=-1) / z - xp.log(z)  # nats, (C, chunk)
-        acc += xp.sum(neg_entropy, axis=-1, dtype=xp.float64)
-    mi_bits = np.clip(h_x + to_device(acc, "cpu") / n_sym / np.log(2.0), 0.0, h_x)
+        max_lj = log_joint.max(axis=-1, keepdims=True)
+        log_sent = xp.take_along_axis(log_joint, dec_rows[:, n0:n1, None], axis=-1)[
+            ..., 0
+        ]
+        log_post = (log_sent - max_lj[..., 0]) - xp.log(
+            xp.sum(xp.exp(log_joint - max_lj), axis=-1)
+        )
+        acc += xp.sum(log_post, axis=-1, dtype=xp.float64)
+    mi_bits = h_x + to_device(acc, "cpu") / n_sym / np.log(2.0)
     out = to_report_scalar(mi_bits.reshape(rx.shape[:-1]))
     if isinstance(out, float):
         logger.info("MI: %.4f b/symbol (max %.2f)", out, h_x)

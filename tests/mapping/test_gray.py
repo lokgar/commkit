@@ -87,6 +87,19 @@ class TestGrayConstellation:
         res = _gray_qam_cross(8)
         assert res.shape == (8,)
 
+    @pytest.mark.parametrize("order", [32, 128, 512])
+    def test_cross_qam_quasi_gray_max_distance_two(self, order: int) -> None:
+        """Cross-QAM labels give nearest-neighbor Hamming distance <= 2."""
+        c = mapping.Constellation.qam(order)
+        pts, labels = c.points, c.bit_labels
+        assert np.unique(pts).size == order
+        assert float(np.mean(np.abs(pts) ** 2)) == pytest.approx(1.0, rel=1e-12)
+        dmat = np.abs(pts[:, None] - pts[None, :])
+        np.fill_diagonal(dmat, np.inf)
+        edges = np.argwhere(np.isclose(dmat, dmat.min()))
+        hd = np.sum(labels[edges[:, 0]] != labels[edges[:, 1]], axis=1)
+        assert int(hd.max()) <= 2
+
     def test_constellation_unsupported(self) -> None:
         """Verify error for unknown modulation type."""
         with pytest.raises(ValueError, match="Unsupported modulation type"):

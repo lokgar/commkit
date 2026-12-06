@@ -57,7 +57,7 @@ class TestSignalMetricsIntegration:
             metrics.gmi(llrs, rx.reference.bits, constellation=c), rel=1e-6
         )
         assert metrics.mi(rx, noise_var=nv) == pytest.approx(
-            metrics.mi(y, noise_var=nv, constellation=c), rel=1e-6
+            metrics.mi(y, s, noise_var=nv, constellation=c), rel=1e-6
         )
 
     def test_signal_multichannel_returns_host_array(self, xp: Any) -> None:
@@ -121,7 +121,8 @@ class TestLowSNRScale:
         nv = 10 ** (-self.SNR_DB / 10)
         r = s + np.sqrt(nv / 2) * (rng.standard_normal(n) + 1j * rng.standard_normal(n))
         normalized = r / np.sqrt(np.mean(np.abs(r) ** 2))
-        sig = generate(c, num_symbols=n, symbol_rate=1e6).replace(
+        device = "cpu" if xp is np else "gpu"
+        sig = generate(c, num_symbols=n, symbol_rate=1e6, device=device).replace(
             samples=xp.asarray(normalized.astype(np.complex64)),
         )
         bits = c.bit_labels[np.argmin(np.abs(s[:, None] - c.points), axis=1)]
@@ -152,7 +153,7 @@ class TestLowSNRScale:
         """MI/GMI of the normalized Signal equal those of the samples on the
         transmit scale, with the transmit noise variance."""
         sig, r, nv = self._rx(xp, c)
-        true_mi = metrics.mi(r, noise_var=nv, constellation=c)
+        true_mi = metrics.mi(r, sig.reference.symbols, noise_var=nv, constellation=c)
         true_gmi = metrics.gmi(
             compute_llr(r, noise_var=nv, constellation=c),
             sig.reference.bits,
