@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from ..._array import require_int
+from ..._array import require_finite, require_int
 from ..._value import _Record
 
 __all__ = [
@@ -265,5 +265,8 @@ def _check_nperseg(nperseg: int | None) -> None:
 
 
 def _check_fence(f_min: float | None, f_max: float | None) -> None:
+    for name, value in (("f_min", f_min), ("f_max", f_max)):
+        if value is not None:
+            require_finite(value, name, low=0.0, inclusive=True)
     if f_min is not None and f_max is not None and not f_min < f_max:
         raise ValueError(f"f_min={f_min} must be below f_max={f_max}.")

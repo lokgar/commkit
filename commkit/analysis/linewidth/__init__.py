@@ -22,6 +22,7 @@ three increment methods.  The values are host floats (SISO) or ``(C,)`` arrays
 reductions.
 """
 
+from collections.abc import Callable
 from typing import Any
 
 from ...backend import ArrayType, dispatch
@@ -78,12 +79,12 @@ __all__ = [
 # Verb
 # -----------------------------------------------------------------------------
 
-_PHASE_METHODS: dict[type, Any] = {
+_PHASE_METHODS: dict[type, Callable[..., LinewidthEstimate]] = {
     IncrementSlope: _increment_slope,
     IncrementSubtract: _increment_subtract,
     BetaSeparation: _beta_separation,
 }
-_BEAT_METHODS: dict[type, Any] = {
+_BEAT_METHODS: dict[type, Callable[..., LinewidthEstimate]] = {
     DshFmFit: _dsh_fm_psd,
     DshIncrement: _dsh_increment,
     DshLorentzian: _dsh_lorentzian,

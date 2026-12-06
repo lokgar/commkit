@@ -5,11 +5,13 @@ corrections, and the plateau mask, used by :mod:`commkit.analysis.linewidth`
 and :mod:`commkit.analysis.fm_noise`.
 """
 
+from typing import Any
+
 import numpy as np
 from scipy.optimize import nnls
 from scipy.stats import chi2
 
-from ..backend import _to_host
+from ..backend import ArrayType, _to_host
 
 __all__ = [
     "_BETA_SLOPE",
@@ -84,15 +86,15 @@ def _welch_median_bias(n_samples: int, nperseg: int) -> tuple[float, int]:
 
 
 def _plateau_mask(
-    f,
-    s2,
-    base2,
+    f: np.ndarray,
+    s2: np.ndarray,
+    base2: np.ndarray,
     *,
-    points_per_octave=24,
-    tolerance=1.8,
-    min_cells=6,
-    max_rel_iqr=2.0,
-):
+    points_per_octave: int = 24,
+    tolerance: float = 1.8,
+    min_cells: int = 6,
+    max_rel_iqr: float = 2.0,
+) -> tuple[np.ndarray, np.ndarray]:
     """Auto-detect the white-FM plateau of FM-noise PSDs (level + region).
 
     Laser FM-noise PSDs are bathtub-shaped: drift/flicker rise toward DC and
@@ -245,7 +247,9 @@ def _plateau_mask(
     return used2, levels
 
 
-def _increment_variance_fit(y2, lags, dt: float, xp):
+def _increment_variance_fit(
+    y2: ArrayType, lags: Any, dt: float, xp: Any
+) -> tuple[Any, Any, np.ndarray, np.ndarray]:
     r"""Least-squares fit of the increment variance ``Var(Δ_a)`` against lag.
 
     For a Wiener phase process the lag-``a`` increment variance is linear in
@@ -280,6 +284,15 @@ def _increment_variance_fit(y2, lags, dt: float, xp):
     x_sec : ndarray, (n_lag,)
         Lag axis in seconds.
     """
+    n = y2.shape[-1]
+    a_max = int(np.max(lags))
+    # Two increments at the largest lag at least: shorter records gave the
+    # variance of one value (0) or of none (NaN) instead of an error.
+    if n < a_max + 2:
+        raise ValueError(
+            f"the record has {n} samples, too few for the lag of {a_max} "
+            f"samples (at least {a_max + 2} are needed)."
+        )
     var = xp.stack(
         [xp.var(y2[:, int(a) :] - y2[:, : -int(a)], axis=-1) for a in lags], axis=0
     )  # (n_lag, C)

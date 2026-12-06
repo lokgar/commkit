@@ -110,8 +110,8 @@ __all__ = ["dsh_beat", "dsh_phase"]
 
 
 def _analytic_beat(
-    samples, combine_polarizations: bool = False, sampling_rate: float = 0.0
-):
+    samples: Any, combine_polarizations: bool = False, sampling_rate: float = 0.0
+) -> tuple[ArrayType, bool, Any]:
     """Complex analytic beat ``(C, N)`` from raw DSH samples (Hilbert if real).
 
     The beat keeps the input's precision: complex input as it is, real input
@@ -153,7 +153,7 @@ def _hilbert(x: ArrayType, xp: Any) -> ArrayType:
     return _fft.ifft(_fft.fft(x, axis=-1) * h, axis=-1)
 
 
-def _combine_polarizations(z2, sampling_rate: float, xp):
+def _combine_polarizations(z2: ArrayType, sampling_rate: float, xp: Any) -> ArrayType:
     """Maximum-ratio combination of the polarization channels of one beat.
 
     ``(C, N)`` complex in, ``(1, N)`` out: block coherency matrices, their

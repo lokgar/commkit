@@ -104,9 +104,13 @@ def allan_deviation(
     tau0 = 1.0 / fs
 
     # Cumulative phase (time error) x_i = Σ y · τ0, in one float64 buffer.
+    # The mean frequency is removed first: the second differences cancel it
+    # exactly only in exact arithmetic, and a large offset (a CFO of GHz
+    # under kHz wander) would grow the sum until the wander is rounded away.
     x = xp.empty((c, n + 1), dtype=xp.float64)
     x[:, 0] = 0.0
-    xp.cumsum(y2, axis=-1, dtype=xp.float64, out=x[:, 1:])
+    y64 = y2.astype(xp.float64)
+    xp.cumsum(y64 - xp.mean(y64, axis=-1, keepdims=True), axis=-1, out=x[:, 1:])
     x[:, 1:] *= tau0
 
     if taus is None:
