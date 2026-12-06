@@ -4,6 +4,8 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+## [3.12.0] - 2026-12-06
+
 The 2026-12-05 audit: high-severity numerical fixes across coding, equalization, synchronization and mapping; a reference-aided `mi`; an optional symbol rate; scalar validation on every value object; strict typing everywhere; and sharper audits.
 
 ### Changes that may need code updates
@@ -878,7 +880,8 @@ See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.1.0) 
 
 First release. See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.0.0).
 
-[Unreleased]: https://github.com/lokgar/commkit/compare/v3.11.0...HEAD
+[Unreleased]: https://github.com/lokgar/commkit/compare/v3.12.0...HEAD
+[3.12.0]: https://github.com/lokgar/commkit/compare/v3.11.0...v3.12.0
 [3.11.0]: https://github.com/lokgar/commkit/compare/v3.10.2...v3.11.0
 [3.10.2]: https://github.com/lokgar/commkit/compare/v3.10.1...v3.10.2
 [3.10.1]: https://github.com/lokgar/commkit/compare/v3.10.0...v3.10.1
