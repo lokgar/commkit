@@ -205,3 +205,8 @@ class TestRectWholeSamples:
 
     def test_whole_samples_ok(self) -> None:
         assert len(filtering.Rect(0.5, 0.25).taps(8)) == 4
+
+    @pytest.mark.parametrize(("sps", "rise"), [(8, 0.125), (8, 0.25), (10, 0.2)])
+    def test_rect_rise_time_is_symmetric(self, sps: int, rise: float) -> None:
+        h = filtering.Rect(1.0, rise_time=rise).taps(sps)
+        np.testing.assert_allclose(h, h[::-1], rtol=0, atol=1e-15)

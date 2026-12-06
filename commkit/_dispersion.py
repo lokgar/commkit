@@ -2,7 +2,7 @@
 
 Single source of the fiber dispersion model used by
 ``impairments.apply_chromatic_dispersion`` (the channel) and
-``filtering.correct_chromatic_dispersion`` (its inverse):
+``equalization.correct_chromatic_dispersion`` (its inverse):
 
 - ``beta2_length``: the accumulated dispersion D·L [ps/nm] and λ [nm] to the
   β₂·L product [s²], ``β₂ = -D λ² / (2π c)``; ``beta3_length`` adds the
@@ -15,7 +15,7 @@ Single source of the fiber dispersion model used by
   ``num_samples`` samples, or its inverse ``exp(+j β₂ L ω² / 2)``.
 - ``spread_samples`` and ``compensation_taps``: the group-delay spread over
   the sampled band and the FIR form of the inverse
-  (``filtering.dispersion_compensation_taps``).
+  (``equalization.dispersion_compensation_taps``).
 
 Sign convention: NumPy's FFT uses the engineering kernel ``exp(-jωt)``, so a
 field propagating through the fiber is multiplied by ``exp(-j β₂ L ω² / 2)``.
@@ -118,8 +118,18 @@ def spread_samples(
 def _band_integral(a: float, n: np.ndarray, half_band: float) -> np.ndarray:
     """``(1/2π) ∫_{-W}^{W} exp(j(a θ² + n θ)) dθ`` by Fresnel integrals.
 
-    Completing the square, ``a θ² + n θ = a (θ + n/2a)² - n²/4a``.
+    Completing the square, ``a θ² + n θ = a (θ + n/2a)² - n²/4a``.  For a
+    weak quadratic phase (``|a| W² < 1``) the shift ``n/2a`` makes the
+    Fresnel arguments huge and their difference cancels (error ~1e-12/|a|);
+    there Gauss-Legendre quadrature is exact to rounding, with enough nodes
+    for the ``|n| W + |a| W²`` radians the integrand turns through.
     """
+    if abs(a) * half_band**2 < 1.0:
+        turns = float(np.max(np.abs(n))) * half_band + abs(a) * half_band**2
+        x, w = np.polynomial.legendre.leggauss(32 + 2 * int(np.ceil(turns)))
+        theta = half_band * x
+        kernel = np.exp(1j * (a * theta**2 + np.multiply.outer(n, theta)))
+        return np.asarray(kernel @ (half_band * w) / (2.0 * np.pi), dtype=np.complex128)
     scale = np.sqrt(2.0 * abs(a) / np.pi)
     shift = n / (2.0 * a)
     s_hi, c_hi = scipy.special.fresnel(scale * (half_band + shift))

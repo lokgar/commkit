@@ -18,7 +18,7 @@ from types import ModuleType
 import numpy as np
 
 from .. import _fft
-from .._array import as_2d, require_finite, require_int, restore_1d
+from .._array import as_2d, require_complex, require_finite, require_int, restore_1d
 from .._interpolation import interpolate_at, interpolate_piecewise
 from .._random import RNG, as_generator, complex_normal, standard_normal
 from ..backend import ArrayType, dispatch
@@ -103,8 +103,8 @@ def apply_iq_imbalance(
     inp = SignalInput(samples, "apply_iq_imbalance()")
     if skew != 0.0:
         sampling_rate = inp.sampling_rate(sampling_rate)
-    elif inp.signal is not None and sampling_rate is not None:
-        inp.sampling_rate(sampling_rate)
+    else:
+        inp.sampling_rate(sampling_rate, required=False)  # a conflict raises
 
     logger.info(
         "Applying IQ imbalance (amplitude=%.2f dB, phase=%.2f deg, skew=%.3g s).",
@@ -114,7 +114,7 @@ def apply_iq_imbalance(
     )
 
     x, xp, _ = dispatch(inp.samples)
-    _require_complex(x, xp, "apply_iq_imbalance()")
+    require_complex(x, xp, "apply_iq_imbalance()")
     if skew != 0.0:
         assert sampling_rate is not None
         x = _delay_quadrature(x, xp, skew * sampling_rate)
@@ -132,15 +132,6 @@ def apply_iq_imbalance(
         result = result.astype(x.dtype)
 
     return inp.wrap(result)
-
-
-def _require_complex(x: ArrayType, xp: ModuleType, function_name: str) -> None:
-    """Raise unless ``x`` is complex: real samples have no Q branch."""
-    if not xp.iscomplexobj(x):
-        raise ValueError(
-            f"{function_name}: samples must be complex baseband (an I and a Q "
-            f"branch), got {x.dtype}."
-        )
 
 
 def _delay_quadrature(x: ArrayType, xp: ModuleType, delay: float) -> ArrayType:
@@ -376,10 +367,14 @@ def apply_sampling_jitter(
     )
     if jitter == 0:
         return inp.wrap(restore_1d(was_1d, x.copy()))
-    real = x.real.dtype
     n = x.shape[-1]
-    d = (jitter * fs) * standard_normal(as_generator(rng), (n,), dtype=real, xp=xp)
+    # The instants in float64: in float32, d - floor(d) of a small negative
+    # d rounds to 1 (no shift), so negative jitters below ~1e-7 samples were
+    # lost while positive ones were kept.
+    d = (jitter * fs) * standard_normal(
+        as_generator(rng), (n,), dtype=xp.float64, xp=xp
+    )
     whole = xp.floor(d)
     base = xp.arange(n, dtype=xp.int64) + whole.astype(xp.int64)
-    y = interpolate_at(x, base, (d - whole).astype(real, copy=False))
+    y = interpolate_at(x, base, d - whole)
     return inp.wrap(restore_1d(was_1d, y))

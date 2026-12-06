@@ -234,7 +234,7 @@ class TestSymbolEnergy:
         ref = generate(
             Constellation.qam(4), num_symbols=1 << 16, symbol_rate=1e9, rng=1
         )
-        sig = sig.replace(reference=ref.reference.to(sig.backend))
+        sig = sig.replace(reference=ref.reference.to(sig.device))
         var = float(_noise_var(xp, apply_awgn(sig, esn0_db=10, rng=1), sig))
         assert var == pytest.approx(0.1, rel=0.03)
 
@@ -323,7 +323,7 @@ class TestASE:
                 symbol_rate=self.RS,
                 num_channels=2,
                 rng=1,
-            ).reference.to(sig.backend)
+            ).reference.to(sig.device)
         )
         pad = xp.zeros((2, 4000), dtype=xp.complex64)
         padded = sig.replace(samples=xp.concatenate([pad, sig.samples], axis=-1))

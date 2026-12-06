@@ -10,6 +10,7 @@ phase rotations ``_unit_phasor`` (``exp(j·phase)`` in a chosen precision),
 ``x``).
 """
 
+import functools
 from typing import Any
 
 import numpy as np
@@ -105,48 +106,30 @@ def normalize(
     logger.debug("Normalizing array (mode: %s, axis=%s, sps=%s).", mode, axis, sps)
     x, xp, _ = dispatch(x)
 
-    # keepdims for proper broadcasting when axis is specified
     keepdims = axis is not None
 
     if mode == "unity_gain":
-        # DC gain = 1: H(0) = sum(h) = 1
-        # Use case: filter taps where you want unity passband gain
         norm_factor = xp.sum(x, axis=axis, keepdims=keepdims)
 
     elif mode == "unit_energy":
-        # L2 norm = 1: ||x||₂ = 1
-        # Use case: matched filter taps (preserves SNR after correlation)
-        # linalg.norm routes through BLAS (DNRM2/DZNRM2 on CPU, cuBLAS on GPU):
-        # numerically superior (compensated summation) and avoids intermediate allocations.
+        # BLAS (D/DZNRM2, cuBLAS) scales against overflow and allocates no |x|².
         norm_factor = xp.linalg.norm(x, axis=axis, keepdims=keepdims)
 
     elif mode == "peak":
-        # Complex envelope peak: max(|x[n]|) = 1.
-        # For complex signals this is the instantaneous magnitude, not the
-        # per-component max. The bound is invariant under frequency shifts and
-        # phase rotations, unlike per-component (I/Q) normalization which can
-        # allow |x[n]| up to sqrt(2) and therefore violate bounds after rotation.
+        # The magnitude, not the I/Q components: the bound then survives
+        # rotations and frequency shifts, where per-component peaks reach √2.
         norm_factor = xp.max(xp.abs(x), axis=axis, keepdims=keepdims)
 
     elif mode == "average_power":
-        # RMS = 1: sqrt(mean(|x|²)) = 1, so mean(|x|²) = 1
-        # Use case: 1-sps symbol sequences and constellation normalization.
         norm_factor = rms(x, axis=axis, keepdims=keepdims)
 
     elif mode == "symbol_power":
-        # Symbol-power norm: rms(x) * √sps = 1  ->  mean(|x|²) * sps = 1
-        # Equivalent to average_power at 1 sps; at higher sps it accounts for
-        # the 1/sps dilution produced by Nyquist pulse shaping with unit-energy
-        # taps, leaving Es = 1 per symbol for all pulse shapes.
-        # This is the same correction used in the equalizer's _normalize_inputs:
-        #   sym_rms = global_rms * √sps
+        # A Python float would do, but sps may be a NumPy scalar (NEP 50).
         norm_factor = rms(x, axis=axis, keepdims=keepdims) * xp.asarray(
             sps**0.5, dtype=x.real.dtype
         )
 
     elif mode == "dac_peak":
-        # Per-channel max(peak_|Re|, peak_|Im|) = 1: brings the dominant I/Q
-        # component to 1.0, preserving the I/Q ratio.
         norm_factor = xp.maximum(
             xp.max(xp.abs(x.real), axis=axis, keepdims=keepdims),
             xp.max(xp.abs(x.imag), axis=axis, keepdims=keepdims),
@@ -155,9 +138,8 @@ def normalize(
     else:
         raise ValueError(f"Unknown normalization mode: {mode}")
 
-    # Handle division by zero safely for both NumPy and CuPy.
-    # Avoid control flow based on data values to prevent host-device synchronization.
-    # Use ones_like instead of the literal 1.0 (float64) to preserve float32 dtype.
+    # Masked on device (no data-dependent branch, no sync); ones_like keeps
+    # the factor's precision.
     is_zero = norm_factor == 0
     result = x / xp.where(is_zero, xp.ones_like(norm_factor), norm_factor)
     # A zero factor means an all-zero slice, which 0 / 1 keeps at zero, except
@@ -233,7 +215,12 @@ def linear_to_db(x: ArrayType, *, power: bool = True) -> ArrayType:
 
 
 def _data_aided_gain(
-    rx: ArrayType, tx: ArrayType, xp: Any, tx_power: ArrayType | None = None
+    rx: ArrayType,
+    tx: ArrayType,
+    xp: Any,
+    tx_power: ArrayType | None = None,
+    *,
+    dtype: Any = None,
 ) -> ArrayType:
     """The data-aided gain ``g = |<r s*>| / <|s|^2>`` per channel, ``(..., 1)``.
 
@@ -245,7 +232,7 @@ def _data_aided_gain(
     included, stays visible.  A channel without reference power or
     correlation gets ``g = 1``.  ``tx_power`` is ``<|s|^2>`` ``(..., 1)``
     when the caller has it.  Accumulated in double precision, returned in
-    the real precision of ``rx``.
+    ``dtype`` (default: the real precision of ``rx``).
     """
     num = xp.abs(xp.mean(rx * xp.conj(tx), axis=-1, keepdims=True, dtype=xp.complex128))
     den = (
@@ -255,7 +242,8 @@ def _data_aided_gain(
     )
     with np.errstate(divide="ignore", invalid="ignore"):
         g = num / den
-    return xp.where((den > 0) & (g > 0), g, 1.0).astype(rx.real.dtype)
+    out = rx.real.dtype if dtype is None else dtype
+    return xp.where((den > 0) & (g > 0), g, 1.0).astype(out)
 
 
 # ---------------------------------------------------------------------------
@@ -388,30 +376,26 @@ def _phasor(phase: ArrayType, dtype: Any, xp: Any) -> ArrayType:
     return _unit_phasor(wrapped.astype(real, copy=False), dtype, xp)
 
 
-_DEROTATE_KERNEL: dict[str, Any] = {}
-
-
+@functools.cache
 def _cupy_derotate() -> Any:
     """Fused CuPy kernel of ``s · exp(-j·wrap(φ))``.
 
     The float64 wrap, the float32 sin and cos and the complex product in one
     pass, instead of about 7 ufunc passes.
     """
-    if "k" not in _DEROTATE_KERNEL:
-        import cupy as cp
+    import cupy as cp
 
-        _DEROTATE_KERNEL["k"] = cp.ElementwiseKernel(
-            "complex64 s, float64 phi",
-            "complex64 out",
-            """
-            double w = phi - rint(phi * 0.15915494309189535) * 6.283185307179586;
-            float sw, cw;
-            sincosf((float)w, &sw, &cw);
-            out = s * complex<float>(cw, -sw);
-            """,
-            "commkit_phase_rotate",
-        )
-    return _DEROTATE_KERNEL["k"]
+    return cp.ElementwiseKernel(
+        "complex64 s, float64 phi",
+        "complex64 out",
+        """
+        double w = phi - rint(phi * 0.15915494309189535) * 6.283185307179586;
+        float sw, cw;
+        sincosf((float)w, &sw, &cw);
+        out = s * complex<float>(cw, -sw);
+        """,
+        "commkit_phase_rotate",
+    )
 
 
 def _derotate(x: ArrayType, phase: Any) -> ArrayType:

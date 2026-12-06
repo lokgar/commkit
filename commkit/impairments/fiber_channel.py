@@ -16,7 +16,7 @@ whole record, which it treats as one period of a periodic sequence: the
 dispersed tails of the last symbols wrap onto the first, as when an AWG
 plays the record in a loop.  The receiver undoes such a record exactly with
 ``method="whole_record"``, and to its design accuracy with the default
-FIR or blocks (see :mod:`commkit.filtering.fiber`).
+FIR or blocks (see :mod:`commkit.equalization`).
 
 The compensation counterparts are
 :func:`commkit.equalization.correct_chromatic_dispersion` and digital
@@ -212,8 +212,8 @@ def apply_polarization_mixing(
                 "an array theta gives every angle."
             )
         sampling_rate = inp.sampling_rate(sampling_rate)
-    elif inp.signal is not None and sampling_rate is not None:
-        inp.sampling_rate(sampling_rate)
+    else:
+        inp.sampling_rate(sampling_rate, required=False)  # a conflict raises
 
     x, xp, _ = dispatch(inp.samples)
 

@@ -12,8 +12,7 @@ from dataclasses import dataclass
 import numpy as np
 import scipy
 
-from .._array import require_finite, require_int
-from ..core._signal_input import require_integer_sps
+from .._array import require_finite, require_int, require_integer_sps
 from ..math import normalize
 
 __all__ = [
@@ -90,15 +89,15 @@ def _rect_taps(*, sps: int, duty_cycle: float, rise_time: float) -> np.ndarray:
         n_total = 1
 
     if rise_time == 0.0:
-        h = np.ones(n_total)
+        h = np.ones(n_total, dtype=np.float64)
     else:
         n_ramp = int(round(sps * rise_time))
-        n_flat = n_total - 2 * n_ramp
-        if n_flat < 0:
-            n_flat = 0
-        ramp_up = np.linspace(0.0, 1.0, n_ramp, endpoint=False)
-        ramp_dn = np.linspace(1.0, 0.0, n_ramp, endpoint=False)
-        flat = np.ones(n_flat)
+        if n_ramp == 0:
+            return np.ones(n_total, dtype=np.float64)
+        n_flat = max(0, n_total - 2 * n_ramp)
+        ramp_up = (np.arange(n_ramp, dtype=np.float64) + 0.5) / n_ramp
+        ramp_dn = ramp_up[::-1]
+        flat = np.ones(n_flat, dtype=np.float64)
         h = np.concatenate([ramp_up, flat, ramp_dn])
 
     return h
@@ -298,12 +297,12 @@ def _check_span(span: int) -> None:
 
 
 def _check_rolloff(rolloff: float) -> None:
-    if not 0.0 <= rolloff <= 1.0:
+    if require_finite(rolloff, "rolloff", low=0.0, inclusive=True) > 1.0:
         raise ValueError(f"rolloff must be in [0, 1], got {rolloff}.")
 
 
 def _check_duty_cycle(duty_cycle: float) -> None:
-    if not 0.0 < duty_cycle <= 1.0:
+    if require_finite(duty_cycle, "duty_cycle", low=0.0) > 1.0:
         raise ValueError(f"duty_cycle must be in (0, 1], got {duty_cycle}.")
 
 
@@ -376,8 +375,7 @@ class Gaussian(Pulse):
     span: int = 10
 
     def __post_init__(self) -> None:
-        if not self.fwhm > 0:
-            raise ValueError(f"fwhm must be > 0, got {self.fwhm}.")
+        require_finite(self.fwhm, "fwhm", low=0.0)
         _check_span(self.span)
 
     def taps(self, sps: float) -> np.ndarray:
@@ -407,7 +405,8 @@ class Rect(Pulse):
 
     def __post_init__(self) -> None:
         _check_duty_cycle(self.duty_cycle)
-        if not 0.0 <= self.rise_time <= self.duty_cycle / 2:
+        rise_time = require_finite(self.rise_time, "rise_time", low=0.0, inclusive=True)
+        if rise_time > self.duty_cycle / 2:
             raise ValueError(
                 f"rise_time must be in [0, duty_cycle / 2], got {self.rise_time}."
             )
@@ -454,8 +453,7 @@ class SmoothRect(Pulse):
     span: int = 10
 
     def __post_init__(self) -> None:
-        if not self.rise_time > 0:
-            raise ValueError(f"rise_time must be > 0, got {self.rise_time}.")
+        require_finite(self.rise_time, "rise_time", low=0.0)
         _check_duty_cycle(self.duty_cycle)
         _check_span(self.span)
 

@@ -43,16 +43,17 @@ def _numba() -> ModuleType:
 # complex tone: below -119 dB up to 0.4 cycles per sample (80 % of the
 # Nyquist band), -36 dB at 0.45.
 HALF_WIDTH = 24
-# 4-term Blackman-Harris window w(u) = a0 - a1 cos φ + a2 cos 2φ - a3 cos 3φ,
-# φ = π(u / half + 1) for a tap at distance u from the instant.  The CUDA
-# kernel (_cuda/src/interpolate.cu) repeats the coefficients.
-BLACKMAN_HARRIS = (0.35875, 0.48829, 0.14128, 0.01168)
 
 
 def interpolate_at(x: ArrayType, base: ArrayType, frac: ArrayType) -> ArrayType:
     """``x`` ``(C, N)`` at the instants ``base + frac``: ``base`` ``(M,)`` int64,
-    ``frac`` ``(M,)`` in ``[0, 1)`` in ``x``'s real dtype; ``base`` may lie
-    beyond either end.  Returns ``(C, M)``."""
+    ``frac`` ``(M,)`` in ``[0, 1)``, float64 or ``x``'s real dtype; ``base``
+    may lie beyond either end.  Returns ``(C, M)``.
+
+    The CPU kernel works in float64 throughout; the GPU kernel takes the
+    fraction in ``x``'s real dtype, where one that rounds to 1 moves to the
+    next sample.
+    """
     x, xp, _ = dispatch(x)
     if xp is np:
         out = np.empty((x.shape[0], base.shape[0]), dtype=x.dtype)
@@ -61,6 +62,7 @@ def interpolate_at(x: ArrayType, base: ArrayType, frac: ArrayType) -> ArrayType:
         kernels.interp_at(x, base, frac, HALF_WIDTH, re, im, write_imag)
         return out
     launch = get_kernel("interpolate", half=HALF_WIDTH)
+    frac = frac.astype(x.real.dtype, copy=False)
     return launch(xp.ascontiguousarray(x), base=base, frac=frac)
 
 

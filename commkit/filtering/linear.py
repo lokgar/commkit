@@ -8,6 +8,8 @@ NumPy arrays).  Application, on the device of the samples:
 optionally circular), :func:`iir_filter` and :func:`matched_filter`.
 """
 
+import functools
+from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -497,12 +499,12 @@ def _overlap_save_filter(
     """Overlap-save convolution of ``(rows, N)`` by ``taps``, output on tap
     ``center``.
 
-    The guard is the filter's extent on the transient side, so short filters
-    discard little of each block; the shift to ``center`` is folded into the
-    frequency response.  Real samples and taps take ``rfft`` blocks.
+    The guard is the larger transient extent around ``center``, so short
+    filters discard little of each block; the shift to ``center`` is folded
+    into the frequency response.  Real samples and taps take ``rfft`` blocks.
     """
     L = taps.size
-    guard = L - 1 - center  # lags -center .. L - 1 - center
+    guard = max(center, L - 1 - center)  # covers lags -center .. L - 1 - center
     # The power of two above 2 * guard keeps at least half of each block.
     nfft = max(1024, _next_pow2(max(1, 4 * L)), _next_pow2(2 * guard + 1))
     real = not xp.iscomplexobj(rows) and not xp.iscomplexobj(taps)
@@ -562,53 +564,25 @@ def matched_filter(
             "Use 'unity_gain' or 'unit_energy'."
         )
 
-    x, xp, _ = dispatch(inp.samples)
+    x, xp, sp = dispatch(inp.samples)
     pulse_taps = xp.asarray(pulse)
+    if pulse_taps.ndim != 1 or pulse_taps.size == 0:
+        raise ValueError(
+            f"pulse taps must be non-empty 1-D, got shape {pulse_taps.shape}."
+        )
     logger.debug("Applying matched filter (%s taps).", pulse_taps.size)
     matched_taps = normalize(xp.conj(pulse_taps[::-1]), mode=taps_normalization)
-    return inp.wrap(fir_filter(x, matched_taps))
+    matched_taps = _taps_like(matched_taps, x, xp, "matched_filter()")
+    if x.size == 0:
+        return inp.wrap(x.copy())
+    return inp.wrap(_fir_filter(x, matched_taps, matched_taps.size // 2, xp, sp))
 
 
-_NUMBA_SOS: dict[str, Any] = {}
+def _numba() -> ModuleType:
+    """``filtering._numba_loops``, imported (with Numba) on first use."""
+    from . import _numba_loops
 
-
-def _get_numba_sos() -> Any:
-    """JIT-compile and cache the Numba second-order-sections kernel.
-
-    Returns
-    -------
-    callable
-        Numba-compiled ``_sos_loop(sos, x, zi, y)``: filters each row of
-        ``x`` (``(C, N)``) through the sections ``sos`` (``(S, 6)``,
-        float64) in transposed direct form II, the form of
-        ``scipy.signal.sosfilt``.  The state ``zi`` (``(C, S, 2)``, float64
-        or complex128) is updated in place and sets the working precision;
-        ``y`` takes the output in the dtype of ``x``.
-    """
-    if "sos" not in _NUMBA_SOS:
-        import numba
-
-        # No fastmath: without reassociation, double-precision input gives
-        # SciPy's sosfilt result bit for bit.
-        @numba.njit(cache=True, nogil=True, parallel=True)
-        def _sos_loop(sos: Any, x: Any, zi: Any, y: Any) -> None:
-            C, N = x.shape
-            S = sos.shape[0]
-            for c in numba.prange(C):  # type: ignore[attr-defined,no-untyped-call]
-                for n in range(N):
-                    # Promote the sample to the state's precision (float64
-                    # or complex128): adding the zero of a state element.
-                    v = zi[c, 0, 0] * 0.0 + x[c, n]
-                    for k in range(S):
-                        out = sos[k, 0] * v + zi[c, k, 0]
-                        zi[c, k, 0] = sos[k, 1] * v - sos[k, 4] * out + zi[c, k, 1]
-                        zi[c, k, 1] = sos[k, 2] * v - sos[k, 5] * out
-                        v = out
-                    y[c, n] = v
-
-        _NUMBA_SOS["sos"] = _sos_loop
-
-    return _NUMBA_SOS["sos"]
+    return _numba_loops
 
 
 # Samples per block and blocks per group of the GPU filter: enough threads
@@ -618,34 +592,48 @@ def _get_numba_sos() -> Any:
 _IIR_BLOCK = 256
 _IIR_GROUP = 32
 _GPU_IIR_MAX_SECTIONS = 16
-_IIR_TRANSITIONS: dict[tuple[bytes, int, int], np.ndarray] = {}
 
 
-def _iir_transitions(sos: np.ndarray, length: int, count: int) -> np.ndarray:
+@functools.lru_cache(maxsize=64)
+def _iir_transitions(sos_bytes: bytes, length: int, count: int) -> np.ndarray:
     """Zero-input state transitions of the cascade over ``j·length`` samples.
 
-    ``(count + 1, 2S, 2S)`` float64, ``j = 0 .. count``, state index
+    ``(count + 1, 2S, 2S)`` float64 (read-only), ``j = 0 .. count``, for the
+    float64 ``(S, 6)`` sections whose bytes are ``sos_bytes``; state index
     ``2k + i`` for ``z_i`` of section ``k``: column ``m`` of matrix ``j`` is
     the state that the unit state ``m`` reaches through ``j·length`` zeros.
     Run by the CPU kernel itself, segment after segment, so they round as
     the sequential filter does (a matrix power was 100x less accurate at a
-    cutoff of 1e-5·fs).  Cached per sections, length and count.
+    cutoff of 1e-5·fs).
     """
-    key = (sos.tobytes(), length, count)
-    if key not in _IIR_TRANSITIONS:
-        S = sos.shape[0]
-        D = 2 * S
-        z = np.eye(D).reshape(D, S, 2)  # row m: the unit state m
-        out = np.empty((count + 1, D, D))
-        out[0] = np.eye(D)
-        zeros, scratch = np.zeros((D, length)), np.empty((D, length))
-        for j in range(1, count + 1):
-            _get_numba_sos()(sos, zeros, z, scratch)
-            out[j] = z.reshape(D, D).T
-        if len(_IIR_TRANSITIONS) > 64:
-            _IIR_TRANSITIONS.clear()
-        _IIR_TRANSITIONS[key] = out
-    return _IIR_TRANSITIONS[key]
+    sos = np.frombuffer(sos_bytes).reshape(-1, 6).copy()
+    S = sos.shape[0]
+    D = 2 * S
+    z = np.eye(D).reshape(D, S, 2)  # row m: the unit state m
+    out = np.empty((count + 1, D, D))
+    out[0] = np.eye(D)
+    zeros, scratch = np.zeros((D, length)), np.empty((D, length))
+    for j in range(1, count + 1):
+        _numba().sos_loop(sos, zeros, z, scratch)
+        out[j] = z.reshape(D, D).T
+    out.setflags(write=False)
+    return out
+
+
+@functools.lru_cache(maxsize=32)
+def _iir_device_tables(
+    sos_bytes: bytes, length: int, count: int, device: int
+) -> tuple[Any, Any]:
+    """The sections and :func:`_iir_transitions` on CUDA device ``device``.
+
+    Cached so that repeated filtering with the same sections uploads the
+    transitions (up to 270 KB at 16 sections) once.
+    """
+    import cupy as cp
+
+    with cp.cuda.Device(device):
+        sos = cp.asarray(np.frombuffer(sos_bytes).reshape(-1, 6))
+        return sos, cp.asarray(_iir_transitions(sos_bytes, length, count))
 
 
 def _sosfilt(sos: np.ndarray, x: ArrayType, zi: ArrayType, xp: Any) -> ArrayType:
@@ -657,23 +645,26 @@ def _sosfilt(sos: np.ndarray, x: ArrayType, zi: ArrayType, xp: Any) -> ArrayType
     sections; larger cascades route to the CPU Numba kernel with one round
     trip), both in double precision.  Returns ``(C, N)`` in the dtype of ``x``.
     """
+    sos = np.ascontiguousarray(sos, dtype=np.float64)
     x = xp.ascontiguousarray(x)
     if xp is not np:
         if sos.shape[0] <= _GPU_IIR_MAX_SECTIONS:
             block = min(_IIR_BLOCK, max(1, x.shape[-1]))
             group = max(1, min(_IIR_GROUP, -(-x.shape[-1] // block)))
-            transitions = _iir_transitions(sos, block, group)
+            sos_dev, transitions = _iir_device_tables(
+                sos.tobytes(), block, group, int(xp.cuda.Device().id)
+            )
             return _cuda.get_kernel("iir")(
-                sos, x, xp.ascontiguousarray(zi), block, group, transitions
+                sos_dev, x, xp.ascontiguousarray(zi), block, group, transitions
             )
         # GPU kernel caps sections at 16; dispatch to the general CPU kernel.
         x_cpu = np.ascontiguousarray(to_device(x, "cpu"))
         zi_cpu = np.ascontiguousarray(to_device(zi, "cpu"))
         y_cpu = np.empty_like(x_cpu)
-        _get_numba_sos()(sos, x_cpu, zi_cpu, y_cpu)
+        _numba().sos_loop(sos, x_cpu, zi_cpu, y_cpu)
         return to_device(y_cpu, "gpu")
     y = np.empty_like(x)
-    _get_numba_sos()(sos, x, zi.copy(), y)
+    _numba().sos_loop(sos, x, zi.copy(), y)
     return y
 
 

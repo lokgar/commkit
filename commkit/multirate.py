@@ -68,7 +68,9 @@ def decimate_to_symbol_rate(
     """
     inp = SignalInput(samples, "decimate_to_symbol_rate()")
     sps_int = inp.integer_sps(sps)
-    _check_offset(offset, sps_int, "decimate_to_symbol_rate()")
+    offset = require_int(
+        offset, "decimate_to_symbol_rate(): offset", low=0, high=sps_int - 1
+    )
     if inp.signal is None:
         return inp.wrap(
             _decimate_to_symbol_rate_array(
@@ -78,13 +80,6 @@ def decimate_to_symbol_rate(
     do_norm = True if normalize is None else normalize
     result = _decimate_to_symbol_rate_array(inp.samples, sps_int, offset, do_norm)
     return inp.wrap(result, sampling_rate=inp.symbol_rate())
-
-
-def _check_offset(offset: int, sps: int, function_name: str) -> None:
-    if not 0 <= offset < sps:
-        raise ValueError(
-            f"{function_name}: offset must be in [0, sps) = [0, {sps}), got {offset}."
-        )
 
 
 def _decimate_to_symbol_rate_array(
@@ -132,7 +127,7 @@ def upsample(
     ndarray or Signal
         Upsampled samples, ``(..., N * factor)``.
     """
-    factor = _check_factor(factor, "upsample()")
+    factor = require_int(factor, "upsample(): factor", low=1)
     inp = SignalInput(samples, "upsample()")
     metadata: dict[str, Any] = {}
     if inp.signal is not None:
@@ -191,7 +186,7 @@ def decimate(
     anti-aliasing filter degrades the signal.  Use
     :func:`decimate_to_symbol_rate` instead.
     """
-    factor = _check_factor(factor, "decimate()")
+    factor = require_int(factor, "decimate(): factor", low=1)
     if method not in ("decimate", "polyphase"):
         raise ValueError(
             f"Unknown decimation method: {method!r}. Use 'decimate' or 'polyphase'."
@@ -280,8 +275,8 @@ def resample(
     if by_factors:
         if up is None or down is None:
             raise ValueError("resample(): up and down must be given together.")
-        up = _check_factor(up, "resample()")
-        down = _check_factor(down, "resample()")
+        up = require_int(up, "resample(): up", low=1)
+        down = require_int(down, "resample(): down", low=1)
     elif sps_out is not None:
         if inp.signal is None and sps_in is None:
             raise ValueError("resample() requires sps_in with sps_out for array input.")
@@ -373,7 +368,3 @@ def _resample_periodic(
     logger.debug("Resampling one period by %s/%s (Fourier).", up, down)
     out = sp.signal.resample(arr, n * up // down, axis=-1)
     return out.astype(arr.dtype, copy=False)
-
-
-def _check_factor(factor: int, function_name: str) -> int:
-    return require_int(factor, f"{function_name}: factor", low=1)

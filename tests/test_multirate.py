@@ -177,6 +177,8 @@ class TestResample:
             multirate.resample(data, sps_in=2, sps_out=0.0)
         with pytest.raises(ValueError, match="offset"):
             multirate.decimate_to_symbol_rate(data, sps=2, offset=2)
+        with pytest.raises(TypeError, match="offset must be an integer"):
+            multirate.decimate_to_symbol_rate(data, sps=2, offset=1.0)
 
 
 def _tones(n: int, bins: list[int], phases: list[float]) -> np.ndarray:
