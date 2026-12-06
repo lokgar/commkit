@@ -31,11 +31,13 @@ The 2026-12-05 audit: high-severity numerical fixes across coding, equalization,
 
 ### Performance
 
-Measured on a laptop (Quadro T1000), not the reference machine.
+Ratios of new to 3.11.0 time on the reference machine (RTX 4070 Ti, Ryzen 7 7800X3D), from paired runs alternating the two versions.
 
-- CPU interpolation (`correct_sampling_clock_offset`, `interpolate_at`) computes each instant's taps once for all channels: 0.83 to 0.85 with two channels, 0.55 to 0.6 with four, unchanged with one (2^20 instants, bit-identical output).
-- The LLRs are now accurate at any `|x|` (below), at a CPU cost: general constellations 1.4 to 1.5 (max-log) and 1.05 to 1.15 (exact), uniform QAM 1.15 at 16-QAM and faster from 64-QAM; GPU unchanged.
-- CUDA launch wrappers are built once per specialization with per-device placeholders, and the IIR sections and transitions are cached on the device (an IIR call no longer uploads up to 260 KB).
+- The LLRs are now accurate at any `|x|` (below), at a cost. CPU: uniform QAM 1.24 (max-log) and 1.13 (exact) at 16-QAM, 0.73 and 1.08 at 64-QAM, 1.08 and 0.95 at 256-QAM; general constellations 1.28 to 1.31 (max-log), exact unchanged. GPU: general constellations 1.04 to 1.16, uniform QAM exact 1.05 to 1.09.
+- CPU interpolation (`correct_sampling_clock_offset`, `interpolate_at`) computes each instant's taps once for all the channels that share it: 0.87 with four channels, unchanged with one, but 1.05 to 1.10 with two on this CPU (0.83 on a laptop i7-10750H); 2^20 instants, bit-identical output.
+- Precision fixes that cost time: LDPC `SumProduct` on the CPU 1.24 (`log1p`/`expm1`, float64 check-node sums), turbo max-log on the CPU 1.12 (normalized BCJR metrics), `MengaliMorelli` blockwise 1.08 (CPU) and 1.10 (GPU), and `block_lms` with BPS 1.05 to 1.06 on the CPU and 1.12 to 1.39 on the GPU (float64 running sums of the BPS window and of the data-aided anchor).
+- `lms` with inline BPS: 0.80 on both devices.
+- CUDA launch wrappers are built once per specialization with per-device placeholders, and the IIR sections and transitions are cached on the device (an IIR call no longer uploads up to 260 KB; GPU IIR time within noise at the benchmark's size).
 - The pilot-phase plots fit their line on the device and copy only the drawn points.
 
 ### Fixed
