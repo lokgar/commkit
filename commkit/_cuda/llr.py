@@ -13,7 +13,9 @@ LLR_MAX_K = 16
 LLR_THREADS = 128
 
 
-def _llr_launch(cp: Any, kern: Any, n: int, k: int, head: tuple, tail: tuple) -> Any:
+def _llr_launch(
+    cp: Any, kern: Any, n: int, k: int, head: tuple[Any, ...], tail: tuple[Any, ...]
+) -> Any:
     """Launch an LLR kernel over ``n`` symbols; returns ``(n, k)`` float32.
 
     The kernel's arguments are ``head``, the output, ``n``, then ``tail``.
@@ -33,7 +35,7 @@ def _llr_launch(cp: Any, kern: Any, n: int, k: int, head: tuple, tail: tuple) ->
     return out
 
 
-def _llr_factory() -> Callable:
+def _llr_factory() -> Callable[..., Any]:
     """Wrapper factory for the bit-LLR kernel (``mapping._demap``).
 
     One thread per symbol walks the constellation and keeps the per-bit
@@ -84,7 +86,7 @@ def _llr_factory() -> Callable:
     return launch
 
 
-def _llr_separable_factory() -> Callable:
+def _llr_separable_factory() -> Callable[..., Any]:
     """Wrapper factory for the per-axis bit-LLR kernel (``mapping._demap``).
 
     The LLRs of a separable square lattice from the levels of each axis:
@@ -147,7 +149,7 @@ def _llr_separable_factory() -> Callable:
     return launch
 
 
-def _llr_separable_maxlog_factory() -> Callable:
+def _llr_separable_maxlog_factory() -> Callable[..., Any]:
     """Wrapper factory for the closed-form max-log LLR kernel (``mapping._demap``).
 
     Max-log LLRs of a uniform separable square lattice: per axis the snapped

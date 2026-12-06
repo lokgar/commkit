@@ -16,8 +16,8 @@
 //   MODE = MODE_GRID  : square-QAM O(1) nearest point by per-component
 //                       rounding onto the uniform level grid
 //                       lev_min + k * d_grid, k in [0, side-1].
-//   RETURN_ARGMIN     : additionally writes the index of the nearest point
-//                       (TABLE: table index m; GRID: re_idx * side + im_idx).
+//   RETURN_ARGMIN     : additionally writes the table index m of the nearest
+//                       point (TABLE only; the wrapper rejects it in GRID).
 //
 // Layout contract (enforced by the Python wrapper):
 //   x        (C, N) complex64, C-contiguous, time on the last axis
@@ -30,7 +30,10 @@
 // min(C, 65535)): the channels beyond the grid's z limit are walked in a
 // grid-stride loop; dynamic shared memory = M * sizeof(complex<float>) in
 // TABLE mode, 0 in GRID; N >= 1.
-// Arithmetic is FP32 throughout, matching the float32 metric of the xp path.
+// Arithmetic is FP32 throughout, matching the float32 metric of the CPU
+// kernels (recovery/_numba_loops.py): the search starts from point 0, so a
+// NaN symbol gives a NaN metric instead of a finite sentinel, and the grid
+// rounds half to even (rintf, as np.round).
 
 #include <cupy/complex.cuh>
 
@@ -72,12 +75,15 @@ __global__ void bps_min_d2(const complex<float>* __restrict__ x,
         const float re = xr.real();
         const float im = xr.imag();
 
-        float best = 3.402823466e+38f;  // FLT_MAX
+        float best;
         int best_m = 0;
 
         if (MODE == MODE_TABLE) {
+            const float dr0 = re - s_const[0].real();
+            const float di0 = im - s_const[0].imag();
+            best = fmaf(dr0, dr0, di0 * di0);
             // Warp-uniform m => shared-memory broadcast, no bank conflicts.
-            for (int m = 0; m < M; ++m) {
+            for (int m = 1; m < M; ++m) {
                 const float dr = re - s_const[m].real();
                 const float di = im - s_const[m].imag();
                 const float d2 = fmaf(dr, dr, di * di);
@@ -88,14 +94,11 @@ __global__ void bps_min_d2(const complex<float>* __restrict__ x,
             }
         } else {  // MODE_GRID
             const float hi = static_cast<float>(side - 1);
-            const float ri = fminf(fmaxf(roundf((re - lev_min) / d_grid), 0.0f), hi);
-            const float ii = fminf(fmaxf(roundf((im - lev_min) / d_grid), 0.0f), hi);
+            const float ri = fminf(fmaxf(rintf((re - lev_min) / d_grid), 0.0f), hi);
+            const float ii = fminf(fmaxf(rintf((im - lev_min) / d_grid), 0.0f), hi);
             const float dr = re - fmaf(ri, d_grid, lev_min);
             const float di = im - fmaf(ii, d_grid, lev_min);
             best = fmaf(dr, dr, di * di);
-            if (RETURN_ARGMIN) {
-                best_m = static_cast<int>(ri) * side + static_cast<int>(ii);
-            }
         }
 
         const long long out_idx = (static_cast<long long>(p) * C + c) * N + n;

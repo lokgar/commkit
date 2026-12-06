@@ -10,9 +10,16 @@
 //                  and the other axis's factor cancels from its LLR);
 //   llr_separable_maxlog
 //                  max-log LLRs of a uniform separable lattice in closed
-//                  form, 1 + 2k metrics per axis: the metric of the snapped
-//                  level against the better of the two levels just outside
-//                  its run of equal bits (see mapping/_demap.py).
+//                  form, 2k metrics per axis: the better metric of the two
+//                  levels just outside the nearest level's run of equal
+//                  bits (see mapping/_demap.py).
+//
+// Every metric is relative to the point r nearest to x (a constant that
+// cancels from each LLR) and factored so that no squared distance is formed:
+// -(|x - s|^2 - |x - r|^2) = Re[D conj(2 (x - r) - D)], D = s - r.  The metric
+// of r is exactly 0, so no LLR is -inf - (-inf), and the metrics grow as |x|
+// rather than |x|^2 (no float32 overflow or rounded-away LLRs for symbols far
+// outside the constellation).  The expressions are those of the Numba kernels.
 //
 // Per bit, the LLR is the max over the points whose bit is 0 minus the max
 // over those whose bit is 1 (max-log), or the difference of the log-sums of
@@ -70,30 +77,56 @@
 // t * stride falls in its own bank.
 __device__ __forceinline__ int llr_stride(const int k) { return k | 1; }
 
+// Metrics of the points relative to the point (rr, ri) nearest to x;
+// (tr, ti) = 2 (x - (rr, ri)).
 struct PointMetric {
     const complex<float>* pts;
     const float* log_pmf;
-    float xr;
-    float xi;
+    float rr;
+    float ri;
+    float tr;
+    float ti;
     float inv_s2;
 
     __device__ __forceinline__ float operator()(const int m) const {
+        const float lp = log_pmf[m];
+        if (lp == -LLR_INF) return -LLR_INF;
         const complex<float> s = pts[m];
-        const float dr = xr - s.real();
-        const float di = xi - s.imag();
-        return -(dr * dr + di * di) * inv_s2 + log_pmf[m];
+        const float dr = s.real() - rr;
+        const float di = s.imag() - ri;
+        return (dr * (tr - dr) + di * (ti - di)) * inv_s2 + lp;
     }
 };
 
+// Index of the level of a uniform ascending axis nearest to x, compared
+// through |x - level| (rounding keeps it ordered; squares could tie).
+__device__ __forceinline__ int nearest_level(const float x,
+                                             const float* __restrict__ lev,
+                                             const int L) {
+    if (L == 1) return 0;
+    // __float2int_rn saturates (no int64 wrap as on the CPU's cast).
+    int s = __float2int_rn((x - lev[0]) / (lev[1] - lev[0]));
+    s = min(max(s, 0), L - 1);
+    const float t = x - lev[s];
+    // Near a midpoint the rounded quotient can land one level off.
+    const int s2 = t > 0.0f ? s + 1 : s - 1;
+    if (s2 >= 0 && s2 < L && fabsf(x - lev[s2]) < fabsf(t)) s = s2;
+    return s;
+}
+
+// Metrics of the levels relative to the level lr nearest to x; t2 = 2 (x - lr).
 struct LevelMetric {
     const float* lev;
     const float* logp;
-    float x;
+    float lr;
+    float t2;
     float inv_s2;
 
     __device__ __forceinline__ float operator()(const int m) const {
-        const float d = x - lev[m];
-        return -(d * d) * inv_s2 + logp[m];
+        const float lp = logp[m];
+        if (lp == -LLR_INF) return -LLR_INF;
+        const float d = lev[m] - lr;
+        return d * (t2 - d) * inv_s2 + lp;
     }
 };
 
@@ -116,6 +149,7 @@ __device__ __forceinline__ void llrs_of(const Metric& met,
     }
     for (int m = 0; m < M; ++m) {
         const float v = met(m);
+        if (v == -LLR_INF) continue;
         const int lab = labels[m];
 #pragma unroll
         for (int b = 0; b < LLR_MAX_K; ++b) {
@@ -158,6 +192,7 @@ __device__ __forceinline__ void llrs_of(const Metric& met,
     }
     for (int m = 0; m < M; ++m) {
         const float v = met(m);
+        if (v == -LLR_INF) continue;
         const float e = __expf(v - peak);
         const int lab = labels[m];
 #pragma unroll
@@ -174,9 +209,15 @@ __device__ __forceinline__ void llrs_of(const Metric& met,
 #pragma unroll
     for (int b = 0; b < LLR_MAX_K; ++b) {
         if (b < kb) {
-            // log of each half-sum, relative to the peak.
-            const float l0 = logf(s0[b]) + (((weak0 >> b) & 1u) ? p0[b] - peak : 0.0f);
-            const float l1 = logf(s1[b]) + (((weak1 >> b) & 1u) ? p1[b] - peak : 0.0f);
+            // log of each half-sum, relative to the peak (-inf if half has no support).
+            const float l0 =
+                (p0[b] == -LLR_INF)
+                    ? -LLR_INF
+                    : logf(s0[b]) + (((weak0 >> b) & 1u) ? p0[b] - peak : 0.0f);
+            const float l1 =
+                (p1[b] == -LLR_INF)
+                    ? -LLR_INF
+                    : logf(s1[b]) + (((weak1 >> b) & 1u) ? p1[b] - peak : 0.0f);
             dst[pos ? pos[b] : b] = l0 - l1;
         }
     }
@@ -213,7 +254,24 @@ extern "C" __global__ void llr(const complex<float>* __restrict__ x,
          base += static_cast<long long>(gridDim.x) * blockDim.x) {
         const long long i = base + threadIdx.x;
         if (i < n) {
-            const PointMetric met{pts, log_pmf, x[i].real(), x[i].imag(), inv_s2};
+            const float xr = x[i].real();
+            const float xi = x[i].imag();
+            int r = 0;
+            float best = LLR_INF;
+            for (int m = 0; m < M; ++m) {
+                const complex<float> s = pts[m];
+                const float dr = xr - s.real();
+                const float di = xi - s.imag();
+                const float d2 = dr * dr + di * di;
+                if (d2 < best) {
+                    best = d2;
+                    r = m;
+                }
+            }
+            const complex<float> pr = pts[r];
+            const PointMetric met{pts, log_pmf, pr.real(), pr.imag(),
+                                  2.0f * (xr - pr.real()), 2.0f * (xi - pr.imag()),
+                                  inv_s2};
             llrs_of(met, M, labels, k, nullptr, exact, row);
         }
         __syncthreads();
@@ -247,9 +305,13 @@ extern "C" __global__ void llr_separable(const complex<float>* __restrict__ x,
         const long long i = base + threadIdx.x;
         if (i < n) {
             const complex<float> xi = x[i];
-            const LevelMetric met_re{lev_re, logp_re, xi.real(), inv_s2};
+            const float lr_re = lev_re[nearest_level(xi.real(), lev_re, L_re)];
+            const LevelMetric met_re{lev_re, logp_re, lr_re,
+                                     2.0f * (xi.real() - lr_re), inv_s2};
             llrs_of(met_re, L_re, lab_re, k_re, pos_re, exact, row);
-            const LevelMetric met_im{lev_im, logp_im, xi.imag(), inv_s2};
+            const float lr_im = lev_im[nearest_level(xi.imag(), lev_im, L_im)];
+            const LevelMetric met_im{lev_im, logp_im, lr_im,
+                                     2.0f * (xi.imag() - lr_im), inv_s2};
             llrs_of(met_im, L_im, lab_im, k_im, pos_im, exact, row);
         }
         __syncthreads();
@@ -258,7 +320,9 @@ extern "C" __global__ void llr_separable(const complex<float>* __restrict__ x,
     }
 }
 
-// Closed-form max-log LLRs of one axis's bits into row[pos[b]].
+// Closed-form max-log LLRs of one axis's bits into row[pos[b]]: the nearest
+// level's metric is 0, so each LLR is the better metric of the two levels just
+// outside its run of equal bits, signed by the bit.
 __device__ __forceinline__ void axis_maxlog(const float x,
                                             const float* __restrict__ lev,
                                             const int* __restrict__ lab,
@@ -269,35 +333,23 @@ __device__ __forceinline__ void axis_maxlog(const float x,
                                             const int kb,
                                             const float inv_s2,
                                             float* row) {
-    int s = __float2int_rn((x - lev[0]) / (lev[1] - lev[0]));
-    s = min(max(s, 0), L - 1);
-    float t = x - lev[s];
-    // Near a midpoint the rounded quotient can land one level off: keep the
-    // nearer of s and its neighbor towards x.
-    const int s2 = t > 0.0f ? s + 1 : s - 1;
-    if (s2 >= 0 && s2 < L) {
-        const float t2 = x - lev[s2];
-        if (t2 * t2 < t * t) {
-            s = s2;
-            t = t2;
-        }
-    }
-    const float m_own = -(t * t) * inv_s2;
+    const int s = nearest_level(x, lev, L);
+    const float t2 = 2.0f * (x - lev[s]);
     const int label = lab[s];
     for (int b = 0; b < kb; ++b) {
         float m_other = -LLR_INF;
         int j = lo[b * L + s];
         if (j >= 0) {
-            t = x - lev[j];
-            m_other = fmaxf(m_other, -(t * t) * inv_s2);
+            const float d = lev[j] - lev[s];
+            m_other = fmaxf(m_other, d * (t2 - d) * inv_s2);
         }
         j = hi[b * L + s];
         if (j >= 0) {
-            t = x - lev[j];
-            m_other = fmaxf(m_other, -(t * t) * inv_s2);
+            const float d = lev[j] - lev[s];
+            m_other = fmaxf(m_other, d * (t2 - d) * inv_s2);
         }
         const bool one = (label >> (kb - 1 - b)) & 1;
-        row[pos[b]] = one ? m_other - m_own : m_own - m_other;
+        row[pos[b]] = one ? m_other : -m_other;
     }
 }
 

@@ -87,9 +87,10 @@ __device__ __forceinline__ void interp_taps(const R mu, R* h) {
 template <typename T, typename R, int HALF>
 __device__ __forceinline__ T interp_apply(const T* __restrict__ row, const long long n,
                                           const long long i, const R* h) {
+    if (i < -HALF || i >= n + HALF - 1) return interp_value<T, R>::make(R(0), R(0));
     R re = R(0), im = R(0);
     const long long first = i + 1 - HALF;
-    if (first >= 0 && i + HALF < n) {
+    if (first >= 0 && first <= n - 2 * HALF) {
 #pragma unroll
         for (int t = 0; t < 2 * HALF; ++t)
             interp_value<T, R>::add(re, im, row[first + t], h[t]);
@@ -111,7 +112,7 @@ __device__ __forceinline__ void interp_split(const double p, long long& i, R& mu
     i = static_cast<long long>(whole);
     mu = static_cast<R>(p - whole);
     if (mu >= R(1)) {
-        i += 1;
+        if (i < 0x7fffffffffffffffLL) i += 1;
         mu = R(0);
     }
 }
@@ -132,7 +133,7 @@ __global__ void interpolate(const T* __restrict__ x, T* __restrict__ y,
         i = base[m];
         mu = frac[m];
         if (mu >= R(1)) {
-            i += 1;
+            if (i < 0x7fffffffffffffffLL) i += 1;
             mu = R(0);
         }
         interp_taps<R, HALF>(mu, h);

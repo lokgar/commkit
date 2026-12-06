@@ -36,10 +36,13 @@
 #define LDPC_THREADS 256
 #define PHI_MIN 1e-7f
 #define PHI_MAX 30.0f
+#define LLR_MAX 1000.0f
 
+// -log tanh(x / 2) as log1p(2 / expm1(x)): tanhf(x / 2) rounds to 1 from
+// x = 17.6 on, where this form keeps the tail 2 e^-x.
 __device__ __forceinline__ float phi(float x) {
     x = fminf(fmaxf(x, PHI_MIN), PHI_MAX);
-    return -logf(tanhf(0.5f * x));
+    return log1pf(2.0f / expm1f(x));
 }
 
 __device__ __forceinline__ void min_sum_row(float* a, float* r, const int* cols,
@@ -59,41 +62,52 @@ __device__ __forceinline__ void min_sum_row(float* a, float* r, const int* cols,
             min2 = mag;
         }
     }
-    const float m1 = fmaxf(__fsub_rn(__fmul_rn(scale, min1), offset), 0.0f);
-    const float m2 = fmaxf(__fsub_rn(__fmul_rn(scale, min2), offset), 0.0f);
+    const float m1 =
+        fminf(fmaxf(__fsub_rn(__fmul_rn(scale, min1), offset), 0.0f), LLR_MAX);
+    const float m2 =
+        fminf(fmaxf(__fsub_rn(__fmul_rn(scale, min2), offset), 0.0f), LLR_MAX);
     for (int e = e0; e < e1; ++e) {
         const int c = cols[e];
         const float q = __fsub_rn(a[c], r[e]);
         const float mag = (e == idx) ? m2 : m1;
         const float rn = (neg ^ (q < 0.0f)) ? -mag : mag;
-        a[c] = __fadd_rn(q, rn);
+        const float v = __fadd_rn(q, rn);
+        a[c] = fminf(fmaxf(v, -LLR_MAX), LLR_MAX);
         r[e] = rn;
     }
 }
 
 __device__ __forceinline__ void sum_product_row(float* a, float* r,
                                                 const int* cols, int e0, int e1) {
-    float total = 0.0f;
+    // The sum in double: total - phi(|q|) of a weak edge among strong ones
+    // would cancel in float32.
+    double total = 0.0;
     int neg = 0;
     for (int e = e0; e < e1; ++e) {
         const float q = __fsub_rn(a[cols[e]], r[e]);
         neg ^= (q < 0.0f);
-        total = __fadd_rn(total, phi(fabsf(q)));
+        total += static_cast<double>(phi(fabsf(q)));
     }
     for (int e = e0; e < e1; ++e) {
         const int c = cols[e];
         const float q = __fsub_rn(a[c], r[e]);
-        const float mag = phi(__fsub_rn(total, phi(fabsf(q))));
+        const float mag =
+            phi(static_cast<float>(total - static_cast<double>(phi(fabsf(q)))));
         const float rn = (neg ^ (q < 0.0f)) ? -mag : mag;
         a[c] = __fadd_rn(q, rn);
         r[e] = rn;
     }
 }
 
-// True in every thread when all checks of the codeword are satisfied.
+// True in every thread when a is all-finite and all checks are satisfied.
 __device__ __forceinline__ bool satisfied(const float* a, const int* row_ptr,
-                                          const int* cols, int m) {
+                                          const int* cols, int m, int N) {
     int bad = 0;
+    for (int j = threadIdx.x; j < N; j += blockDim.x) {
+        if (!isfinite(a[j])) {
+            bad = 1;
+        }
+    }
     for (int row = threadIdx.x; row < m; row += blockDim.x) {
         int parity = 0;
         for (int e = row_ptr[row]; e < row_ptr[row + 1]; ++e) {
@@ -129,7 +143,7 @@ __global__ void ldpc_layered(float* __restrict__ app,
     __syncthreads();
 
     int it = 0;
-    bool ok = early_stop && satisfied(a, row_ptr, cols, m);
+    bool ok = early_stop && satisfied(a, row_ptr, cols, m, N);
     while (!ok && it < max_iterations) {
         for (int layer = 0; layer < num_layers; ++layer) {
             const int end = layer_ptr[layer + 1];
@@ -146,11 +160,11 @@ __global__ void ldpc_layered(float* __restrict__ app,
         }
         ++it;
         if (early_stop) {
-            ok = satisfied(a, row_ptr, cols, m);
+            ok = satisfied(a, row_ptr, cols, m, N);
         }
     }
     if (!early_stop) {
-        ok = satisfied(a, row_ptr, cols, m);
+        ok = satisfied(a, row_ptr, cols, m, N);
     }
     if (threadIdx.x == 0) {
         iters[b] = it;

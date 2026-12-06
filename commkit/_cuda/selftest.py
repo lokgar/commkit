@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 
-def _selftest_scale_factory(dtype: str = "float32") -> Callable:
+def _selftest_scale_factory(dtype: str = "float32") -> Callable[..., Any]:
     """Wrapper factory for the infrastructure self-test kernel.
 
     Exercises the whole path of compiling, specializing and launching; no

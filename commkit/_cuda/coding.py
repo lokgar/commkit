@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 
-def _ldpc_layered_factory(sum_product: bool = False) -> Callable:
+def _ldpc_layered_factory(sum_product: bool = False) -> Callable[..., Any]:
     """Wrapper factory for the layered LDPC decoder (``coding.ldpc``).
 
     One thread block per codeword (see ``ldpc.cu``); ``sum_product``
@@ -69,7 +69,7 @@ def _ldpc_layered_factory(sum_product: bool = False) -> Callable:
     return launch
 
 
-def _algebraic_correct_factory() -> Callable:
+def _algebraic_correct_factory() -> Callable[..., Any]:
     """Wrapper factory for the BCH / Reed-Solomon decoder (``coding.algebraic``).
 
     One thread per codeword (see ``algebraic.cu``).  The launch corrects

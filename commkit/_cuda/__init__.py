@@ -14,10 +14,12 @@ registry.
 
 Importing this package (or ``commkit``) never touches NVRTC: kernel sources
 are read and compiled on the first ``get_kernel()`` call for a given
-specialization and cached in-process afterwards.  Cross-process reuse comes
+specialization and cached in-process afterwards, and each wrapper is built
+once per specialization.  Cross-process reuse comes
 from CuPy's on-disk kernel cache (``~/.cupy/kernel_cache``).
 """
 
+import functools
 from collections.abc import Callable
 from typing import Any
 
@@ -32,7 +34,7 @@ from .llr import (
 from .selftest import _selftest_scale_factory
 
 
-def get_kernel(name: str, **spec: Any) -> Callable:
+def get_kernel(name: str, **spec: Any) -> Callable[..., Any]:
     """Return a launchable kernel wrapper.
 
     Parameters
@@ -57,16 +59,26 @@ def get_kernel(name: str, **spec: Any) -> Callable:
     ValueError
         If ``spec`` is not a valid specialization of the kernel.
     """
-    factory = _KERNEL_FACTORIES.get(name)
-    if factory is None:
+    if name not in _KERNEL_FACTORIES:
         raise KeyError(
             f"Unknown CUDA kernel {name!r}; registered: {sorted(_KERNEL_FACTORIES)}"
         )
-    return factory(**spec)
+    return _wrapper(name, tuple(sorted(spec.items())))
+
+
+@functools.cache
+def _wrapper(name: str, spec: tuple[tuple[str, Any], ...]) -> Callable[..., Any]:
+    """The wrapper of ``get_kernel(name, **dict(spec))``, built once.
+
+    Wrappers hold no device state of their own (CuPy loads a compiled kernel
+    on each device it runs on, and placeholders come from
+    :func:`.compiler.null` per device), so one serves every device.
+    """
+    return _KERNEL_FACTORIES[name](**dict(spec))
 
 
 #: Kernel name -> wrapper factory.
-_KERNEL_FACTORIES: dict[str, Callable[..., Callable]] = {
+_KERNEL_FACTORIES: dict[str, Callable[..., Callable[..., Any]]] = {
     "selftest_scale": _selftest_scale_factory,
     "bps_min_d2": _bps_min_d2_factory,
     "cs_block": _cs_block_factory,

@@ -21,6 +21,9 @@ A body is capturable only if it reads and writes fixed buffers: a replay
 repeats the captured addresses, so per-call inputs are staged into those
 buffers outside the graph, or read at an offset the body takes from a
 device buffer and advances itself (the block equalizers' block index).
+Temporaries the body allocates during the capture are held until the runner
+drops its graphs: freed back to CuPy's pool, their blocks would go to later
+allocations that every replay then overwrites.
 """
 
 from __future__ import annotations
@@ -64,7 +67,11 @@ class GraphRunner:
         self.name = name
         self.enabled = enabled
         self._stream: Any = None
+        self._entered = False
         self._graphs: dict[Hashable, Any] = {}
+        # Per key, every allocation made while capturing it (see the module
+        # docstring): kept from the pool for as long as the graph replays.
+        self._held: dict[Hashable, list[Any]] = {}
         self._warmed: set[Hashable] = set()
         if enabled:
             self._stream = _stream()
@@ -77,13 +84,24 @@ class GraphRunner:
             ready.record()  # on the caller's stream
             self._stream.wait_event(ready)
             self._stream.__enter__()
+        self._entered = True
         return self
 
     def __exit__(self, *exc: object) -> None:
-        if self._stream is not None:
-            self._stream.__exit__(*exc)
-            if exc[0] is None:
-                self._stream.synchronize()
+        try:
+            if self._stream is not None:
+                try:
+                    # Drain before leaving the stream so async buffers freed during
+                    # unwinding are never reused on the restored caller stream.
+                    if exc[0] is None:
+                        self._stream.synchronize()
+                    else:
+                        with contextlib.suppress(Exception):
+                            self._stream.synchronize()
+                finally:
+                    self._stream.__exit__(*exc)
+        finally:
+            self._entered = False
 
     def run(self, key: Hashable, body: Callable[[], Any]) -> Any:
         """Run ``body()`` for ``key``; ``None`` or ``False`` runs it eagerly.
@@ -92,28 +110,49 @@ class GraphRunner:
         """
         if not self.enabled or key is None or key is False:
             return body()
+        if not self._entered:
+            raise RuntimeError(
+                f"{self.name}: GraphRunner must be entered with a 'with' statement"
+            )
         if key in self._graphs:
             self._graphs[key].launch()
             return None
         if key not in self._warmed:
             self._warmed.add(key)
             return body()
+        import cupy as cp
+
+        allocate = cp.cuda.get_allocator()
+        held: list[Any] = []
+
+        def hold(size: int) -> Any:
+            memory = allocate(size)
+            held.append(memory)
+            return memory
+
         self._stream.begin_capture()
         try:
-            out = body()
+            with cp.cuda.using_allocator(hold):
+                out = body()
             graph = self._stream.end_capture()
-        except BaseException as exc:
+        except Exception as exc:
             with contextlib.suppress(Exception):
                 self._stream.end_capture()
             raise RuntimeError(
                 f"{self.name}: CUDA-graph capture failed; the captured body must "
                 "only launch work on fixed buffers"
             ) from exc
+        except BaseException:
+            with contextlib.suppress(Exception):
+                self._stream.end_capture()
+            raise
         self._graphs[key] = graph
+        self._held[key] = held
         graph.launch()
         return out
 
     def disable(self) -> None:
         """Drop the captured graphs and run every later body eagerly."""
         self._graphs.clear()
+        self._held.clear()
         self.enabled = False
