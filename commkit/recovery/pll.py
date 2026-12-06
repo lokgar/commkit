@@ -7,7 +7,7 @@ import numpy as np
 from .._array import require_finite
 from ..backend import ArrayType, dispatch, to_device
 from ..mapping._lattice import square_grid
-from ..math import normalize
+from ..math import _blind_gain
 from ._common import _Context, _numba, _resolve_pll_gains
 from .corrections import (
     _HISTORY_SPAN,
@@ -121,14 +121,19 @@ def _pll(symbols: ArrayType, method: PLL, ctx: _Context) -> CarrierPhaseEstimate
     symbols, xp, _ = dispatch(symbols)
     C, N = symbols.shape
 
-    # Normalize to unit average power so the effective loop gain is mu regardless
-    # of input amplitude.  The error signal is e[n] = Im(y[n]*d_hat*), which
-    # scales with signal amplitude; without this, the effective gain is mu*A
-    # (where A is the RMS amplitude), making loop bandwidth input-dependent.
-    symbols = normalize(symbols, mode="average_power", axis=-1)
+    # Put the symbols on the constellation's scale for the decisions, with
+    # both at unit power so that the effective loop gain is mu whatever the
+    # input amplitude and the constellation's power: the error
+    # e[n] = Im(y[n]*d_hat*) scales with both.  The blind moment gain ignores
+    # the phase and, unlike a power normalization, does not count the noise
+    # as signal.
+    unit = float(np.sqrt(constellation.power()))
+    symbols = symbols / (
+        _blind_gain(symbols, xp, constellation._kurtosis, constellation.power()) * unit
+    )
 
     # Constellation on CPU (decisions are scalar operations in the loop)
-    const_np = np.asarray(constellation.points, dtype=np.complex128)
+    const_np = np.asarray(constellation.points, dtype=np.complex128) / unit
     const_r = const_np.real.copy()
     const_i = const_np.imag.copy()
 
@@ -140,6 +145,7 @@ def _pll(symbols: ArrayType, method: PLL, ctx: _Context) -> CarrierPhaseEstimate
     _is_sq_qam = grid is not None
     if grid is not None:
         _lev_min, _d_grid, _side, _ = grid
+        _lev_min, _d_grid = _lev_min / unit, _d_grid / unit
         _levels = _lev_min + np.arange(_side) * _d_grid
     else:
         _lev_min, _d_grid, _side = 0.0, 1.0, 0

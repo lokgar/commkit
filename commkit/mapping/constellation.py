@@ -438,6 +438,13 @@ class Constellation:
         return np.complex64 if self.is_complex else np.float32
 
     @cached_property
+    def _kurtosis(self) -> float:
+        """``E|s|^4 / E^2|s|^2`` under the pmf, for the blind moment gain."""
+        p = np.abs(self.points) ** 2
+        w = np.full(p.size, 1.0 / p.size) if self.pmf is None else self.pmf
+        return float(w @ p**2 / (w @ p) ** 2)
+
+    @cached_property
     def _square_grid(self) -> tuple[float, float, int, np.ndarray] | None:
         """Cache of :func:`._lattice.find_square_grid`."""
         return find_square_grid(self)

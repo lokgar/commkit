@@ -226,8 +226,9 @@ def _vv_block_phase(
         mag = xp.abs(blocks_c)
         blocks_c = blocks_c / xp.maximum(mag, 1e-15 * xp.max(mag))
     else:
-        # Unit average power per channel, as BPS and the PLL: joint channels
-        # then weigh equally instead of by their amplitude^M.
+        # Unit average power per channel, a weight and not a scale (nothing is
+        # compared with the constellation): joint channels then weigh equally
+        # instead of by their amplitude^M.
         power = xp.mean(xp.abs(blocks_c) ** 2, axis=(-2, -1), keepdims=True)
         blocks_c = blocks_c / xp.sqrt(xp.maximum(power, 1e-30))
 

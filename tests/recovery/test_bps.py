@@ -261,3 +261,58 @@ def test_complex128_keeps_the_lattice_in_double(xp) -> None:
     metrics = to_numpy(_bps_metrics(s, phasors, c, 64, 8))
     assert metrics.dtype == np.float64
     assert float(metrics[..., 0].max()) < 1e-24
+
+
+class TestScale:
+    """BPS compares the symbols with the constellation on its scale, which it
+    finds blindly from the moments of the symbols."""
+
+    @staticmethod
+    def _noisy_qam16(xp, esn0_db: float = 8.0, phase: float = 0.2):
+        rng = np.random.default_rng(5)
+        pts = np.asarray(Constellation.qam(16).points)
+        s = pts[rng.integers(0, 16, 2**16)]
+        sigma = np.sqrt(10 ** (-esn0_db / 10) / 2)
+        n = sigma * (rng.normal(size=s.size) + 1j * rng.normal(size=s.size))
+        return xp.asarray((s * np.exp(1j * phase) + n).astype(np.complex64))
+
+    def _phase_error(self, r, constellation) -> float:
+        est = recovery.estimate_carrier_phase(
+            r, recovery.BPS(test_phases=64, block_size=64), constellation=constellation
+        )
+        # Modulo the 4-fold symmetry: the accuracy of each block, which the
+        # scale sets, apart from the slips of the unwrapping at 8 dB.
+        err = np.angle(np.exp(4j * (to_numpy(est.value) - 0.2))) / 4
+        return float(np.sqrt(np.mean(err**2)))
+
+    def test_noise_is_not_counted_as_signal(self, xp, monkeypatch):
+        """16-QAM at Es/N0 = 8 dB, 2^16 symbols: 0.128 rad RMS (7.4 degrees)
+        measured on the constellation's scale; a power normalization, which
+        shrinks the symbols by 1/sqrt(1 + 1/SNR) = -0.64 dB, gives 0.147 rad
+        (8.4 degrees).  Over 1024 blocks the RMS varies by about 2 %, so
+        0.138 separates the two."""
+        r = self._noisy_qam16(xp)
+        c = Constellation.qam(16)
+        assert self._phase_error(r, c) < 0.138
+
+        from commkit.recovery import bps
+
+        def power_gain(x, xp_, kurtosis, power, dtype=None):
+            m2 = xp_.mean(xp_.abs(x) ** 2, axis=-1, keepdims=True)
+            return xp_.sqrt(m2 / power).astype(x.real.dtype)
+
+        monkeypatch.setattr(bps, "_blind_gain", power_gain)
+        assert self._phase_error(r, c) > 0.138
+
+    def test_any_scale_of_symbols_or_constellation(self, xp):
+        """The same phases for symbols 37 times larger, and for a
+        constellation at power 9 (a power normalization compared unit-power
+        symbols with it)."""
+        r = self._noisy_qam16(xp, esn0_db=14.0)
+        c = Constellation.qam(16)
+        big = Constellation(points=3 * np.asarray(c.points), bit_labels=c.bit_labels)
+        bps = recovery.BPS(test_phases=64, block_size=64)
+        ref = to_numpy(recovery.estimate_carrier_phase(r, bps, constellation=c).value)
+        for x, cc in ((r * 37, c), (r, big)):
+            phi = recovery.estimate_carrier_phase(x, bps, constellation=cc).value
+            np.testing.assert_allclose(to_numpy(phi), ref, atol=1e-6)

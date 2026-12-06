@@ -15,7 +15,7 @@ from ..core._signal_input import SignalInput, require_value
 from ..core.signal import Signal
 from ..logger import logger
 from ..mapping import Constellation
-from ..math import rms
+from ..math import _blind_gain, _data_aided_gain, rms
 from ..smoothing import smooth_density_2d
 from .theme import (
     _background,
@@ -185,7 +185,14 @@ def plot_constellation(
     ax : matplotlib.axes.Axes, optional
         Axes to draw on; ``None`` creates a figure.
     overlay_ideal : bool, default False
-        Overlay the constellation's points, scaled to the samples' RMS.
+        Overlay the constellation's points ``p`` at ``g·p``, with ``g`` the
+        gain of the samples on the constellation's scale (as
+        :func:`~commkit.equalization.estimate_gain`): data-aided against a
+        Signal's ``reference.symbols`` when they pair with the samples, the
+        blind moment estimate otherwise.  Both are unbiased at any SNR, so
+        the points sit on the cluster centres; a scaling to the samples' RMS
+        would count the noise as signal and put them ``sqrt(1 + 1/SNR)``
+        outside.
     overlay_reference : bool, default False
         Overlay a Signal's ``reference.symbols`` as given.
     constellation : Constellation, optional
@@ -258,24 +265,6 @@ def plot_constellation(
 
         ax.imshow(_density_image(h), **imshow_kwargs)
 
-        # Overlay the constellation, scaled from its unit average power (under
-        # its pmf) to the row' RMS.
-        if overlay_ideal and constellation is not None:
-            const = np.asarray(constellation.points).astype(np.complex128)
-            const_rms = float(np.sqrt(constellation.power()))
-            if const_rms > 0:
-                const = const * (signal_rms / const_rms)
-            ax.scatter(
-                const.real,
-                const.imag,
-                c=_foreground(),
-                edgecolors=_background(),
-                linewidths=_line_width(0.75),
-                s=_marker_area(0.9),
-                zorder=10,
-                marker="o",
-            )
-
         # Add center lines
         ax.grid(False)
         ax.axhline(0, color=_foreground(), alpha=0.4, zorder=0)
@@ -290,6 +279,32 @@ def plot_constellation(
         ax.set_ylim(-limit, limit)
 
     result = _draw_channels(x, ax, title, draw, panel=_square_figsize())
+
+    if overlay_ideal:
+        assert result is not None and constellation is not None
+        x2 = x[None] if x.ndim == 1 else x
+        ref = inp.reference_symbols()
+        if ref is not None and ref.shape[-1] == x2.shape[-1]:
+            ref2 = xp.asarray(to_device(ref, "cpu" if xp is np else "gpu"))
+            ref2 = xp.broadcast_to(ref2, x2.shape) if ref2.ndim == 1 else ref2
+            gain = _data_aided_gain(x2, ref2, xp, dtype=xp.float64)
+        else:
+            gain = _blind_gain(
+                x2, xp, constellation._kurtosis, constellation.power(), dtype=xp.float64
+            )
+        gains = to_device(gain[:, 0], "cpu")
+        points = np.asarray(constellation.points).astype(np.complex128)
+        for axis, g in zip(np.asarray(result[1]).flat, gains, strict=False):
+            axis.scatter(
+                (g * points).real,
+                (g * points).imag,
+                c=_foreground(),
+                edgecolors=_background(),
+                linewidths=_line_width(0.75),
+                s=_marker_area(0.9),
+                zorder=10,
+                marker="o",
+            )
 
     if overlay_reference:
         assert result is not None and ref_symbols is not None

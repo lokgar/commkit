@@ -27,7 +27,8 @@ from ..backend import ArrayType, dispatch, to_device
 from ..core._signal_input import S, SignalInput
 from ..core.signal import Signal
 from ..logger import logger
-from ..math import _data_aided_gain, _next_pow2
+from ..mapping import Constellation
+from ..math import _blind_gain, _data_aided_gain, _next_pow2
 from ._common import _build_padded_samples, _normalize_inputs
 
 __all__ = [
@@ -97,7 +98,12 @@ def correct_channel(
         ``(C, C, L)`` for MIMO, where ``[i, j]`` is the FIR from input ``j``
         to output ``i``.  Cast to the precision of ``samples``.
     noise_var : float, default 0.0
-        Noise variance ``σ²`` of the MMSE regularization; ``0.0`` gives ZF.
+        Noise variance ``σ² = E|n|²`` per sample of the MMSE regularization,
+        on the scale where the transmitted signal has its nominal power
+        (``E|x|² = Es / sps``, the constellation's scale): the regularization
+        assumes that power and does not measure it, so for samples ``a``
+        times larger pass ``σ²`` of the samples divided by ``a²``.  ``0.0``
+        gives ZF.
     center_tap : int, optional
         Index of lag 0 in an impulse response ``how``, in ``[0, L)``;
         ``None`` takes 0, a causal response (``rx = convolve(tx, h)[:N]``).
@@ -523,16 +529,16 @@ def estimate_channel(
 
 @dataclass(frozen=True, eq=False)
 class GainEstimate(_Record):
-    """The data-aided amplitude gain of symbols against a reference, from
-    :func:`estimate_gain`, removed by :func:`correct_gain`.
+    """The amplitude gain of symbols on a reference's or constellation's
+    scale, from :func:`estimate_gain`, removed by :func:`correct_gain`.
 
     The constructor takes the same fields.
 
     Attributes
     ----------
     value : ndarray
-        Gain ``g = |<r s*>| / <|s|^2>`` per channel, float64: 0-d for
-        ``(N,)`` input, ``(C,)`` for ``(C, N)``, on the input's device.
+        Gain ``g`` per channel, float64: 0-d for ``(N,)`` input, ``(C,)``
+        for ``(C, N)``, on the input's device.
     """
 
     value: ArrayType
@@ -542,29 +548,52 @@ def estimate_gain(
     symbols: ArrayType | Signal,
     reference: ArrayType | None = None,
     *,
+    blind: bool = False,
+    constellation: Constellation | None = None,
     num_skip_symbols: int = 0,
 ) -> GainEstimate:
-    """Measure the data-aided amplitude gain of symbols against a reference.
+    """Measure the amplitude gain of symbols against a reference or, blindly,
+    a constellation.
 
-    ``g = |<r s*>| / <|s|^2>`` per channel: the amplitude at which the
-    reference ``s`` appears in the received symbols ``r``.  AWGN is
-    uncorrelated with ``s``, so ``g`` is unbiased at any SNR, unlike the
-    gain of a power normalization, which counts the noise as signal and
-    shrinks the symbols by ``1/sqrt(1 + 1/SNR)``.  Only the magnitude is
-    measured: a rotation is left to carrier recovery.  It is the gain
-    :func:`~commkit.metrics.evm`, :func:`~commkit.metrics.snr`,
-    :func:`~commkit.metrics.noise_variance` and the information rates of a
-    Signal divide by.
+    The gain ``g`` per channel is the amplitude at which the transmitted
+    symbols appear in the received ones ``r``, so ``r / g`` is on the scale
+    of the reference (or the constellation).  Both estimates are unbiased at
+    any SNR, unlike the gain of a power normalization, which counts the
+    noise as signal and shrinks the symbols by ``1/sqrt(1 + 1/SNR)``, and
+    both measure only the magnitude: a rotation is left to carrier recovery.
+
+    * Data-aided (default): ``g = |<r s*>| / <|s|^2>`` against the reference
+      ``s``; AWGN is uncorrelated with ``s``.  It is the gain
+      :func:`~commkit.metrics.evm`, :func:`~commkit.metrics.snr`,
+      :func:`~commkit.metrics.noise_variance` and the information rates of a
+      Signal divide by.
+    * ``blind=True``: from the second and fourth moments of ``r`` (M2M4).
+      With Gaussian noise of kurtosis ``k_n`` (2 for complex symbols, 3 for
+      real ones) and the constellation's ``k = E|s|^4 / E^2|s|^2``, the
+      signal power is ``S = sqrt((k_n <|r|^2>^2 - <|r|^4>) / (k_n - k))``
+      and ``g = sqrt(S / E|s|^2)``.  It needs no decision and no phase, so
+      it holds before carrier recovery and under a frequency offset; it is
+      the gain BPS and the PLL put the symbols on the constellation with.
+      Its spread is about 0.06 dB at 0 dB SNR for 2^14 symbols of QAM, and
+      it assumes Gaussian noise.  A near-Gaussian constellation (shaped QAM
+      at middle entropies, ``k`` within 0.1 of ``k_n``) carries no moment
+      contrast and gets the power normalization's gain instead.
 
     Parameters
     ----------
     symbols : array_like or Signal
         Received symbols at one sample per symbol, ``(N,)`` or ``(C, N)``.  A
         Signal must be at one sample per symbol; its ``reference.symbols`` is
-        the default reference.
+        the default reference and its ``constellation`` the default
+        constellation.
     reference : array_like, optional
         Transmitted symbols, ``(N,)`` (shared by every channel) or the shape
-        of ``symbols``.  Required for arrays.
+        of ``symbols``.  Required for arrays unless ``blind=True``.
+    blind : bool, default False
+        Estimate from the moments of the symbols and the constellation
+        instead of the reference.
+    constellation : Constellation, optional
+        Constellation for ``blind=True``.  Defaults to the Signal's.
     num_skip_symbols : int, default 0
         Leading symbols left out of the estimate (for example equalizer
         training or convergence).
@@ -577,11 +606,12 @@ def estimate_gain(
     Raises
     ------
     ValueError
-        Without a reference for an array, on a shape mismatch, if
-        ``num_skip_symbols`` is negative or leaves no symbol, or for a frame
-        Signal or one not at one sample per symbol.
+        Without a reference (unless ``blind=True``) or with one and
+        ``blind=True``, without a constellation for ``blind=True``, on a
+        shape mismatch, if ``num_skip_symbols`` is negative or leaves no
+        symbol, or for a frame Signal or one not at one sample per symbol.
     TypeError
-        If ``num_skip_symbols`` is not an integer.
+        If ``num_skip_symbols`` is not an integer or ``blind`` not a bool.
 
     See Also
     --------
@@ -591,34 +621,58 @@ def estimate_gain(
     --------
     >>> y = correct_gain(y, estimate_gain(y, tx))
     >>> llrs = compute_llr(y, constellation=c, noise_var=noise_variance(y, tx))
+    >>> y = correct_gain(y, estimate_gain(y, blind=True, constellation=c))
     """
     name = "estimate_gain()"
     skip = require_int(num_skip_symbols, f"{name}: num_skip_symbols", low=0)
+    if not isinstance(blind, bool):
+        raise TypeError(f"{name}: blind must be a bool, got {type(blind).__name__}.")
     inp = SignalInput(symbols, name)
     y, xp, _ = dispatch(inp.symbols())
-    ref = inp.reference_symbols(reference, required=True)
     y2, was_1d = as_2d(y, name="symbols")
-    d2 = broadcast_channels(
-        to_device(ref, "cpu" if xp is np else "gpu"), y2.shape[0], xp, name="reference"
-    )
-    if d2.shape[-1] != y2.shape[-1]:
-        raise ValueError(
-            f"{name}: shape mismatch: symbols have {y2.shape[-1]} symbols, the "
-            f"reference {d2.shape[-1]}."
-        )
     if skip >= y2.shape[-1]:
         raise ValueError(
             f"{name}: num_skip_symbols={skip} leaves no symbol of {y2.shape[-1]}."
         )
-    y2, d2 = y2[:, skip:], d2[:, skip:]
-    g = _data_aided_gain(y2, d2, xp, dtype=xp.float64)[:, 0]
+    if blind:
+        if reference is not None:
+            raise ValueError(
+                f"{name}: blind=True estimates from the constellation; drop reference=."
+            )
+        c = inp.constellation(constellation, required=True, purpose=" for blind=True")
+        g = _blind_gain(y2[:, skip:], xp, c._kurtosis, c.power(), dtype=xp.float64)
+        g = g[:, 0]
+    else:
+        ref = inp.reference_symbols(reference)
+        if ref is None:
+            raise ValueError(
+                f"{name}: no reference symbols: pass reference=, use a Signal "
+                "with a reference, or blind=True."
+            )
+        d2 = broadcast_channels(
+            to_device(ref, "cpu" if xp is np else "gpu"),
+            y2.shape[0],
+            xp,
+            name="reference",
+        )
+        if d2.shape[-1] != y2.shape[-1]:
+            raise ValueError(
+                f"{name}: shape mismatch: symbols have {y2.shape[-1]} symbols, "
+                f"the reference {d2.shape[-1]}."
+            )
+        g = _data_aided_gain(y2[:, skip:], d2[:, skip:], xp, dtype=xp.float64)
+        g = g[:, 0]
     if logger.isEnabledFor(logging.INFO):
-        logger.info("estimate_gain: g = %s", np.round(to_device(g, "cpu"), 4).tolist())
+        logger.info(
+            "estimate_gain%s: g = %s",
+            " (blind)" if blind else "",
+            np.round(to_device(g, "cpu"), 4).tolist(),
+        )
     return GainEstimate(value=restore_1d(was_1d, g))
 
 
 def correct_gain(samples: S, how: GainEstimate) -> S:
-    """Divide samples by a data-aided gain, putting them on the reference's scale.
+    """Divide samples by a gain, onto the reference's or constellation's scale.
 
     Parameters
     ----------

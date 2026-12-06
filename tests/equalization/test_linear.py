@@ -488,6 +488,30 @@ class TestDataAidedGain:
         power_gain = np.sqrt(np.mean(np.abs(to_numpy(r)) ** 2, axis=-1))
         assert np.all(np.abs(power_gain / gains - 1.0) > bound)
 
+    def test_blind_gain_is_unbiased_under_any_phase(self, xp):
+        """``blind=True`` at Es/N0 = 0 dB, with the constant rotation and a
+        frequency offset of 1e-3 cycles per symbol on top: the moment (M2M4)
+        estimate ignores the phase.  Its relative spread on 1e5 symbols of
+        16-QAM is about 0.3 % (0.06 dB measured on 2^14), so the bound is 1.5 %;
+        the power normalization's 1.41 a fails it."""
+        from commkit.mapping import Constellation
+
+        gains = [0.37, 1.9]
+        c, _, _, r = self._received(xp, gains, 0.0)
+        ramp = xp.exp(2j * np.pi * 1e-3 * xp.arange(self.N)).astype(xp.complex64)
+        g = equalization.estimate_gain(r * ramp, blind=True, constellation=c).value
+        np.testing.assert_allclose(to_numpy(g) / gains, 1.0, atol=0.015)
+        with pytest.raises(ValueError, match="drop reference"):
+            equalization.estimate_gain(r, r, blind=True, constellation=c)
+        with pytest.raises(ValueError, match="constellation"):
+            equalization.estimate_gain(r, blind=True)
+        # A near-Gaussian (shaped) constellation has no moment contrast and
+        # gets the power normalization's gain, as documented.
+        shaped = Constellation.qam(64).shaped(entropy=4.5)
+        g = equalization.estimate_gain(r, blind=True, constellation=shaped).value
+        power = np.sqrt(np.mean(np.abs(to_numpy(r)) ** 2, axis=-1))
+        np.testing.assert_allclose(to_numpy(g), power, rtol=1e-6)
+
     def test_corrected_llrs_reach_the_oracle_gmi(self, xp):
         """LLRs of normalized symbols after ``correct_gain``, with
         ``noise_variance``, give the GMI of the oracle LLRs (true gain, true
