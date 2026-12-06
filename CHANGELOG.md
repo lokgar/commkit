@@ -4,6 +4,85 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+The 2026-12-05 audit: high-severity numerical fixes across coding, equalization, synchronization and mapping; a reference-aided `mi`; an optional symbol rate; scalar validation on every value object; strict typing everywhere; and sharper audits.
+
+### Changes that may need code updates
+
+- **`mi(symbols, reference)` is a reference-aided mismatched AIR**, `H(X) + mean log2 q(x_n | r_n)` with the transmitted symbols from the Signal or the new `reference` argument. The blind plug-in estimate is gone: it gave 3.03 bit/symbol on pure noise and 3.16 on a 90°-rotated 16-QAM. Values now fall to 0 without information, and stay below the true MI for a wrong `noise_var`.
+- **`Signal.backend` is `Signal.device`**, lowercase (`"cpu"`, `"gpu"`), as `device=` everywhere else.
+- **`Signal.symbol_rate` is optional** (`None` by default) for CW lasers and beat notes; `Signal.sps` is then `None`, and the functions that need a symbol rate raise naming it.
+- **`Signal` rejects a `reference` on another device or with another channel layout** than its samples.
+- **Cross 32-QAM and 128-QAM have new bit labels**: a quasi-Gray wing relabelling with nearest neighbours at most 2 bits apart (the old fold had 8 distance-3 and 16 distance-4 edges). Results that depend on the labels (BER, GMI, stored bits) change for these orders.
+- **`matched_filter` aligns even-length pulses** on tap `L // 2`: the symbol instants of `Rect` at even `sps` are at `offset=0` again (it gave 0.01 to 17 dB SNR there, the clean instant being one sample later).
+- **`Rect(rise_time > 0)` taps are symmetric** (ramps sampled at bin centres), so the filter has linear phase; the taps change.
+- **More `TypeError` for wrong types**, and **value objects reject `bool`, strings, NaN and infinity** for numbers: the pulses, `Fiber`, `Gardner`, `SpectralPeak`, `PLL`, `ViterbiViterbi`, `Chase` (non-`bool` `soft`), `TurboIterations`, `PilotTone`, `Tikhonov` and the linewidth methods; also `Constellation.shaped(nu, entropy)`, the dispersion taps' `bandwidth`, `demapper_exit_curve(esn0_db)`, `decimate_to_symbol_rate(offset)`, and `validate_array` of `None` or non-numeric data.
+- **`set_log_level` keeps propagation** to the root logger (so `caplog` and file handlers see commkit), and colours its output only on a terminal or in Jupyter.
+- **`Preamble.barker` raises for `root != 1`**, which it ignored.
+- **`plot_time_domain(max_points=None)` or `<= 0` draws every sample**; `max_points` caps all decimating plots at `max_points + 2` points.
+
+### Added
+
+- `QuadraticPhaseFit(search_band=5e9)`: the data-aided search for a carrier offset before the fit; the dispersion estimate held to 12 ps/nm up to 2.5 GHz of offset, where it failed from 100 MHz.
+- `TurboIterations(early_stop=True)`: turn the hard-decision-aided stop off. It no longer stops after the first iteration or returns stale parity LLRs.
+- `error_rate_curve(llr_method="maxlog" | "exact")`.
+- `SingleCarrierFrame.replace()`, `Signal.num_samples`; `SignalInput.<property>(required=False)`, `SignalInput.reference()` and `frame()` for user blocks.
+- Real `float32` PAM frames for IM/DD.
+- `save_npz` writes `format_version = 1`; `load_npz` reads older archives, refuses newer ones, and names a malformed archive's missing entry.
+
+### Performance
+
+Measured on a laptop (Quadro T1000), not the reference machine.
+
+- CPU interpolation (`correct_sampling_clock_offset`, `interpolate_at`) computes each instant's taps once for all channels: 0.83 to 0.85 with two channels, 0.55 to 0.6 with four, unchanged with one (2^20 instants, bit-identical output).
+- The LLRs are now accurate at any `|x|` (below), at a CPU cost: general constellations 1.4 to 1.5 (max-log) and 1.05 to 1.15 (exact), uniform QAM 1.15 at 16-QAM and faster from 64-QAM; GPU unchanged.
+- CUDA launch wrappers are built once per specialization with per-device placeholders, and the IIR sections and transitions are cached on the device (an IIR call no longer uploads up to 260 KB).
+- The pilot-phase plots fit their line on the device and copy only the drawn points.
+
+### Fixed
+
+- **Coding**:
+  - Layered LDPC `MinSum` clips its messages (CPU and GPU): it overflowed to NaN on `d_v >= 3` codes and reported all-zero bits as `valid=True` (7169 bit errors on `LDPCCode.pon()`); a non-finite LLR now fails the check.
+  - `SumProduct`'s `phi` uses `log1p(2 / expm1(x))` and sums in float64: `tanh` rounded to 1 from `x = 17.6` in float32.
+  - `Chase` soft output adds `±β` to the channel LLR as extrinsic information instead of replacing it (EXIT of Hamming(7,4) at `I_A = 0.8`: 0.854, was 0.098), and passes the LLR through when no test word is valid.
+  - `BCJR` normalizes the forward and backward metrics each step: generators with a zero LSB or MSB overflowed to infinity.
+- **Equalization**:
+  - `rls(..., state=)` continuation keeps `res2.signal` aligned with its reference (its SER was 0.76 from a shift of `num_taps // 2`).
+  - `block_lms` with MIMO input and shared 1-D training symbols read past the training buffer on the GPU.
+  - `correct_channel` inverts 2x2 responses in complex128 (NaN on near-singular complex64); `estimate_channel` handles `N == 1`; `estimate_gain` keeps float64; the inline BPS anchor no longer moves during training; `block_lms` continuation keeps its data-aided history and sums phases in float64; all-zero or real inputs raise instead of giving NaN.
+  - Pilots at `sps > 1` scale the reference instead of notching the pulse.
+  - `apply_taps(samples_prefix=)` with one tap took the whole prefix and delayed the output by a sample.
+  - `ClockToneScan` derotates each block's clock phase: for `sps = 3, 2.5, 1.5, 1.25` the blocks cancelled (3400 ps/nm came out between -8780 and +39711). One scan FFT instead of two.
+  - `correct_fiber_propagation(method="blocks")` sizes its overlap guard by the largest one-sided delay, which near the zero-dispersion wavelength (β3 ≠ 0) was half too small (error 6.5e-3, now 3.3e-4).
+  - `estimate_polarization(PolarizationTones(refine_tones=True))` finds the tone in the total power over the search band before refining; under a 1-bin offset it picked noise at a Dirichlet null.
+- **Synchronization and recovery**:
+  - `Gardner(method="power")` detects a flipped S-curve in its calibration (multi-ring QAM above a rolloff of about 0.55 locked half a symbol off), and its documentation states the operating range the right way round.
+  - `MthPower` interpolates zero-padded spectra with the generalized Candan-Jacobsen estimator (the default `nfft` broke the plain one, 30x worse than parabolic at 4x padding); the record is scaled by a power of two before `x**M`; `N == 1` raises.
+  - `resolve_channel_permutation(metric="phase_increment")` wraps the phase increments (it picked the wrong pairing near ±π).
+  - Block phase estimators and the blockwise frequency estimate centre blocks at `b·B + (B - 1)/2`: half a symbol late before.
+  - `peak_offset` falls back to the parabolic fit on non-positive neighbours (a sinc peak was pulled by over 0.3 samples) and searches the upsampled peak within `±dft_upsample`.
+  - `PilotTone`/`PilotTones`: median noise floor corrected by ln 2 (+1.59 dB bias), the window's ENBW in the noise bandwidth, a band too wide for the record raises, no overflow on noiseless input, channels aligned to the strongest before they are summed (unaligned, they could cancel).
+  - BPS uses the float64 square grid for complex128 input and chunks its metrics by `B · C`.
+  - `smooth_phase` filters a mirrored track (edge error 2.7x the interior, now 1.08x); cycle-slip sums are refreshed once per window (0.28 rad drift after 1e7 values on the CPU); `resolve_phase_ambiguity` handles real arrays; `ConstantPhase` keeps complex64.
+- **Mapping and metrics**:
+  - LLRs are computed relative to the nearest point, `D (2(x - r) - D)` with `D = s - r` (CPU and CUDA): no NaN or zero LLRs at large `|x|` (2.5e-7 of the largest LLR at `|x| = 3000`, was 4e-4 to 7e-4), no integer wrap above 1e19.
+  - Points with `pmf == 0` are left out of the LLRs (they flipped signs at high SNR).
+  - Real symbols on a complex non-separable constellation keep the imaginary parts of the points on the CPU, as on the GPU.
+  - `awgn_gmi` and `Constellation.pam(4, unipolar=True).shaped(nu=...)` handle zero-probability points.
+- **Core and I/O**: `Signal.clone()` keeps value objects read-only and copies only the mutable arrays; `Reference` with `info_bits is bits` and a rate-1 code survives `to()`, `head()` and `save_npz`; `SingleCarrierFrame` validates `get_structure_map(unit=)`; `SignalInput` validates scalar properties and compares `domain` case-insensitively; `str(sig)` and `frame` validation; `save_npz` checks its argument and matches `.npz` case-insensitively; value equality of `-0.0`, nested arrays and arrays on different GPUs.
+- **Signals and analysis**: `apply_sampling_jitter` keeps the instants in float64 (small negative jitters vanished in float32); `welch_psd` promotes integer ADC codes; `allan_deviation` removes the mean first; `add_pilot_tone` scales real tones by their actual power and raises for a DC or Nyquist tone without any; the dispersion band integral uses quadrature for small `|β2 L| W²`; the linewidth methods raise on short records and zero-width bins instead of returning NaN.
+- **CUDA**: `GraphRunner` holds every allocation made during a capture until it drops its graphs (a temporary freed to the pool during capture was overwritten by each replay); it synchronizes its stream on every exit and no longer wraps `KeyboardInterrupt`. `interpolate` checks its window without signed overflow (a NaN instant read out of bounds). `bps_min_d2` propagates NaN like the CPU and rounds with `rintf`; `bps_anchor` slides its window sum in float64 (1.8e-6 rad drift at 2^18 columns, now 1.6e-7) and checks `symmetry >= 1`. The lazy kernel and table caches are thread-safe (`functools.cache`).
+- **Plotting**: `plot_spectrogram` crops its time axis without copying it; the timing plots use the theme's reference line.
+
+### Development
+
+- Strict mypy on every module, plotting included (Numba kernel bodies exempt by name); `py.typed` consumers see the lazy top-level names and typed `Signal.frame` / `Reference.code`.
+- `coding` and the value objects no longer load `core`: `require_integer_sps` and `require_complex` moved to `_array`, `mapping` loads its `bits`/`llr` modules lazily. `tests/test_imports.py` checks the layering on the static import graph (no `coding -> core`, nothing imports `plotting`, no cycles).
+- The trellis and turbo kernels moved to `coding/_numba_trellis.py`; `sos_loop` to `filtering/_numba_loops.py`.
+- Simplifications: shared inline-CPR setup for `lms`/`rls`, `plot_filter_response` split into panels, `as_2d`/`restore_1d` at every SISO/MIMO promotion, dead helpers, parameters and shims removed.
+- Contract tests: builders for 12 more data functions (helpers included in the mutation and foreign-array checks), MIMO equalizer results, value-object scalar validation (83 cases), warnings allowed per row with a reason instead of globally.
+- `precision_trace` follows NumPy array functions and watches constructors and SciPy spectra; `transfer_trace` catches `tolist`, list uploads and copies inside library helpers, and lists scalar syncs. `TestDeviceReduction` covers every sample-rate plot.
+- `scripts/sanitize.sh` runs from any directory and covers DBP and `math`; benchmarks record into the running Python's directory and skip the Numba warm-up on smoke runs; `publish.yml` on `setup-uv@v5`; `bump-my-version` refuses a dirty tree.
+
 ## [3.11.0] - 2026-11-24
 
 Placement by role, one plot per estimate, value equality for every result, a public data-aided gain, and the review fixes of 3.10.1 and 3.10.2.
