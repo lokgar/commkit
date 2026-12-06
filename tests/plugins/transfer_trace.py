@@ -25,6 +25,7 @@ suite only).
 
 import collections
 import sys
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -71,7 +72,9 @@ _DOCUMENTED: dict[str, str] = {
     "core/signal.py::Signal.to": "explicit device move",
     "equalization/_block/_blind.py::_block_fdaf_blind": _HOST_VALUE + " (pilots)",
     "equalization/_block/_dd.py::_BlockBps.snapshot": _STATE,
-    "equalization/_block/_dd.py::block_lms": _STATE + " (cycle-slip buffers)",
+    "equalization/_block/_dd.py::_block_bps": _STATE + " (BPS distance history)",
+    "equalization/_block/_dd.py::_select_cuda_kernels": _STATE
+    + " (cycle-slip buffers)",
     "equalization/_block/_engine.py::_block_state": _STATE,
     "equalization/_block/_engine.py::_prepare_block": _HOST_VALUE
     + " (training symbols, pilot mask)",
@@ -131,8 +134,18 @@ def _record(kind: str, size: int, site: str, line: int) -> None:
     _LINES[key].add(line)
 
 
+_uninstall: list[Callable[[], None]] = []
+
+
 def pytest_configure(config: Any) -> None:
-    install(_TOOL, "commkit-transfer-trace", _record)
+    _uninstall.append(install(_TOOL, "commkit-transfer-trace", _record))
+
+
+def pytest_unconfigure(config: Any) -> None:
+    # Stop tracing before interpreter shutdown, where a CALL event reaching
+    # the callback after its module globals are cleared fails in excepthook.
+    while _uninstall:
+        _uninstall.pop()()
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:

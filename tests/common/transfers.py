@@ -78,6 +78,26 @@ def _site() -> tuple[str, int] | None:
 Recorder = Callable[[str, int, str, int], None]  # (kind, size, site, line)
 
 
+def _host_elements(seq: list[Any] | tuple[Any, ...], device_type: type) -> int | None:
+    """The number of host elements in a nested list or tuple, or ``None`` if
+    it holds a device array (CuPy stacking device arrays, not an upload).
+
+    Counted without ``np.size``, which would convert the device arrays.
+    """
+    total = 0
+    for item in seq:
+        if isinstance(item, device_type):
+            return None
+        if isinstance(item, list | tuple):
+            inner = _host_elements(item, device_type)
+            if inner is None:
+                return None
+            total += inner
+        else:
+            total += int(getattr(item, "size", 1))
+    return total
+
+
 def install(tool: int, name: str, record: Recorder) -> Callable[[], None]:
     """Trace copies under ``sys.monitoring`` tool ``tool``; return the
     function that stops tracing and frees the tool id."""
@@ -111,7 +131,9 @@ def install(tool: int, name: str, record: Recorder) -> Callable[[], None]:
             if isinstance(arg0, np.ndarray):
                 kind, size = "H2D", arg0.size
             elif isinstance(arg0, list | tuple):
-                kind, size = "H2D", int(np.size(arg0))
+                host = _host_elements(arg0, cp.ndarray)
+                if host is not None:
+                    kind, size = "H2D", host
         elif any(f is t for t in scalars) and isinstance(arg0, cp.ndarray):
             kind = "SYNC"
         if kind == "SYNC" or (kind and size >= MIN_SIZE):

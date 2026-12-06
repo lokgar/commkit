@@ -104,7 +104,9 @@ def _tag(out: Any, name: str) -> Any:
     if not isinstance(out, np.ndarray) or type(out) not in (np.ndarray, _Tagged):
         return out
     if out.dtype in _DOUBLE and out.size >= _MIN:
-        site = _site(4)
+        # Past _site, _tag and __array_ufunc__ / __array_function__; the extra
+        # _tag frame of a tuple result is the plugin's, which _site skips.
+        site = _site(3)
         if site:
             _HITS[f"PROMOTE {site} [{name} -> {out.dtype}]"] += 1
         return out.view(np.ndarray)
