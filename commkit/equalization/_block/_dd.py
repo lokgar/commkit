@@ -250,7 +250,9 @@ class _BlockBps:
         K = self.K
         combined = xp.concatenate([self.d2_hist, min_d2], axis=2)  # (P, C, K-1+B)
         # Window sums as differences of a float64 running sum: in float32
-        # the sum over a long block loses the window's own digits.
+        # the sum over a long block loses the window's own digits.  The
+        # differences themselves fit float32, which halves the copy argmin
+        # makes to reduce over the phase axis.
         cs_d2 = xp.concatenate(
             [
                 xp.zeros((P, C, 1), dtype=xp.float64),
@@ -258,7 +260,7 @@ class _BlockBps:
             ],
             axis=2,
         )  # (P, C, K+B)
-        win_sum = cs_d2[:, :, K:] - cs_d2[:, :, :-K]  # (P, C, B)
+        win_sum = (cs_d2[:, :, K:] - cs_d2[:, :, :-K]).astype(xp.float32)  # (P, C, B)
         if self.joint and C > 1:
             best_k = xp.argmin(win_sum.sum(axis=1), axis=0)  # (B,)
             phi_raw = xp.broadcast_to(self.angles[best_k][None, :], (C, B)).copy()
