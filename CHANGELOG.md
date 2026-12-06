@@ -4,6 +4,35 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+One reference scale, the constellation's: every block that relates samples to a constellation fits that scale itself and returns its data unrescaled, and blind metrics fit instead of deciding.
+
+### Changes that may need code updates
+
+- **`evm(blind=True)`, and the new blind `snr` and `noise_variance`, fit the gain and the noise by maximum likelihood** (the symbols as the constellation plus Gaussian noise) instead of measuring against the nearest point. The blind EVM now matches the data-aided one wherever the symbols show the constellation (uniform QAM and PSK from about −5 dB, shaped QAM near its operating point); the nearest-point reading was 1.7 dB (QPSK) to 6.3 dB (64-QAM) too optimistic at 0 dB. Where the clusters overlap too far for any blind estimate, a WARNING reports the fit's standard error and its likelihood margin over noise alone.
+- **No block rescales data by a measured power any more**; rescale explicitly with `math.normalize`. Removed: `decimate_to_symbol_rate(normalize=)` (it discarded the absolute scale by default and never returned the factor), `apply_taps(normalize=)` (pass `input_norm_factor=result.input_norm_factor` to apply frozen taps on the run's scale; without it the taps filter the samples as given), `correct_polarization(normalize=)` and `add_pilot_tone(renormalize=)` (use `math.normalize(x, mode="symbol_power", sps=sps, axis=-1)`). The adaptive equalizers' AGC stays, with its factor returned.
+- **Tone polarization estimates have unit-norm phasor columns**: `PolarizationEstimate` matrices are the channel's own inverse (unitary for a lossless channel) instead of carrying the inverse tone amplitude, ×4.5 at a −10 dB pilot and ×14 at −20 dB. `correct_polarization` output is in the input's units without a rescaling, and `PolarizationEstimate.matrix` seeds a butterfly equalizer at the right scale.
+- **BPS and the decision-directed PLL put symbols on the constellation's scale by the blind moment (M2M4) gain**, not by average power, which counted the noise as signal: BPS at 8 dB on 16-QAM now errs 7.4° RMS instead of 8.4°, and the PLL's loop gain no longer scales with the constellation's power. Their results change slightly.
+- **`plot_constellation(overlay_ideal=True)` scales the ideal points onto the data**: by the data-aided gain when the Signal's reference pairs with the symbols, by the blind gain otherwise.
+- **`snr`, `evm` and `noise_variance` log a WARNING when the symbols are rotated against the reference** by more than 22.5°: the rotation counts as error and caps the SNR at `-10 log10(2 - 2 cos θ)` dB.
+
+### Added
+
+- `metrics.esn0(samples, *, signal_band=None, nperseg=1024)`: Es/N0 from the spectrum before any DSP, with the noise floor as the median outside the band (robust to spurs and tones) and the band centre searched (robust to a frequency offset).
+- `snr`, `noise_variance` with `blind=True` and a `constellation`; `estimate_gain(blind=True, constellation=)`, the phase-insensitive moment gain.
+- Notebook 25, *Noise, SNR and metrics in the receiver*; notebooks 25 to 30 are now 26 to 31.
+
+### Performance
+
+- BPS and the PLL compute the blind moment gain instead of the power normalization: 1.05 (BPS) and 1.06 (PLL) on the CPU for 2 x 20 000 symbols (in-process paired A/B, 7 rounds; the fixed cost of the second moment), 1.08 and 1.07 on the GPU (paired A/B against 3.12.0, 7 alternating rounds, fastest runs). The moments are one fused, two-stage CuPy reduction on the GPU (0.14 ms for 2 x 2^20 samples against 2.2 ms for one stage).
+
+### Fixed
+
+- The documented `esn0_db` equivalent of `noise_var` for real symbols (`snr - 3.01` dB, not `snr`).
+
+### Development
+
+- AGENTS.md rules "One reference scale, the constellation's" and "No measured rescaling inside blocks", and a rewritten noise glossary (`noise_var`, `snr_db`, `esn0_db`, Eb/N0, `osnr_db`, defined per symbol, sample or bit).
+
 ## [3.12.0] - 2026-12-06
 
 The 2026-12-05 audit: high-severity numerical fixes across coding, equalization, synchronization and mapping; a reference-aided `mi`; an optional symbol rate; scalar validation on every value object; strict typing everywhere; and sharper audits.
