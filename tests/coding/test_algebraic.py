@@ -11,7 +11,6 @@ from commkit.backend import to_device
 from commkit.coding import BCHCode, ReedSolomonCode, decode, encode
 from commkit.coding._galois import PRIMITIVE, _Field
 from commkit.coding.algebraic import _correct
-from tests.common import skip_unless_gpu
 from tests.common.coding import random_bits
 from tests.common.reference_impl import algebraic_reference
 
@@ -306,7 +305,6 @@ class TestKernels:
     @pytest.mark.gpu_only
     @pytest.mark.parametrize("code", [*_KERNEL_CODES, ReedSolomonCode.kp4()], ids=repr)
     def test_gpu_matches_cpu(self, backend_device: str, code) -> None:
-        skip_unless_gpu(backend_device)
         hard, _ = _received(code, 400, seed=5)
         want, want_ok = _correct(code, hard)
         got, ok = _correct(code, to_device(hard, "gpu"))

@@ -17,14 +17,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cache, cached_property
 from itertools import combinations
 from math import comb
 from typing import Any, NamedTuple
 
 import numpy as np
 
-from .._array import freeze_host, host_array, require_int
+from .._array import freeze_host, host_array, require_finite, require_int
 from .._bits import pack_bits, unpack_bits
 from ..backend import ArrayType, _device_tables, dispatch
 from ._gf2 import matmul_mod2, null_space, row_reduce
@@ -236,7 +236,10 @@ class Chase:
     ``sum_i (1 - 2 c_i) LLR_i`` is the decision.  The soft output of bit
     ``i`` is half the metric difference between the best candidates with
     ``c_i = 0`` and ``c_i = 1`` (max-log), or, when no candidate disagrees
-    with the decision there, ``beta`` with the decision's sign.  For codes with a hard decoder: linear block codes and BCH codes.
+    with the decision there, ``x_i + beta * (1 - 2 * c_i)`` (Pyndiah's
+    extrinsic reliability added to the input LLR).  When all test words fail,
+    the input LLRs pass through unchanged.  For codes with a hard decoder:
+    linear block codes and BCH codes.
 
     Parameters
     ----------
@@ -247,10 +250,10 @@ class Chase:
         (``Syndrome()``, ``BerlekampMassey()``).  For an extended Hamming
         code, ``Syndrome(max_weight=1)`` rejects test words with two errors.
     beta : float, optional
-        Soft-output magnitude of bits without a competitor; ``None`` takes
-        the largest competitor magnitude of the same word, or, when no
-        candidate of the word differs from the decision anywhere, the
-        word's largest input ``|LLR|``.
+        Extrinsic reliability magnitude added for bits without a competitor;
+        ``None`` takes the word's largest extrinsic magnitude
+        ``|L_app - x|`` among competing bits, or its largest input ``|LLR|``
+        when no candidate disagrees anywhere.
     soft : bool, default True
         Compute the soft output.  ``False`` returns ``llrs=None`` and the
         same decisions, for the 400ZR inner code with 4 test positions in
@@ -265,10 +268,10 @@ class Chase:
     def __post_init__(self) -> None:
         p = self.test_positions
         require_int(p, "test_positions", low=1, high=12)
-        if self.beta is not None and self.beta <= 0:
-            raise ValueError(f"beta must be positive, got {self.beta}.")
+        if self.beta is not None:
+            require_finite(self.beta, "beta", low=0.0)
         if not isinstance(self.soft, bool):
-            raise ValueError(f"soft must be a bool, got {self.soft!r}.")
+            raise TypeError(f"soft must be a bool, got {self.soft!r}.")
 
 
 @dataclass(frozen=True)
@@ -490,24 +493,20 @@ def _ml_gemm(
     return best, m0, m1
 
 
-_BIT_MAX: dict[str, Any] = {}
-
-
+@cache
 def _bit_max_kernel() -> Any:
     """CuPy reduction: the best metric over the codewords whose bit is ``bit``."""
-    if "k" not in _BIT_MAX:
-        import cupy as cp
+    import cupy as cp
 
-        _BIT_MAX["k"] = cp.ReductionKernel(
-            "float32 m, int8 c, int8 bit",
-            "float32 y",
-            "c == bit ? m : -__int_as_float(0x7f800000)",
-            "max(a, b)",
-            "y = a",
-            "-__int_as_float(0x7f800000)",
-            "commkit_ml_bit_max",
-        )
-    return _BIT_MAX["k"]
+    return cp.ReductionKernel(
+        "float32 m, int8 c, int8 bit",
+        "float32 y",
+        "c == bit ? m : -__int_as_float(0x7f800000)",
+        "max(a, b)",
+        "y = a",
+        "-__int_as_float(0x7f800000)",
+        "commkit_ml_bit_max",
+    )
 
 
 class _HardWords(NamedTuple):
@@ -585,12 +584,13 @@ def _decode_chase(
             soft = 0.5 * (m0 - m1)
         known = xp.isfinite(soft)
         if method.beta is None:
-            beta = xp.where(known, xp.abs(soft), 0).max(axis=1, keepdims=True)
+            beta = xp.where(known, xp.abs(soft - x), 0).max(axis=1, keepdims=True)
             beta = xp.where(beta > 0, beta, xp.abs(x).max(axis=1, keepdims=True))
         else:
             beta = xp.float32(method.beta)
-        fallback = beta * (1 - 2 * decided.astype(xp.float32))
-        llrs_out[r0 : r0 + r] = xp.where(known, soft, fallback).astype(xp.float32)
+        fallback = x + beta * (1 - 2 * decided.astype(xp.float32))
+        out = xp.where(known, soft, fallback)
+        llrs_out[r0 : r0 + r] = xp.where(any_valid[:, None], out, x).astype(xp.float32)
     return _Decoded(bits_out, llrs_out, valid_out, xp.ones(rows, dtype=np.int32))
 
 

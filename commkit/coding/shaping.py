@@ -220,10 +220,6 @@ def _encode_ccdm(code: CCDM, bits: ArrayType) -> ArrayType:
     return to_device(labels, "cpu" if xp is np else "gpu")
 
 
-def _decode_ccdm(code: CCDM, llrs: ArrayType, method: object) -> _Decoded:
-    return _dematch_labels(code, _hard(llrs))
-
-
 def _dematch_labels(code: CCDM, labels: ArrayType) -> _Decoded:
     """Dematch hard label bits ``(R, num_symbols m)``, on their device."""
     _, xp, _ = dispatch(labels)
@@ -416,7 +412,7 @@ def _decode_pas(code: PAS, llrs: ArrayType, method: Any) -> _Decoded:
 
 _CODECS[CCDM] = _Codec(
     encode=_encode_ccdm,
-    decode=_decode_ccdm,
+    decode=lambda code, llrs, method: _dematch_labels(code, _hard(llrs)),
     default_method=lambda code: _Dematch(),
     methods=(_Dematch,),
     checked=lambda code, method: True,

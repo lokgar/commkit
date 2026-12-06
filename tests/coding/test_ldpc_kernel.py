@@ -73,3 +73,21 @@ def test_wrapper_checks(backend_device: str, xp: Any) -> None:
         xp.zeros((0, code.num_variables), xp.float32), row_ptr, cols, layer_ptr, **kw
     )
     assert iters.shape == (0,) and valid.shape == (0,)
+
+
+def test_min_sum_pon_clamped_and_nan_invalid(backend_device: str, xp: Any) -> None:
+    """Clamping prevents float32 Inf/NaN growth on PON and preserves CPU parity."""
+    code = LDPCCode.pon()
+    llrs = _llrs(code, 2, 0.0, seed=11)
+    method = MinSum(scale=0.75, max_iterations=50, early_stop=False)
+    cpu = decode(llrs, code=code, method=method)
+    gpu = decode(xp.asarray(llrs), code=code, method=method)
+    assert bool(np.isfinite(cpu.llrs).all())
+    assert not bool(cpu.valid.any())
+    np.testing.assert_array_equal(to_device(gpu.llrs, "cpu"), cpu.llrs)
+    np.testing.assert_array_equal(to_device(gpu.valid, "cpu"), cpu.valid)
+
+    bad = llrs[:1].copy()
+    bad[0, 10] = np.nan
+    gpu_nan = decode(xp.asarray(bad), code=code, method=method)
+    assert not bool(to_device(gpu_nan.valid, "cpu")[0])

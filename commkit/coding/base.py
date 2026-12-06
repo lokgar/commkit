@@ -37,6 +37,13 @@ def _numba() -> ModuleType:
     return _numba_loops
 
 
+def _numba_trellis() -> ModuleType:
+    """``coding._numba_trellis``, imported (with Numba) on first use."""
+    from . import _numba_trellis
+
+    return _numba_trellis
+
+
 __all__ = ["DecodeResult", "decode", "encode"]
 
 # Magnitude of the LLR given to an integer hard decision.

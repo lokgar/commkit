@@ -135,27 +135,29 @@ class ErrorRateCurve(_Value):
     def ebn0_db(self) -> np.ndarray:
         """Eb/N0 of each point in dB: Es/N0 per information bit,
         ``esn0_db - 10 log10(rate * bits_per_symbol)``."""
-        return self.esn0_db - 10 * np.log10(self.rate * self.bits_per_symbol)
+        return np.asarray(
+            self.esn0_db - 10 * np.log10(self.rate * self.bits_per_symbol)
+        )
 
     @property
     def ber(self) -> np.ndarray:
         """Post-FEC bit error rate of the information bits."""
-        return self.bit_errors / (self.num_blocks * self.k)
+        return np.asarray(self.bit_errors / (self.num_blocks * self.k))
 
     @property
     def fer(self) -> np.ndarray:
         """Block (frame) error rate."""
-        return self.block_errors / self.num_blocks
+        return np.asarray(self.block_errors / self.num_blocks)
 
     @property
     def pre_fec_ber(self) -> np.ndarray:
         """Bit error rate of the channel's hard decisions, before decoding."""
-        return self.pre_fec_bit_errors / (self.num_blocks * self.n)
+        return np.asarray(self.pre_fec_bit_errors / (self.num_blocks * self.n))
 
     @property
     def mean_iterations(self) -> np.ndarray:
         """Decoder iterations per block."""
-        return self.total_iterations / self.num_blocks
+        return np.asarray(self.total_iterations / self.num_blocks)
 
 
 _COUNT_FIELDS = (
@@ -175,6 +177,7 @@ def error_rate_curve(
     constellation: Constellation,
     esn0_db: Any,
     method: Any = None,
+    llr_method: str = "maxlog",
     min_block_errors: int = 100,
     max_blocks: int = 10_000,
     label: str | None = None,
@@ -204,6 +207,9 @@ def error_rate_curve(
         The decoder; ``None`` takes the code's default.  The curve needs no
         soft output: ``Chase(..., soft=False)`` and
         ``MaximumLikelihood(soft=False)`` decode the same bits faster.
+    llr_method : {"maxlog", "exact"}, default "maxlog"
+        The demapper's ``method``, as for :func:`commkit.mapping.compute_llr`:
+        max-log or exact (log-sum-exp) LLRs.
     min_block_errors : int, default 100
         Block errors after which a point stops.  The relative standard
         error of the frame error rate is then about ``1/sqrt(min_block_errors)``.
@@ -229,7 +235,8 @@ def error_rate_curve(
         ``constellation`` is not a :class:`~commkit.mapping.Constellation`.
     ValueError
         If ``esn0_db`` is empty or not finite, ``min_block_errors`` or
-        ``max_blocks`` is below 1, ``device`` is not ``"cpu"`` or ``"gpu"``,
+        ``max_blocks`` is below 1, ``llr_method`` is not ``"maxlog"`` or
+        ``"exact"``, ``device`` is not ``"cpu"`` or ``"gpu"``,
         or the constellation does not suit the code (shaped with a FEC code,
         or another than a matcher's own).
 
@@ -278,6 +285,10 @@ def error_rate_curve(
         ("max_blocks", max_blocks),
     ):
         require_int(value, f"{name}: {arg}", low=1)
+    if llr_method not in ("maxlog", "exact"):
+        raise ValueError(
+            f"{name}: llr_method must be 'maxlog' or 'exact', got {llr_method!r}."
+        )
     device = require_device(device, name)
     xp = _module_for(device)
     host_encode = _codec(code, name).host
@@ -329,7 +340,9 @@ def error_rate_curve(
                 noise = std * _random.standard_normal(
                     gen, symbols.shape, dtype=real, xp=xp
                 )
-            llrs = constellation.llr(symbols + noise, noise_var=float(noise_var))
+            llrs = constellation.llr(
+                symbols + noise, noise_var=float(noise_var), method=llr_method
+            )
             llrs = llrs[: b * n].reshape(b, n)
             res = _decode_blocks(code, llrs, method)
             wrong = res.bits != info

@@ -22,6 +22,7 @@ from commkit.coding import (
     StaircaseCode,
     Syndrome,
     decode,
+    decoder_exit_curve,
     encode,
 )
 from commkit.coding._gf2 import rank, row_reduce
@@ -80,10 +81,11 @@ class TestChase:
         combination of the least reliable bits flipped; the decision is the
         candidate of largest correlation ``Σ (1 - 2c) LLR``; bit ``i`` gets
         half the gap between the best candidates with each value there
-        (max-log), else ``beta`` with the decision's sign.  ``beta=None``
-        takes the word's largest competitor magnitude, or its largest input
-        ``|LLR|`` when no candidate disagrees anywhere.  With 7 positions
-        every codeword is a candidate, so the soft output is exact max-log.
+        (max-log), else ``x_i + beta * (1 - 2c)`` (Pyndiah extrinsic).
+        ``beta=None`` takes the word's largest extrinsic magnitude
+        ``|soft - x|``, or its largest input ``|LLR|`` when no candidate
+        disagrees anywhere.  With 7 positions every codeword is a candidate,
+        so the soft output is exact max-log.
         """
         code = LinearBlockCode.hamming(3)
         u = np.array(list(itertools.product([0, 1], repeat=code.k)))
@@ -111,23 +113,59 @@ class TestChase:
             metric = ((1 - 2 * cand) * x).sum(axis=1)
             best = np.argmax(metric)
             decided[r] = cand[best]
-            gap = np.full(7, np.nan)
+            app = np.full(7, np.nan)
             for i in range(7):
                 rivals = metric[cand[:, i] != cand[best, i]]
                 if rivals.size:
-                    gap[i] = (metric[best] - rivals.max()) / 2
+                    gap = (metric[best] - rivals.max()) / 2
+                    app[i] = gap * (1 - 2 * decided[r, i])
+            known = np.isfinite(app)
             if beta is not None:
                 fill = beta
-            elif np.isfinite(gap).any():
-                fill = np.nanmax(gap)
+            elif known.any():
+                fill = np.nanmax(np.abs(app - x))
+                if fill == 0.0:
+                    fill = np.abs(x).max()
             else:
                 fill = np.abs(x).max()
-            soft[r] = np.where(np.isnan(gap), fill, gap) * (1 - 2 * decided[r])
+            fallback = x + fill * (1 - 2 * decided[r])
+            soft[r] = np.where(known, app, fallback)
         words_out = to_device(encode(res.bits, code=code), "cpu").reshape(num, 7)
         np.testing.assert_array_equal(words_out, decided)
         np.testing.assert_allclose(
             to_device(res.llrs, "cpu").reshape(num, 7), soft, rtol=1e-5, atol=1e-5
         )
+
+    def test_all_fail_returns_input_llrs(self, xp: Any) -> None:
+        """When every Chase test word fails hard decoding, input LLRs pass through unchanged."""
+        # [7, 1] repetition code (d_min = 7): 3 flipped strong bits are weight 3/4,
+        # so 1-bit Chase test patterns never reach Syndrome(max_weight=1).
+        code = LinearBlockCode.from_parity_check(
+            np.hstack([np.eye(6, dtype=int), np.ones((6, 1), dtype=int)])
+        )
+        x = np.array([1.0, 5.0, 5.0, 5.0, -5.0, -5.0, -5.0], dtype=np.float32)
+        res = decode(
+            xp.asarray(x),
+            code=code,
+            method=Chase(test_positions=1, hard=Syndrome(max_weight=1)),
+        )
+        assert not bool(to_device(res.valid, "cpu")[0])
+        np.testing.assert_allclose(to_device(res.llrs, "cpu"), x, rtol=1e-6, atol=1e-6)
+
+    def test_hamming_chase_exit_curve(self, xp: Any) -> None:
+        """Extrinsic LLRs keep the input LLR where no competitor exists: at
+        ``I_A = 0.8`` Hamming(7,4) transfers 0.85 bit (measured), against
+        0.10 when such bits took ``+/-beta`` alone."""
+        curve = decoder_exit_curve(
+            LinearBlockCode.hamming(3),
+            method=Chase(test_positions=3),
+            num_points=11,
+            num_blocks=600,
+            rng=0,
+            device="gpu" if xp is not np else "cpu",
+        )
+        assert curve.a_priori[8] == pytest.approx(0.8)
+        assert curve.extrinsic[8] > 0.75
 
     @pytest.mark.parametrize(
         "hard", [Syndrome(max_weight=1), None], ids=["hard-words", "via-decode"]
@@ -146,7 +184,7 @@ class TestChase:
         assert fast.llrs is None and soft.llrs is not None
         xpt.assert_array_equal(fast.bits, soft.bits)
         xpt.assert_array_equal(fast.valid, soft.valid)
-        with pytest.raises(ValueError, match="soft must be a bool"):
+        with pytest.raises(TypeError, match="soft must be a bool"):
             Chase(soft="no")
 
     def test_bch_beyond_t(self, xp: Any, xpt: Any) -> None:

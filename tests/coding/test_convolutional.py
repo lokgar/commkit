@@ -62,7 +62,7 @@ class TestDecoding:
         """Above _JOINT_STATES the starts are scored one pass each; both give
         the same decisions (run through py_func, which reads the threshold
         at call time)."""
-        from commkit.coding import _numba_loops
+        from commkit.coding import _numba_trellis
 
         code = ConvolutionalCode((0o23, 0o35), 5, 30, "tail-biting")
         rng = np.random.default_rng(8)
@@ -71,10 +71,10 @@ class TestDecoding:
         llrs = llrs.reshape(20, code.k, 2)
         t = code._trellis
         joint = np.empty((20, code.k), dtype=np.int8)
-        _numba_loops.viterbi(llrs, t.next, t.outputs, True, code.k, joint)
-        monkeypatch.setattr(_numba_loops, "_JOINT_STATES", 0)
+        _numba_trellis.viterbi(llrs, t.next, t.outputs, True, code.k, joint)
+        monkeypatch.setattr(_numba_trellis, "_JOINT_STATES", 0)
         single = np.empty_like(joint)
-        per_start = getattr(_numba_loops.viterbi, "py_func", _numba_loops.viterbi)
+        per_start = getattr(_numba_trellis.viterbi, "py_func", _numba_trellis.viterbi)
         per_start(llrs, t.next, t.outputs, True, code.k, single)
         np.testing.assert_array_equal(single, joint)
 
@@ -105,6 +105,36 @@ class TestDecoding:
         np.testing.assert_array_equal(
             to_device(maxlog.bits, "cpu"), to_device(viterbi.bits, "cpu")
         )
+
+    @pytest.mark.parametrize("method", ["maxlog", "exact"])
+    def test_bcjr_certain_bits_stay_finite(self, xp: Any, method: str) -> None:
+        """A generator with a zero tap leaves coded bits that no branch can
+        set: their LLR is the finite bound (it was +inf in float32, from the
+        empty half at -1e300), and every other bit still matches brute-force
+        MAP."""
+        code = ConvolutionalCode((0o6, 0o7), 3, 8)
+        _, words = _all_words(code)
+        llrs = np.random.default_rng(6).standard_normal((50, code.n)).astype(np.float32)
+        out = to_device(
+            decode(xp.asarray(llrs), code=code, method=BCJR(method=method)).llrs,
+            "cpu",
+        ).reshape(50, -1)
+        assert np.all(np.isfinite(out))
+        constant = np.flatnonzero(np.all(words == 0, axis=0))
+        assert constant.size > 0
+        np.testing.assert_array_equal(out[:, constant], np.float32(1e30))
+        if method == "exact":
+            metric = -(llrs.astype(float) @ words.T)
+            free = np.setdiff1d(np.arange(code.n), constant)
+            expect = np.stack(
+                [
+                    np.logaddexp.reduce(metric[:, words[:, j] == 0], axis=1)
+                    - np.logaddexp.reduce(metric[:, words[:, j] == 1], axis=1)
+                    for j in free
+                ],
+                axis=1,
+            )
+            np.testing.assert_allclose(out[:, free], expect, atol=1e-4)
 
     def test_noiseless(self, xp: Any, xpt: Any) -> None:
         code = ConvolutionalCode.k7(200)
