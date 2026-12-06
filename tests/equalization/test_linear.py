@@ -184,7 +184,9 @@ class TestApplyTaps:
         n_sym = n // sps
         right = n_sym * sps - n + num_taps - 1 - c
         if prefix is not None:
-            p = np.concatenate([prefix[:, -c:], x, np.zeros((num_ch, right))], axis=1)
+            # The last c prefix samples (prefix[:, -c:] takes all at c = 0).
+            left = prefix[:, prefix.shape[1] - c :]
+            p = np.concatenate([left, x, np.zeros((num_ch, right))], axis=1)
         else:
             mode = "constant" if pad_mode == "zeros" else pad_mode
             p = np.pad(x, ((0, 0), (c, right)), mode=mode)
@@ -555,3 +557,49 @@ class TestDataAidedGain:
             equalization.estimate_gain(x, x, num_skip_symbols=8)
         with pytest.raises(ValueError, match="shape mismatch"):
             equalization.estimate_gain(x, x[:, :4])
+
+
+class TestReviewEdgeCases:
+    """Edge cases of the 2026-12 review: near-singular MIMO channels, one
+    sample, gain precision, a silent channel."""
+
+    def test_singular_mimo_channel_stays_finite(self, xp) -> None:
+        """Both receivers see the same mixture: H H^H is singular in every
+        bin.  In complex64 the 1e-12 regularization vanished and the 2x2
+        Cramer inverse divided 0 by 0; designed in complex128 it is finite."""
+        rng = np.random.default_rng(0)
+        x = (
+            rng.standard_normal((2, 4096)) + 1j * rng.standard_normal((2, 4096))
+        ).astype(np.complex64)
+        h = np.zeros((2, 2, 3), dtype=np.complex64)
+        h[:, :, 0] = 1.0  # rank 1
+        y = equalization.correct_channel(xp.asarray(x), xp.asarray(h))
+        assert np.all(np.isfinite(to_numpy(y)))
+
+    def test_estimate_channel_needs_two_samples(self, xp) -> None:
+        one = xp.ones(1, dtype=xp.complex64)
+        with pytest.raises(ValueError, match="at least 2 samples"):
+            equalization.estimate_channel(one, one)
+
+    def test_estimate_gain_keeps_double_precision(self, xp) -> None:
+        """The gain is accumulated and returned in float64 (it was rounded
+        to the symbols' float32 first)."""
+        rng = np.random.default_rng(1)
+        s = (rng.standard_normal(1000) + 1j * rng.standard_normal(1000)).astype(
+            np.complex64
+        )
+        r = (s * np.float32(0.7) + np.complex64(0.01)).astype(np.complex64)
+        g = float(
+            to_numpy(equalization.estimate_gain(xp.asarray(r), xp.asarray(s)).value)
+        )
+        s64, r64 = s.astype(np.complex128), r.astype(np.complex128)
+        expect = abs(np.mean(r64 * np.conj(s64))) / np.mean(np.abs(s64) ** 2)
+        # Products in complex64, means in complex128: ~4e-9 measured; the
+        # float32 result was off by 3.7e-8 here.
+        assert g == pytest.approx(expect, rel=1e-8)
+
+    def test_silent_channel_raises(self, xp) -> None:
+        x = xp.zeros((2, 512), dtype=xp.complex64)
+        x[0] = 1.0
+        with pytest.raises(ValueError, match="no power"):
+            equalization.cma(x, num_taps=7, sps=1)

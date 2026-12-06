@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 
+from ..._value import _Record
 from ...backend import ArrayType, to_device
 from ...core._signal_input import SignalInput, require_value
 from ...core.signal import Signal
@@ -93,9 +94,14 @@ class _Slicer:
         return xp.min(d2_all, axis=-1).astype(xp.float32)
 
 
-@dataclass(frozen=True)
-class _BlockCarrier:
-    """Host copy of the cross-block BPS state, for ``EqualizerState``."""
+@dataclass(frozen=True, eq=False)
+class _BlockCarrier(_Record):
+    """Host copy of the cross-block BPS state, for ``EqualizerState``.
+
+    ``da_hist`` is the trailing window of the data-aided anchor (``None``
+    before any training symbol), so a continued call keeps anchoring on
+    the training symbols of the previous chunk.
+    """
 
     prev4: np.ndarray
     offset4: np.ndarray
@@ -105,6 +111,7 @@ class _BlockCarrier:
     cs_buf_n: np.ndarray
     cs_stats: np.ndarray
     cs_H: int
+    da_hist: np.ndarray | None = None
 
 
 @dataclass
@@ -120,7 +127,7 @@ class _BlockBps:
     K: int  # BPS averaging window
     hist_len: int
     joint: bool
-    angles: ArrayType  # (P,) float32
+    angles: ArrayType  # (P,) float64
     phases_neg: ArrayType  # (P,) complex64, exp(-j*angle)
     prev4: ArrayType  # (C,) float64, last S x angle
     offset4: ArrayType  # (C,) float64, accumulated unwrapped S x phase
@@ -138,8 +145,8 @@ class _BlockBps:
     anchor_kernel: Any = None  # CUDA data-aided anchor kernel, or None
     kernel: Any = None  # CUDA min-distance kernel, or None
     cs_kernel: Any = None  # CUDA cycle-slip launch bound to the buffers, or None
-    phi_all: Any = None  # (C, n_sym) float32 unwrapped phase, the trajectory
-    phi_ws: Any = None  # (C, block_size) float32, the block's phase
+    phi_all: Any = None  # (C, n_sym) float64 unwrapped phase, the trajectory
+    phi_ws: Any = None  # (C, block_size) float64, the block's phase
 
     def snapshot(self) -> _BlockCarrier:
         """Host copies of the state, at a block boundary."""
@@ -152,6 +159,9 @@ class _BlockBps:
             cs_buf_n=to_device(self.cs_buf_n, "cpu").copy(),
             cs_stats=to_device(self.cs_stats, "cpu").copy(),
             cs_H=self.cs_H,
+            da_hist=None
+            if self.da_hist is None
+            else to_device(self.da_hist, "cpu").copy(),
         )
 
     def _anchor(self, y: ArrayType, d: ArrayType, xp: Any) -> ArrayType:
@@ -239,8 +249,14 @@ class _BlockBps:
         # the phases like its mean (always a full K-sample window).
         K = self.K
         combined = xp.concatenate([self.d2_hist, min_d2], axis=2)  # (P, C, K-1+B)
+        # Window sums as differences of a float64 running sum: in float32
+        # the sum over a long block loses the window's own digits.
         cs_d2 = xp.concatenate(
-            [xp.zeros((P, C, 1), dtype=xp.float32), combined.cumsum(axis=2)], axis=2
+            [
+                xp.zeros((P, C, 1), dtype=xp.float64),
+                combined.cumsum(axis=2, dtype=xp.float64),
+            ],
+            axis=2,
         )  # (P, C, K+B)
         win_sum = cs_d2[:, :, K:] - cs_d2[:, :, :-K]  # (P, C, B)
         if self.joint and C > 1:
@@ -354,7 +370,7 @@ class _BlockLmsRun:
             phi_c, phi_traj = bps.phase(y_block, self.slicer, xp, d_train)
             rot = _unit_phasor(-phi_c, xp.complex64, xp)  # (C, B), phi_c wrapped
             y_rot = y_block * rot
-            bps.phi_ws[:, :B] = phi_traj  # unwrapped float32, for trajectory
+            bps.phi_ws[:, :B] = phi_traj  # unwrapped float64, for the trajectory
         else:
             y_rot = y_block
 
@@ -375,7 +391,7 @@ class _BlockLmsRun:
             run.h, X_fd, e_taps, self.e_scatter, run.sps, B, run.num_taps, self.mu, xp
         )
 
-    def store(self, b_start: int, b_end: int, B: int) -> None:
+    def store(self, B: int) -> None:
         """Store the block's outputs, errors and (with BPS) phases."""
         self.run.put(self.y_all, self.y_rot_ws, B)
         self.run.put(self.e_all, self.e_clean_ws, B)
@@ -536,10 +552,8 @@ def block_lms(
 
     **Cycle-slip correction (``cpr.cycle_slip``).**  On the GPU the detector
     is a sequential CUDA kernel on history buffers kept on the device, which
-    adds one launch per block and no host synchronization.  Only without
-    that kernel (no custom-kernel support) does each block make a
-    synchronous host round trip of its ``(C, block_size)`` float64 phases
-    through the CPU detector, which serializes the GPU pipeline.
+    adds one launch per block and no host synchronization.  On the CPU the
+    Numba detector corrects each block's ``(C, block_size)`` float64 phases.
 
     **CPU (NumPy) input** is slower than on the GPU: the Python loop over the
     blocks dominates at any practical block size.  Use the per-symbol
@@ -584,15 +598,13 @@ def block_lms(
        ``|phi_n - phi_pred| > threshold``, the nearest multiple of
        ``2*pi/symmetry`` is subtracted and the corrected value enters the
        buffer.  On the GPU the detector is a small sequential CUDA kernel on
-       buffers kept on the device; without that kernel the ``(C, B)``
-       float64 block is copied to the host, corrected by the Numba detector
-       and copied back, one round trip per block.
+       buffers kept on the device; on the CPU it is the Numba detector.
 
     4. **Error**: from the training symbols or the decisions on the
-       CPR-corrected output, rotated back to the tap plane with the block's
-       mean phase ``phi_b``::
+       CPR-corrected output, rotated back to the tap plane with each
+       symbol's own phase ``phi_n``::
 
-           e_taps[n] = e_clean[n] * exp(+j*phi_b)
+           e_taps[n] = e_clean[n] * exp(+j*phi_n)
 
     5. **Gradient**: ``e_taps`` scattered to the sample positions, then::
 
@@ -667,7 +679,6 @@ def block_lms(
         bps = _block_bps(
             xp,
             C,
-            n_sym,
             test_phases=int(cpr.test_phases),
             window=int(cpr.block_size),
             joint=bool(cpr.joint_channels),
@@ -679,36 +690,14 @@ def block_lms(
         )
 
     if xp is not np:
-        from ... import _cuda
-
-        M_const = int(constellation_np.size)
-        if bps is not None and bps.P <= 128:
-            if slicer.side > 0:
-                bps.kernel = _cuda.get_kernel("bps_min_d2", mode="grid")
-            elif M_const <= 1024:
-                bps.kernel = _cuda.get_kernel("bps_min_d2", mode="table")
-        if n_train < n_sym and slicer.side == 0 and M_const <= 1024:
-            slicer.kernel = _cuda.get_kernel(
-                "bps_min_d2", mode="table", return_argmin=True
-            )
-            slicer.phasor = xp.ones(1, dtype=xp.complex64)
-        if bps is not None and n_train > 0:
-            bps.anchor_kernel = _cuda.get_kernel("bps_anchor")
-        if bps is not None and bps.cs:
-            bps.cs_buf_y = xp.asarray(bps.cs_buf_y)
-            bps.cs_buf_ptr = xp.asarray(bps.cs_buf_ptr)
-            bps.cs_buf_n = xp.asarray(bps.cs_buf_n)
-            bps.cs_stats = xp.asarray(bps.cs_stats)
-            bps.cs_kernel = _cuda.get_kernel("cs_block")(
-                bps.cs_buf_y,
-                bps.cs_buf_ptr,
-                bps.cs_buf_n,
-                bps.cs_stats,
-                quantum=float(bps.quantum),
-                threshold=float(bps.threshold),
-                cs_H=bps.cs_H,
-                max_block=run.block_size,
-            )
+        _select_cuda_kernels(
+            slicer,
+            bps,
+            decisions=n_train < n_sym,
+            trained=n_train > 0,
+            max_block=block_size,
+            xp=xp,
+        )
 
     cpr_info = ""
     if bps is not None:
@@ -803,10 +792,54 @@ def block_lms(
     return _attach_equalized_signal(result, sig, state)
 
 
+def _select_cuda_kernels(
+    slicer: _Slicer,
+    bps: _BlockBps | None,
+    *,
+    decisions: bool,
+    trained: bool,
+    max_block: int,
+    xp: Any,
+) -> None:
+    """Attach the CUDA kernels of ``block_lms`` on CuPy: the BPS metric (at
+    most 128 test phases; a square-QAM grid or a table of at most 1024
+    points), the decision slicer of a non-square constellation, the BPS
+    anchor after training and the cycle-slip block scan."""
+    from ... import _cuda
+
+    num_points = int(slicer.constellation.size)
+    if bps is not None and bps.P <= 128:
+        if slicer.side > 0:
+            bps.kernel = _cuda.get_kernel("bps_min_d2", mode="grid")
+        elif num_points <= 1024:
+            bps.kernel = _cuda.get_kernel("bps_min_d2", mode="table")
+    if decisions and slicer.side == 0 and num_points <= 1024:
+        slicer.kernel = _cuda.get_kernel("bps_min_d2", mode="table", return_argmin=True)
+        slicer.phasor = xp.ones(1, dtype=xp.complex64)
+    if bps is None:
+        return
+    if trained:
+        bps.anchor_kernel = _cuda.get_kernel("bps_anchor")
+    if bps.cs:
+        bps.cs_buf_y = xp.asarray(bps.cs_buf_y)
+        bps.cs_buf_ptr = xp.asarray(bps.cs_buf_ptr)
+        bps.cs_buf_n = xp.asarray(bps.cs_buf_n)
+        bps.cs_stats = xp.asarray(bps.cs_stats)
+        bps.cs_kernel = _cuda.get_kernel("cs_block")(
+            bps.cs_buf_y,
+            bps.cs_buf_ptr,
+            bps.cs_buf_n,
+            bps.cs_stats,
+            quantum=float(bps.quantum),
+            threshold=float(bps.threshold),
+            cs_H=bps.cs_H,
+            max_block=max_block,
+        )
+
+
 def _block_bps(
     xp: Any,
     C: int,
-    n_sym: int,
     *,
     test_phases: int,
     window: int,
@@ -832,7 +865,16 @@ def _block_bps(
         cs_buf_n = carrier.cs_buf_n.copy()
         cs_stats = carrier.cs_stats.copy()
         d2_hist = xp.array(carrier.d2_hist, dtype=xp.float32)
+        da_hist = (
+            None
+            if carrier.da_hist is None
+            # complex64 for the GPU anchor kernel, complex128 on the CPU.
+            else xp.array(
+                carrier.da_hist, dtype=np.complex128 if xp is np else xp.complex64
+            )
+        )
     else:
+        da_hist = None
         cs_H = history
         prev4 = np.zeros(C, dtype=np.float64)
         offset4 = np.zeros(C, dtype=np.float64)
@@ -860,6 +902,7 @@ def _block_bps(
         cs_buf_ptr=cs_buf_ptr,
         cs_buf_n=cs_buf_n,
         cs_stats=cs_stats,
+        da_hist=da_hist,
     )
 
 

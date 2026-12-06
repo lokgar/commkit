@@ -14,7 +14,6 @@ from commkit.equalization._common import _numba
 from tests.common.conversions import to_numpy
 from tests.common.kernel_utils import (
     reference_cs_block,
-    skip_unless_gpu,
     slip_workload,
 )
 
@@ -28,7 +27,6 @@ class TestCSBlockKernel:
 
     def test_cs_block_matches_reference_across_blocks(self, backend_device, xp, xpt):
         """Kernel output and state match the reference through fill/wrap/slips."""
-        skip_unless_gpu(backend_device)
         C, H = 3, 100
         phi = slip_workload(C=C)
 
@@ -79,7 +77,6 @@ class TestCSBlockKernel:
     def test_cs_block_more_than_1024_channels(self, backend_device, xp, xpt):
         """One thread block per channel: wider than one block's thread limit,
         the kernel matches the Numba path that the CPU runs."""
-        skip_unless_gpu(backend_device)
         cs_numba = _numba().cs_block
 
         C, H = 1100, 100
@@ -113,7 +110,6 @@ class TestCSBlockKernel:
 
     def test_cs_block_rejects_bad_inputs(self, backend_device, xp):
         """The binding rejects wrong state buffers, the launch wrong phases."""
-        skip_unless_gpu(backend_device)
         bind = _cuda.get_kernel("cs_block")
 
         C, B, H = 2, 16, 100

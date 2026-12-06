@@ -7,11 +7,13 @@ behind them, :func:`_block_fdaf_blind`; re-exported by
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
+from ..._array import broadcast_channels
 from ...backend import ArrayType, to_device
 from ...core._signal_input import SignalInput
 from ...core.signal import Signal
@@ -42,9 +44,8 @@ from ._engine import (
 
 __all__ = ["block_cma", "block_rde"]
 
-_RDE_KERNEL: dict[str, Any] = {}
 
-
+@functools.cache
 def _cupy_rde_error() -> Any:
     """Fused CuPy kernel of the RDE error ``y · (r_k² - |y|²)``.
 
@@ -52,20 +53,18 @@ def _cupy_rde_error() -> Any:
     ``(2, K)`` table of ``_rde_rings`` and the error formed, in one launch
     instead of a search and three ufunc passes.
     """
-    if "k" not in _RDE_KERNEL:
-        import cupy as cp
+    import cupy as cp
 
-        _RDE_KERNEL["k"] = cp.ElementwiseKernel(
-            "complex64 y, float32 a2, raw float32 rings, int32 K",
-            "complex64 e",
-            """
-            int k = 0;
-            for (int j = 0; j < K - 1; ++j) k += a2 > rings[K + j];
-            e = y * (rings[k] - a2);
-            """,
-            "commkit_rde_error",
-        )
-    return _RDE_KERNEL["k"]
+    return cp.ElementwiseKernel(
+        "complex64 y, float32 a2, raw float32 rings, int32 K",
+        "complex64 e",
+        """
+        int k = 0;
+        for (int j = 0; j < K - 1; ++j) k += a2 > rings[K + j];
+        e = y * (rings[k] - a2);
+        """,
+        "commkit_rde_error",
+    )
 
 
 @dataclass
@@ -112,7 +111,7 @@ class _BlockBlindRun:
             run.h, X_fd, e, self.e_scatter, run.sps, B, run.num_taps, self.mu, xp
         )
 
-    def store(self, b_start: int, b_end: int, B: int) -> None:
+    def store(self, B: int) -> None:
         """Store the block's outputs and errors."""
         self.run.put(self.y_all, self.y_ws, B)
         self.run.put(self.e_all, self.e_ws, B)
@@ -192,8 +191,7 @@ def _block_fdaf_blind(
         pref = xp.asarray(
             np.ascontiguousarray(to_device(pilot_ref, "cpu"), dtype=np.complex64)
         )
-        if pref.ndim == 1:
-            pref = xp.tile(pref[None, :], (C, 1))
+        pref = xp.ascontiguousarray(broadcast_channels(pref, C, xp, name="pilots"))
         pilot = (pref, xp.asarray(np.asarray(pilot_mask).astype(bool)))
     rings = None
     if kind == "rde":

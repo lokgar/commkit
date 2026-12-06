@@ -13,7 +13,7 @@ from commkit.equalization import block_lms
 from commkit.mapping import Constellation
 from commkit.recovery import BPS, CycleSlip
 from tests.common.conversions import to_numpy
-from tests.common.kernel_utils import reference_bps_d2, skip_unless_gpu
+from tests.common.kernel_utils import reference_bps_d2
 
 # -----------------------------------------------------------------------------
 # Helpers
@@ -56,7 +56,6 @@ class TestBPSAnchorKernel:
     @pytest.mark.parametrize("joint", [False, True])
     @pytest.mark.parametrize("window", [1, 32])
     def test_anchor_matches_numpy(self, backend_device, xp, joint, window):
-        skip_unless_gpu(backend_device)
         from commkit.equalization._block._dd import _block_bps
 
         rng = np.random.RandomState(5)
@@ -72,7 +71,6 @@ class TestBPSAnchorKernel:
             bps = _block_bps(
                 module,
                 C,
-                n_blocks * B,
                 test_phases=64,
                 window=window,
                 joint=joint,
@@ -105,13 +103,43 @@ class TestBPSAnchorKernel:
             # offset (window 1 is one noisy symbol, 32 lags the walk).
             assert np.median(np.abs(phi_r[:, 40:] - phase[:, 40:])) < np.pi / 8
 
+    def test_long_block_does_not_drift(self, backend_device, xp):
+        """The window slides in float64, so a 2^18-column block stays at the
+        float32 angle error: measured 1.6e-7 rad at any length, where the
+        float32 slide drifted to 1.8e-6 (3.8e-6 at 2^20 columns)."""
+        rng = np.random.RandomState(1)
+        n, K = 1 << 18, 64
+        d = Constellation.qam(16).points[rng.randint(0, 16, (1, n))]
+        y = d * np.exp(1j) + 0.3 * (rng.randn(1, n) + 1j * rng.randn(1, n))
+        y, d = y.astype(np.complex64), d.astype(np.complex64)
+        prod = y.astype(np.complex128) * np.conj(d.astype(np.complex128))
+        cs = np.concatenate([np.zeros((1, K)), np.cumsum(prod, axis=1)], axis=1)
+        ref = np.angle(cs[:, K:] - cs[:, :-K])  # within (-π, π]: no unwrap
+        phi, _ = _cuda.get_kernel("bps_anchor")(
+            xp.asarray(y),
+            xp.asarray(d),
+            xp.zeros((1, K - 1), dtype=xp.complex64),
+            xp.zeros(1),
+            xp.zeros(1),
+            symmetry=1,
+            joint=False,
+        )
+        assert np.abs(to_numpy(phi) - ref).max() < 5e-7
+
+    def test_rejects_symmetry_below_one(self, backend_device, xp):
+        y = xp.ones((1, 4), dtype=xp.complex64)
+        with pytest.raises(ValueError, match="symmetry"):
+            _cuda.get_kernel("bps_anchor")(
+                y, y, xp.zeros((1, 3), dtype=xp.complex64), xp.zeros(1),
+                xp.zeros(1), symmetry=0, joint=False,
+            )  # fmt: skip
+
 
 @pytest.mark.gpu_only
 class TestBPSKernelCorrectness:
     """Kernel-level correctness against float64 reference."""
 
     def test_table_min_d2_matches_reference(self, backend_device, xp, xpt):
-        skip_unless_gpu(backend_device)
         rng = np.random.RandomState(11)
         C, N, P = 2, 4096, 64
         x = (rng.randn(C, N) + 1j * rng.randn(C, N)).astype(np.complex64)
@@ -129,10 +157,34 @@ class TestBPSKernelCorrectness:
         xpt.assert_allclose(to_numpy(out), ref, rtol=1e-5, atol=1e-7)
 
     @pytest.mark.parametrize("mode", ["table", "grid"])
+    def test_nan_symbol_gives_nan_metric(self, backend_device, xp, mode):
+        """As the CPU kernels, a NaN symbol is not hidden behind a finite
+        sentinel (the table search started from FLT_MAX before)."""
+        x = np.array([[1 + 1j, np.nan, 0.3 - 0.2j]], dtype=np.complex64)
+        phasor = np.ones(2, dtype=np.complex64)
+        c = Constellation.qam(16)
+        if mode == "table":
+            kern = _cuda.get_kernel("bps_min_d2", mode="table")
+            pts = xp.asarray(c.points.astype(np.complex64))
+            out = kern(xp.asarray(x), xp.asarray(phasor), constellation=pts)
+        else:
+            levels = np.unique(c.points.real)
+            kern = _cuda.get_kernel("bps_min_d2", mode="grid")
+            out = kern(
+                xp.asarray(x),
+                xp.asarray(phasor),
+                lev_min=float(levels[0]),
+                d_grid=float(levels[1] - levels[0]),
+                side=levels.size,
+            )
+        out = to_numpy(out)
+        assert np.isnan(out[:, 0, 1]).all()
+        assert np.isfinite(out[:, 0, [0, 2]]).all()
+
+    @pytest.mark.parametrize("mode", ["table", "grid"])
     def test_channels_beyond_the_grid_limit(self, backend_device, xp, xpt, mode):
         """More channels than a grid's z extent (65535) run in the kernel's
         channel loop; every channel matches the reference."""
-        skip_unless_gpu(backend_device)
         rng = np.random.RandomState(13)
         C, N, P = 70_001, 3, 2
         x = (rng.randn(C, N) + 1j * rng.randn(C, N)).astype(np.complex64)
@@ -162,7 +214,6 @@ class TestBPSKernelCorrectness:
     def test_empty_input(self, backend_device, xp):
         """No symbols or no channels: an empty result, no launch (a zero-size
         grid is a launch error)."""
-        skip_unless_gpu(backend_device)
         phasor = xp.ones(4, dtype=xp.complex64)
         const = xp.asarray(Constellation.qam(32).points.astype(np.complex64))
         kern = _cuda.get_kernel("bps_min_d2", mode="table", return_argmin=True)
@@ -173,7 +224,6 @@ class TestBPSKernelCorrectness:
             assert d2.shape == idx.shape == (4, *shape)
 
     def test_table_argmin_matches_reference(self, backend_device, xp, xpt):
-        skip_unless_gpu(backend_device)
         rng = np.random.RandomState(12)
         C, N, P = 2, 4096, 16
         x = (rng.randn(C, N) + 1j * rng.randn(C, N)).astype(np.complex64)
@@ -199,7 +249,6 @@ class TestBPSKernelCorrectness:
         xpt.assert_allclose(to_numpy(out), ref_min, rtol=1e-5, atol=1e-7)
 
     def test_grid_min_d2_matches_reference(self, backend_device, xp, xpt):
-        skip_unless_gpu(backend_device)
         rng = np.random.RandomState(13)
         C, N, P = 2, 4096, 64
         x = (rng.randn(C, N) + 1j * rng.randn(C, N)).astype(np.complex64)
@@ -246,7 +295,6 @@ class TestBPSKernelEndToEnd:
 
     @pytest.mark.parametrize("order", [128, 16])
     def test_recovery_bps_kernel_matches_cpu(self, backend_device, xp, xpt, order):
-        skip_unless_gpu(backend_device)
         x = _phase_noise_symbols(order)
 
         def run(x):
@@ -287,7 +335,6 @@ class TestBPSKernelEndToEnd:
     def test_block_lms_kernel_matches_cpu(
         self, backend_device, xp, xpt, order, cpr_kwargs
     ):
-        skip_unless_gpu(backend_device)
         x, train = _equalizer_input(order)
 
         def run(xp):
@@ -331,7 +378,6 @@ class TestBPSKernelDispatch:
     def test_recovery_complex128_does_not_consult_kernel(
         self, backend_device, xp, monkeypatch
     ):
-        skip_unless_gpu(backend_device)
 
         def _fail(*a, **k):
             raise AssertionError(

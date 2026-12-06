@@ -13,12 +13,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from types import ModuleType
 
-from .._array import as_2d, restore_1d
+from .._array import as_2d, require_complex, restore_1d
 from .._value import _Record
 from ..backend import ArrayType, dispatch, to_device
 from ..core._signal_input import S, SignalInput
 from ..core.signal import Signal
-from ..impairments.frontend import _require_complex
 from ..logger import logger
 
 __all__ = [
@@ -101,7 +100,7 @@ def estimate_iq_imbalance(samples: ArrayType | Signal) -> IQImbalanceEstimate:
     """
     inp = SignalInput(samples, "estimate_iq_imbalance()")
     x, xp, _ = dispatch(inp.samples)
-    _require_complex(x, xp, "estimate_iq_imbalance()")
+    require_complex(x, xp, "estimate_iq_imbalance()")
     x2, was_1d = as_2d(x, name="samples")
     sii, sqq, siq = _branch_moments(x2, xp)
     g2 = (sqq * sqq + siq * siq) / (sii * sqq - siq * siq)
@@ -126,11 +125,20 @@ def _branch_moments(
 
     Means in the samples' precision (pairwise on NumPy, a tree on CuPy,
     whose float64-accumulating reduction over few long rows is 10x slower).
+    A branch without power, or I and Q on one line (a real signal in a
+    complex array), leaves the imbalance undefined and raises
+    ``ValueError`` (the estimate and the corrections divided by zero).
     """
     i_branch, q_branch = samples.real, samples.imag
     sii = xp.mean(i_branch * i_branch, axis=-1).astype(xp.float64)
     sqq = xp.mean(q_branch * q_branch, axis=-1).astype(xp.float64)
     siq = xp.mean(i_branch * q_branch, axis=-1).astype(xp.float64)
+    # Relative 1e-6: the float32 means carry about 1e-7.
+    if not bool(xp.all(sii * sqq - siq * siq > 1e-6 * sii * sqq)):
+        raise ValueError(
+            "IQ imbalance needs power in both the I and the Q branch, not on "
+            "one line: the samples are real, empty in one branch or zero."
+        )
     return sii, sqq, siq
 
 
@@ -239,7 +247,7 @@ def correct_iq_imbalance(
         )
     inp = SignalInput(samples, "correct_iq_imbalance()")
     x, xp, _ = dispatch(inp.samples)
-    _require_complex(x, xp, "correct_iq_imbalance()")
+    require_complex(x, xp, "correct_iq_imbalance()")
     logger.info("Correcting IQ imbalance (%s).", type(how).__name__)
     if correct_fn is None:
         assert isinstance(how, IQImbalanceEstimate)

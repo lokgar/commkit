@@ -254,6 +254,27 @@ class TestResultSignal:
         np.testing.assert_array_equal(r2.signal.reference.symbols, tail)
         assert r1.signal.samples.shape[-1] == 600
 
+    def test_rls_continued_signal_aligns_with_reference(self):
+        """RLS trims its tail without overlap; chunk 2 still starts with carried
+        pending symbols, so r2.signal must strip them to align with second.reference."""
+        from commkit import metrics
+        from commkit.core import Reference
+
+        sig = self._sig()
+        c1, c2 = 400, 350
+        n1, n2 = c1 * 2, c2 * 2
+        tail1 = sig.reference.symbols[c1 : c1 + c2]
+        tail2 = sig.reference.symbols[c1 + c2 :]
+        s1 = sig.replace(samples=sig.samples[:n1], reference=sig.reference.head(c1))
+        s2 = sig.replace(samples=sig.samples[n1 : n1 + n2], reference=Reference(tail1))
+        s3 = sig.replace(samples=sig.samples[n1 + n2 :], reference=Reference(tail2))
+
+        r1 = E.rls(s1, sig.reference.symbols[:200], num_taps=11)
+        r2 = E.rls(s2, None, num_taps=11, state=r1.state)
+        r3 = E.rls(s3, None, num_taps=11, state=r2.state)
+        assert metrics.ser(r2.signal, num_skip_symbols=20) == 0.0
+        assert metrics.ser(r3.signal, num_skip_symbols=20) == 0.0
+
 
 @pytest.mark.parametrize("eq_name", ["lms", "rls"])
 @pytest.mark.parametrize("joint", [False, True])
@@ -283,3 +304,32 @@ def test_bps_anchor_persists_across_resume(eq_name, joint):
         to_numpy(full.phase_trajectory),
     )
     np.testing.assert_array_equal(to_numpy(r2.weights), to_numpy(full.weights))
+
+
+@pytest.mark.parametrize("joint", [False, True])
+def test_block_bps_anchor_persists_across_resume(joint, xp):
+    """block_lms: training that spans the chunk boundary keeps the anchor's
+    trailing window (EqualizerState lost it, so the continued call anchored
+    on a fresh window) and matches an uninterrupted run bit for bit."""
+    sps, n_sym, n1 = 2, 640, 300
+    x_np, s = _signal(2, n_sym, sps)
+    x = xp.asarray(x_np)
+    kw = dict(
+        sps=sps,
+        num_taps=7,
+        constellation=C16,
+        block_size=64,
+        cpr=BPS(test_phases=32, block_size=16, joint_channels=joint),
+    )
+    train = xp.asarray(s[:, :400])
+    r1 = E.block_lms(x[:, : n1 * sps], train[:, :n1], **kw)
+    assert r1.state.carrier.da_hist is not None
+    ov = r1.state.overlap
+    k = r1.y_hat.shape[-1] - ov
+    r2 = E.block_lms(x[:, n1 * sps :], train[:, k:], **kw, state=r1.state)
+    full = E.block_lms(x, train, **kw, state=_cold_like(r1.state))
+    np.testing.assert_array_equal(
+        _stitch(r1.phase_trajectory, r2.phase_trajectory, ov),
+        to_numpy(full.phase_trajectory),
+    )
+    np.testing.assert_array_equal(_stitch(r1.y_hat, r2.y_hat, ov), to_numpy(full.y_hat))

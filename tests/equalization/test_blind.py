@@ -18,7 +18,7 @@ from commkit.equalization import (
 from commkit.equalization._block._blind import _cupy_rde_error
 from commkit.equalization._common import _rde_ring_radii, _rde_rings
 from commkit.mapping import Constellation
-from tests.common import scoring, skip_unless_gpu
+from tests.common import scoring
 from tests.common.conversions import to_numpy
 from tests.common.signals import make_channel_signal, make_isi_distorted_signal
 
@@ -304,7 +304,6 @@ class TestRDERings:
 
     @pytest.mark.gpu_only
     def test_kernel_matches_cpu(self, backend_device, xp, xpt):
-        skip_unless_gpu(backend_device)
         rings = _rde_rings(_rde_ring_radii(Constellation.qam(64)))
         rng = np.random.default_rng(1)
         y = 0.7 * (rng.standard_normal((2, 4099)) + 1j * rng.standard_normal((2, 4099)))

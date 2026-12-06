@@ -220,54 +220,36 @@ def _tone_phasor_matrix(xw: ArrayType, freqs: Any, sampling_rate: float) -> Arra
 
 def _refine_tone_frequencies(
     xw: ArrayType,
-    T: ArrayType,
     freqs: Any,
     sampling_rate: float,
     search_band: float,
 ) -> list[float]:
-    """Refine each tone frequency on the receive channel where it is strongest.
+    """Refine each tone frequency from total cross-channel power.
 
-    Two stages replace one ``SpectralPeak`` estimate per tone, each of which ran
-    its own zero-padded FFT of the full record:
+    Two stages replace one ``SpectralPeak`` estimate per tone:
 
-    1. Coarse: one batched FFT, in the working precision, of the distinct
-       strongest channels only, and the log-parabolic peak fit on the
-       device.  It is good to a fraction of a bin but ill-conditioned for a
-       tone exactly on a bin, whose neighbors are sinc nulls.
-    2. Fine: the phase slope between two half-records.  The exact tone
-       phasor of each half at the coarse frequency (chunked matrix
-       products) advances between the segment centroids by the residual
-       offset ``δ = ∠(z_b·conj(z_a))·fs/(2π·Δc)``, unambiguous for
-       ``|δ| < 1`` bin (which stage 1 guarantees) and far more accurate than
-       either peak fit.  The mix-down needs it: a tone-frequency error
-       leaves a slow residual rotation on the demultiplexed output.
+    1. Coarse: one batched FFT across all receive channels in the working
+       precision and a three-bin log-parabolic fit on the combined RSS spectrum
+       (avoids Dirichlet nulls if any single channel has zero power or a 1-bin
+       offset at the nominal tone frequency).
+    2. Fine: phase slope between two half-records combined across channels by
+       matched-ratio coherent inner product ``Σ_c Z_b · conj(Z_a)``.
     """
 
     xw, xp, _ = dispatch(xw)
     N = int(xw.shape[-1])
     K = len(list(freqs))
-    best_ch = to_device(xp.argmax(xp.abs(T), axis=0), "cpu")  # (K,) host ints
-    uniq, inv = np.unique(np.asarray(best_ch), return_inverse=True)
-    xr = xw[xp.asarray(uniq)]  # (U, N) unique strongest channels only
-    X = _fft.fft(xr, axis=-1)
-    f_coarse = refine_tones(
-        X, sampling_rate, freqs, search_band, rows=inv
-    )  # (K,) float64 host
+    X = _fft.fft(xw, axis=-1)
+    rss = xp.sqrt(xp.sum(xp.abs(X) ** 2, axis=0, keepdims=True))
+    f_coarse = refine_tones(rss, sampling_rate, freqs, search_band, rows=[0] * K)
 
-    # Two-segment phase slope.  z_b is computed with a local time origin, so
-    # its known carrier phase 2π·f̂·N2/fs is undone first - evaluated in
-    # *turns* on host float64 (the fractional part keeps ~1e-9 rad precision
-    # for any realistic record length).
+    # Two-segment phase slope, combined coherently across channels.
     N2 = N // 2
-    Za = _tone_phasor_matrix(xr[:, :N2], f_coarse, sampling_rate)  # (U, K)
-    Zb = _tone_phasor_matrix(xr[:, N2:], f_coarse, sampling_rate)  # (U, K)
-    rows_dev = xp.asarray(inv)
-    cols = xp.arange(K)
+    Za = _tone_phasor_matrix(xw[:, :N2], f_coarse, sampling_rate)  # (C, K)
+    Zb = _tone_phasor_matrix(xw[:, N2:], f_coarse, sampling_rate)  # (C, K)
     turns = f_coarse * N2 / sampling_rate
     corr = xp.asarray(np.exp(-2j * np.pi * (turns - np.round(turns))))  # (K,)
-    dphi = to_device(
-        xp.angle(Zb[rows_dev, cols] * corr * xp.conj(Za[rows_dev, cols])), "cpu"
-    )
+    dphi = to_device(xp.angle(xp.sum(Zb * xp.conj(Za), axis=0) * corr), "cpu")
     dc = N2 + 0.5 * (N % 2)  # exact centroid spacing of the two segments
     delta_f = dphi * sampling_rate / (2.0 * np.pi * dc)
     return [float(f) for f in f_coarse + delta_f]
@@ -619,10 +601,7 @@ def _estimate_tones(
     if refine_tones:
         if search_band is None:
             search_band = 4.0 * df
-        # Sub-bin refine each tone on the channel where it is strongest (one
-        # batched FFT of the unique channels; single host transfer).
-        T0 = _tone_phasor_matrix(xw, f_tones, sampling_rate)  # (C, K)
-        f_used = _refine_tone_frequencies(xw, T0, f_tones, sampling_rate, search_band)
+        f_used = _refine_tone_frequencies(xw, f_tones, sampling_rate, search_band)
     else:
         f_used = f_tones
 
@@ -852,15 +831,13 @@ def correct_polarization(
     inp = SignalInput(samples, "correct_polarization()")
     x, xp, _ = dispatch(inp.samples)
     if isinstance(how, PolarizationEstimate):
-        if inp.signal is not None and sampling_rate is not None:
-            inp.sampling_rate(sampling_rate)
+        inp.sampling_rate(sampling_rate, required=False)  # a conflict raises
         track = how
     elif type(how) in _ESTIMATORS:
         fs = inp.sampling_rate(sampling_rate)
         track = _estimate(x, cast(PolarizationMethod, how), fs)
     else:
-        if inp.signal is not None and sampling_rate is not None:
-            inp.sampling_rate(sampling_rate)
+        inp.sampling_rate(sampling_rate, required=False)  # a conflict raises
         matrix = xp.asarray(how)
         if matrix.ndim != 2:
             raise ValueError(

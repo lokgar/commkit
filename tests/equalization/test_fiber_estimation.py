@@ -100,6 +100,31 @@ class TestEstimateChromaticDispersion:
         slope = np.polyfit(omega, est.group_delay[inband], 1)[0]
         assert slope == pytest.approx(b2l, rel=0.05)
 
+    @pytest.mark.parametrize(
+        "offset", [1e8, 3e8, 2.5e9], ids=["100MHz", "300MHz", "2.5GHz"]
+    )
+    @pytest.mark.parametrize("ps_nm", [1360.0, 17000.0])
+    def test_quadratic_phase_fit_under_a_frequency_offset(
+        self, xp: Any, ps_nm: float, offset: float
+    ) -> None:
+        """A laser frequency offset shifts the spectrum against the known
+        symbols' and decorrelated the average from about 0.1 bin: off by
+        700 to 14400 ps/nm from 100 MHz on (bins of 62.5 MHz).  Found and
+        removed first: within 12 ps/nm (measured) up to 2.5 GHz."""
+        from commkit.impairments import apply_awgn
+        from commkit.spectral import shift_frequency
+
+        y = _dispersed_signal(xp, ps_nm, 0.1, noise=False)
+        y = shift_frequency(apply_awgn(y, esn0_db=12, rng=2), frequency=offset)
+        est = equalization.estimate_chromatic_dispersion(
+            y, equalization.QuadraticPhaseFit()
+        )
+        assert abs(float(est.value[0]) - ps_nm) < 25.0
+        off = equalization.estimate_chromatic_dispersion(
+            y, equalization.QuadraticPhaseFit(search_band=0.0)
+        )
+        assert abs(float(off.value[0]) - ps_nm) > 500.0  # the failing baseline
+
     def test_quadratic_phase_fit_explicit_host_symbols(self, xp: Any) -> None:
         """Symbols passed to QuadraticPhaseFit as a host array, with array
         samples on either device, give the estimate of the Signal path."""
@@ -144,13 +169,43 @@ class TestEstimateChromaticDispersion:
     def test_scan_peaks_at_the_estimate(self, xp: Any) -> None:
         y = _dispersed_signal(xp, 8500.0, 0.35, noise=False)
         est = equalization.estimate_chromatic_dispersion(
-            y.replace(samples=y.samples[0]), equalization.ClockToneScan()
+            y.replace(samples=y.samples[0], reference=None),
+            equalization.ClockToneScan(),
         )
         assert est.value.shape == ()
         k = int(np.argmax(est.metric))
         assert est.metric[k] == 1.0
         assert abs(est.candidates[k] - float(est.value)) < 10.0
         assert np.all(np.diff(est.candidates) > 0)
+
+    @pytest.mark.parametrize("sps", [3, 2.5, 1.5, 1.25])
+    def test_clock_tone_recovers_non_dyadic_sps(self, xp: Any, sps: float) -> None:
+        """Non-power-of-two sps shifts the clock tone between blocks; derotating
+        preserves the coherent sum."""
+        from commkit import Constellation, generate, multirate
+        from commkit.filtering import RRC
+        from commkit.impairments import apply_chromatic_dispersion
+
+        rs = 32e9
+        tx = generate(
+            Constellation.qam(16),
+            num_symbols=1 << 16,
+            symbol_rate=rs,
+            sps=2,
+            pulse=RRC(rolloff=0.35),
+            num_channels=2,
+            rng=3,
+            device="gpu" if xp is not np else "cpu",
+        ).replace(domain="OPT", center_frequency=193.4e12)
+        if sps != 2:
+            tx = multirate.resample(tx, sps_out=sps)
+        rx = apply_chromatic_dispersion(
+            tx, dispersion_ps_nm_km=17.0, fiber_length_km=200.0
+        )
+        est = equalization.estimate_chromatic_dispersion(
+            rx, equalization.ClockToneScan()
+        )
+        assert abs(float(est.value[0]) - 3400.0) < 25.0
 
     def test_correct_with_the_method_compensates(self, xp: Any) -> None:
         """correct(x, ClockToneScan()) estimates then compensates; at 20 dB

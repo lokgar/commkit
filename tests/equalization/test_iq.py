@@ -228,3 +228,23 @@ class TestSignalInputIQCorrection:
     def test_unknown_method_raises(self, xp):
         with pytest.raises(TypeError, match="Lowdin"):
             correct_iq_imbalance(xp.ones(8, dtype=xp.complex64), "lowdin")
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        estimate_iq_imbalance,
+        lambda x: correct_iq_imbalance(x, Lowdin()),
+        lambda x: correct_iq_imbalance(x, GramSchmidt()),
+    ],
+)
+def test_degenerate_branches_raise(call) -> None:
+    """A real signal in a complex array (Q empty) or I and Q on one line
+    leaves the imbalance undefined: it divided by zero (NaN)."""
+    import numpy as np
+
+    real = (np.random.default_rng(0).standard_normal(256) + 0j).astype(np.complex64)
+    with pytest.raises(ValueError, match="both the I and the Q"):
+        call(real)
+    with pytest.raises(ValueError, match="both the I and the Q"):
+        call((real.real * (1 + 1j)).astype(np.complex64))

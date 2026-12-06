@@ -376,8 +376,14 @@ def dispersion_compensation_taps(
         "dispersion_compensation_taps(): center_wavelength_nm",
         low=0.0,
     )
-    band = sampling_rate if bandwidth is None else float(bandwidth)
-    if not (np.isfinite(band) and 0 < band <= sampling_rate):
+    band = (
+        sampling_rate
+        if bandwidth is None
+        else require_finite(
+            bandwidth, "dispersion_compensation_taps(): bandwidth", low=0.0
+        )
+    )
+    if band > sampling_rate:
         raise ValueError(
             "dispersion_compensation_taps(): bandwidth must be in "
             f"(0, sampling_rate={sampling_rate!r}], got {bandwidth!r}."
@@ -579,7 +585,7 @@ _BATCH_SAMPLES_GPU = 1 << 21
 def _link_guard(link: Any, sampling_rate: float) -> int:
     """Guard in samples on each side of a DBP block.
 
-    1.25 times half the spread of the link's group delay
+    1.25 times the maximum absolute group delay
     ``τ(ω) = β₂L ω + β₃L ω²/2`` over the sampled band, plus a few samples
     for the band-limited tails.
     """
@@ -601,8 +607,8 @@ def _link_guard(link: Any, sampling_rate: float) -> int:
     )
     omega = np.linspace(-np.pi, np.pi, 1025) * sampling_rate
     tau = b2 * omega + 0.5 * b3 * omega**2
-    spread = float(tau.max() - tau.min()) * sampling_rate
-    return int(math.ceil(_TAPS_MARGIN * spread / 2.0)) + 8
+    max_delay = float(np.max(np.abs(tau))) * sampling_rate
+    return int(math.ceil(_TAPS_MARGIN * max_delay)) + 8
 
 
 def _overlap_save_blocks(

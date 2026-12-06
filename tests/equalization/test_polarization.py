@@ -163,6 +163,30 @@ class TestDemultiplexPolarizationTones:
         assert isinstance(demuxed_sig, Signal)
         xpt.assert_allclose(demuxed_sig.samples, demuxed_arr)
 
+    def test_refine_tones_under_cfo_and_diagonal_jones(self, xp):
+        """Even with diagonal Jones (theta=0) and 1-bin CFO (at Dirichlet null of nominal
+        bins), refining on cross-channel RSS power recovers both tones accurately."""
+        from commkit.spectral import shift_frequency
+
+        fs = 100.0
+        N = 8192
+        s = self._streams(xp, N=N)
+        tx = add_pilot_tone(
+            s, sampling_rate=fs, frequency=self.TONES, power_ratio_db=-8.0
+        )
+        f_nom = grid_frequency(self.TONES, sampling_rate=fs, num_samples=N)
+        df = fs / N
+        rx = apply_polarization_mixing(tx, theta=0.0)
+        rx = shift_frequency(rx, frequency=df, sampling_rate=fs)
+        est = _estimate(rx, sampling_rate=fs, tone_frequencies=f_nom, refine_tones=True)
+        for f_got, f_exp in zip(
+            est.tone_frequencies, [f + df for f in f_nom], strict=True
+        ):
+            assert f_got == pytest.approx(f_exp, abs=0.02 * df)
+        demuxed = equalization.correct_polarization(rx, est)
+        for j in range(2):
+            assert self._corr(xp, demuxed[j], rx[j]) > 0.999
+
     def test_signal_input_gives_the_same_estimate(self, xp, xpt):
         """Signal input: the same estimate as the array with sampling_rate."""
 

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -27,8 +28,10 @@ from ._setup import (
     _assemble_sequential,
     _dd_constellation,
     _inline_cpr,
+    _InlineCpr,
     _prepare_sequential,
     _run_resumable,
+    _Sequential,
     _Snapshot,
 )
 
@@ -38,6 +41,71 @@ from ._setup import (
 
 
 _NO_P = np.empty((0, 0), dtype=np.complex128)  # the RLS matrix, unused by LMS
+
+
+def _cpr_segment(
+    run: _Sequential,
+    inline: _InlineCpr,
+    state: EqualizerState | None,
+    constellation_np: np.ndarray,
+    slicer: tuple[Any, ...],
+    store_weights: bool,
+    *,
+    mu: np.float32,
+    P: np.ndarray | None,
+    lam: np.float32,
+    leak: np.float32,
+    halt: int | None,
+) -> tuple[Callable[[int, int], None], Callable[[], _Snapshot], np.ndarray]:
+    """``segment``, ``snapshot`` and the phase output of ``cpr_loop``: the
+    LMS (``P=None``) or RLS kernel with inline carrier recovery.
+
+    The carrier continues from ``state`` or starts cold; the RLS updates
+    stop at symbol ``halt``.
+    """
+    carrier = (
+        inline.cold_carrier(run.num_ch)
+        if state is None or state.carrier is None
+        else state.carrier.copy()
+    )
+    phase = np.empty((run.n_sym, run.num_ch), dtype=np.float64)
+
+    def segment(start: int, stop: int) -> None:
+        """Run the kernel from ``start`` to ``stop``."""
+        x, train, n_train, y_out, e_out, w_hist = run.segment(start, stop)
+        _numba().cpr_loop(
+            x,
+            train,
+            constellation_np,
+            *inline.bps_args(),
+            run.W,
+            P is not None,
+            mu,
+            _NO_P if P is None else P,
+            lam,
+            leak,
+            n_train,
+            np.int32(0 if halt is None else halt - start),
+            run.stride,
+            store_weights,
+            *inline.loop_args(),
+            *carrier.args(),
+            y_out,
+            e_out,
+            phase[start:stop],
+            w_hist,
+            *slicer,
+        )
+
+    def snapshot() -> _Snapshot:
+        """Weights, carrier state (and ``P``) for a later call to resume from."""
+        return _Snapshot(
+            weights=run.W.copy(),
+            carrier=carrier.copy(),
+            inverse_correlation=None if P is None else P.copy(),
+        )
+
+    return segment, snapshot, phase
 
 
 def lms(
@@ -300,7 +368,9 @@ def lms(
     slicer = (sq_lev_min, sq_d_grid, np.int32(sq_side))
     mu = np.float32(step_size)
 
-    phase_out = None
+    segment: Callable[[int, int], None]
+    snapshot: Callable[[], _Snapshot]
+    phase_out: np.ndarray | None = None
     if inline is None:
 
         def segment(start: int, stop: int) -> None:
@@ -326,45 +396,19 @@ def lms(
             return _Snapshot(weights=run.W.copy())
 
     else:
-        cpr_args = inline
-        carrier = (
-            cpr_args.cold_carrier(run.num_ch)
-            if state is None or state.carrier is None
-            else state.carrier.copy()
+        segment, snapshot, phase_out = _cpr_segment(
+            run,
+            inline,
+            state,
+            constellation_np,
+            slicer,
+            store_weights,
+            mu=mu,
+            P=None,
+            lam=np.float32(1.0),
+            leak=np.float32(0.0),
+            halt=None,
         )
-        phase = np.empty((run.n_sym, run.num_ch), dtype=np.float64)
-        phase_out = phase
-
-        def segment(start: int, stop: int) -> None:
-            """Run LMS with inline carrier recovery from ``start`` to ``stop``."""
-            x, train, n_train, y_out, e_out, w_hist = run.segment(start, stop)
-            _numba().cpr_loop(
-                x,
-                train,
-                constellation_np,
-                *cpr_args.bps_args(),
-                run.W,
-                False,  # LMS: no RLS state
-                mu,
-                _NO_P,
-                np.float32(1.0),
-                np.float32(0.0),
-                n_train,
-                np.int32(0),
-                run.stride,
-                store_weights,
-                *cpr_args.loop_args(),
-                *carrier.args(),
-                y_out,
-                e_out,
-                phase[start:stop],
-                w_hist,
-                *slicer,
-            )
-
-        def snapshot() -> _Snapshot:
-            """Weights and carrier state for a later call to resume from."""
-            return _Snapshot(weights=run.W.copy(), carrier=carrier.copy())
 
     resume = run.n_done
     snap = _run_resumable(run, resume, segment, snapshot)
@@ -603,7 +647,9 @@ def rls(
         )
     lam, leak = np.float32(forgetting_factor), np.float32(leakage)
 
-    phase_out = None
+    segment: Callable[[int, int], None]
+    snapshot: Callable[[], _Snapshot]
+    phase_out: np.ndarray | None = None
     if inline is None:
 
         def segment(start: int, stop: int) -> None:
@@ -632,49 +678,19 @@ def rls(
             return _Snapshot(weights=run.W.copy(), inverse_correlation=P.copy())
 
     else:
-        cpr_args = inline
-        carrier = (
-            cpr_args.cold_carrier(run.num_ch)
-            if state is None or state.carrier is None
-            else state.carrier.copy()
+        segment, snapshot, phase_out = _cpr_segment(
+            run,
+            inline,
+            state,
+            constellation_np,
+            slicer,
+            store_weights,
+            mu=np.float32(0.0),
+            P=P,
+            lam=lam,
+            leak=leak,
+            halt=n_update_halt,
         )
-        phase = np.empty((run.n_sym, run.num_ch), dtype=np.float64)
-        phase_out = phase
-
-        def segment(start: int, stop: int) -> None:
-            """Run RLS with inline carrier recovery from ``start`` to ``stop``."""
-            x, train, n_train, y_out, e_out, w_hist = run.segment(start, stop)
-            _numba().cpr_loop(
-                x,
-                train,
-                constellation_np,
-                *cpr_args.bps_args(),
-                run.W,
-                True,  # RLS
-                np.float32(0.0),
-                P,
-                lam,
-                leak,
-                n_train,
-                np.int32(n_update_halt - start),
-                run.stride,
-                store_weights,
-                *cpr_args.loop_args(),
-                *carrier.args(),
-                y_out,
-                e_out,
-                phase[start:stop],
-                w_hist,
-                *slicer,
-            )
-
-        def snapshot() -> _Snapshot:
-            """Weights, carrier state and ``P`` for a later call to resume from."""
-            return _Snapshot(
-                weights=run.W.copy(),
-                carrier=carrier.copy(),
-                inverse_correlation=P.copy(),
-            )
 
     # W and P freeze at n_update_halt, so the state resumes there at the latest.
     resume = min(run.n_done, n_update_halt)

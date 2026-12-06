@@ -34,7 +34,7 @@ from typing import Any
 import numba
 import numpy as np
 
-from ..recovery._numba_loops import cs_push, cs_repair
+from ..recovery._numba_loops import cs_push, cs_refresh, cs_repair
 
 _fast = numba.njit(cache=True, fastmath=True, nogil=True)
 _strict = numba.njit(cache=True, nogil=True)
@@ -253,6 +253,8 @@ def _cs_step(i, y, cs_buf_y, cs_buf_ptr, cs_buf_n, cs_stats, quantum, threshold)
     cs_buf_ptr[i] = ptr + np.int64(1)
     if n < np.int64(H):
         cs_buf_n[i] = n + np.int64(1)
+    if slot == np.int64(H - 1) and cs_buf_n[i] == np.int64(H):
+        cs_stats[i, 0], cs_stats[i, 1] = cs_refresh(cs_buf_y[i])
     return y
 
 
@@ -474,9 +476,13 @@ def cpr_loop(
 
             # The argmin of each channel's metric, or of their sum for a
             # shared LO (found once, at i = 0), then the S-fold causal
-            # unwrap of each channel (S = symmetry).
+            # unwrap of each channel (S = symmetry).  Not during training:
+            # the anchor below sets the phase there, and a blind step first
+            # would move the branch the anchor unwraps against.
             best_k = np.int32(0)
             for i in range(C):
+                if idx < n_train:
+                    break
                 if i == 0 or not bps_joint_channels:
                     best_k = np.int32(0)
                     min_tot = np.float64(1e300)
@@ -549,6 +555,8 @@ def cpr_loop(
                 cs_buf_ptr[i] += np.int64(1)
                 if n_b < np.int64(H):
                     cs_buf_n[i] = n_b + np.int64(1)
+                if slot == np.int64(H - 1) and cs_buf_n[i] == np.int64(H):
+                    cs_stats[i, 0], cs_stats[i, 1] = cs_refresh(cs_buf_y[i])
                 if phi_corr != phi_hat:
                     if cpr_mode == 1:
                         pll_phi[i] = phi_corr
