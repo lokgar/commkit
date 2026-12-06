@@ -53,7 +53,7 @@ Pure non-behavioural text edits (Markdown, comments, non-executed docstrings) on
 ```bash
 uv run pytest benchmarks/ --benchmark-disable --device=all
 uv run pytest benchmarks/ --benchmark-only --device=all \
-    --benchmark-compare=0008 --benchmark-storage=file://benchmarks/baselines
+    --benchmark-compare=0009 --benchmark-storage=file://benchmarks/baselines
 uv run python benchmarks/record_baseline.py NAME
 ```
 
@@ -172,11 +172,11 @@ Dependencies point downward only:
 
 ## 8. Benchmarks
 
-`benchmarks/` tracks GPU-relevant hot paths; baselines live in `benchmarks/baselines/` (current reference: `0008` / `v3_1`, RTX 4070 Ti, 7800X3D, WSL2).
+`benchmarks/` tracks GPU-relevant hot paths; baselines live in `benchmarks/baselines/` (current reference: `0009` / `audit_2026_12`, RTX 4070 Ti, 7800X3D, WSL2).
 
 - Equalizer benchmarks assert convergence (`benchutils.assert_converged`); random workloads come from `benchmarks/workloads.py` with fixed seeds.
 - Record baselines with `benchmarks/record_baseline.py` (separate process per file, best of `--passes`). End GPU timed bodies with `sync`; session fixture warms Numba's thread pool. `benchutils.py` provides `CudaEventTimer` and `nvtx_range`.
-- Never trust a single run: confirm deltas with an isolated re-run, a paired A/B (>= 7 alternating runs) or `CudaEventTimer`. Hot-path commits quote deltas against the reference baseline (or paired A/B across versions/unbaselined benchmarks); tolerance 5 % CPU, 10 % GPU.
+- Never trust a single run: confirm deltas with an isolated re-run, a paired A/B (>= 7 alternating runs) or `CudaEventTimer`. A single `pytest benchmarks/` process slows small GPU benchmarks that follow the equalizer workloads (2-12x), so compare a recorded baseline or paired runs; on WSL2 the GPU also has stretches of consecutive calls at about twice their time. Hot-path commits quote deltas against the reference baseline (or paired A/B across versions/unbaselined benchmarks); tolerance 5 % CPU, 10 % GPU.
 
 ---
 
