@@ -4,6 +4,10 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+## [3.14.0] - 2026-12-06
+
+Error rates that keep their counts and display them as an error-rate tester does, in powers of ten, whatever the log level.
+
 ### Changes that may need code updates
 
 - **`ber`, `ser` and `fer` return `ErrorRate` (a `float`) and `ErrorRates` (a float64 `ndarray`)**, as do `ErrorRateCurve.ber`, `fer` and `pre_fec_ber`. The values are unchanged and work as before in arithmetic and format specs (`f"{ber:.2e}"`), but they keep the counts they are the exact ratio of (`errors`, `total`) and display as an error-rate tester does, whatever the log level: `print(ber(sig))` gives `pre-FEC BER 2.4 × 10⁻³ (336 of 140,000 bits)`, a record without errors `BER 0 (0 of 3,000 bits; resolution 3.3333 × 10⁻⁴)`, and several channels or curve points one line each. Code that tests `type(x) is float` or relies on `str()` of a rate sees the new type; arithmetic, reductions and slices give plain floats and arrays, and an integer index gives the entry's `ErrorRate`.
@@ -919,7 +923,8 @@ See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.1.0) 
 
 First release. See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.0.0).
 
-[Unreleased]: https://github.com/lokgar/commkit/compare/v3.13.0...HEAD
+[Unreleased]: https://github.com/lokgar/commkit/compare/v3.14.0...HEAD
+[3.14.0]: https://github.com/lokgar/commkit/compare/v3.13.0...v3.14.0
 [3.13.0]: https://github.com/lokgar/commkit/compare/v3.12.0...v3.13.0
 [3.12.0]: https://github.com/lokgar/commkit/compare/v3.11.0...v3.12.0
 [3.11.0]: https://github.com/lokgar/commkit/compare/v3.10.2...v3.11.0
