@@ -59,6 +59,7 @@ from commkit.equalization import (
 from commkit.frequency import MthPower
 from commkit.impairments import Fiber
 from commkit.mapping import Constellation
+from commkit.metrics import ErrorRate, ErrorRates
 from commkit.recovery import BPS
 from commkit.timing import Gardner
 from tests.common.conversions import to_numpy
@@ -375,6 +376,8 @@ ROWS: list[Row] = [
         symbols=True,
     ),
     Row("commkit.coding.performance.ErrorRateCurve", VALUE),
+    Row("commkit._error_rate.ErrorRate", VALUE),
+    Row("commkit._error_rate.ErrorRates", VALUE),
     Row("commkit.coding.performance.error_rate_curve", DESIGN),
     Row("commkit.coding.exit.ExitChart", VALUE),
     Row("commkit.coding.exit.ExitCurve", VALUE),
@@ -1287,9 +1290,10 @@ def test_metric_host_values(row: Row, xp):
     for ndim in row.dims:
         out = _call(row, c, c.primary(row, ndim))
         if ndim == 1:
-            assert type(out) is float, f"returned {type(out)}"
+            # Error rates are ErrorRate, a float that keeps its counts.
+            assert type(out) is float or type(out) is ErrorRate, f"returned {type(out)}"
         else:
-            assert isinstance(out, np.ndarray), f"returned {type(out)}"
+            assert type(out) is np.ndarray or type(out) is ErrorRates, type(out)
             assert out.shape == (2,)
 
 

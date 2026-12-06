@@ -15,7 +15,10 @@ LLRs) at one sample per symbol and their reference, as arrays or as a 1-SPS
 symbols and bits; :func:`esn0` takes the oversampled waveform instead, and
 :func:`evm`, :func:`snr` and :func:`noise_variance` with ``blind=True`` a
 constellation instead of a reference.  They return host values: a ``float``
-for ``(N,)`` input and a ``(C,)`` NumPy array for ``(C, N)`` input.
+for ``(N,)`` input and a ``(C,)`` NumPy array for ``(C, N)`` input.  The
+error rates return their subclasses :class:`ErrorRate` and
+:class:`ErrorRates`, which keep the error and total counts and display as a
+bit error rate tester does: ``BER 2.4 × 10⁻³ (336 of 140,000 bits)``.
 
 Metrics never align, rotate or permute the received symbols against the
 reference: synchronization, phase-ambiguity and channel-permutation
@@ -164,11 +167,13 @@ count the noise as signal and shrink them by ``1/sqrt(1 + 1/SNR)``.
 """
 
 from .awgn import awgn_ber, awgn_gmi, awgn_mi, awgn_ser
-from .error_rates import ber, fer, ser
+from .error_rates import ErrorRate, ErrorRates, ber, fer, ser
 from .information import gmi, mi, ngmi
 from .quality import esn0, evm, noise_variance, snr
 
 __all__ = [
+    "ErrorRate",
+    "ErrorRates",
     "awgn_ber",
     "awgn_gmi",
     "awgn_mi",

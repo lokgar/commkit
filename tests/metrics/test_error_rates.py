@@ -1,5 +1,6 @@
 """Tests for the metrics' error rates (metrics/error_rates.py): BER, FER and SER."""
 
+import logging
 from typing import Any
 
 import numpy as np
@@ -242,3 +243,68 @@ class TestPostFEC:
         ).to("gpu" if xp is not np else "cpu")
         hard = sig.constellation.demap(sig.samples)
         assert metrics.ber(sig) == metrics.ber(hard, sig.reference.info_bits)
+
+
+class TestReport:
+    """The returned rates keep their counts and display them, and the INFO
+    line says the same, however few errors a short record holds."""
+
+    def test_counts_and_readout_per_channel(self, xp: Any, caplog: Any) -> None:
+        """One error in 300 000 bits next to none: a fixed-point or
+        two-decimal format would show both as zero.  The rates are the exact
+        float64 ratios, carry their counts, and read in powers of ten; the
+        error-free channel reads 0 with its resolution 1/N."""
+        tx = np.zeros((2, 300_000), dtype=np.uint8)
+        rx = tx.copy()
+        rx[0, 7] = 1
+        with caplog.at_level(logging.INFO, logger="commkit"):
+            out = metrics.ber(xp.asarray(rx), xp.asarray(tx))
+        assert isinstance(out, metrics.ErrorRates) and out.dtype == np.float64
+        assert out[0] == 1 / 300_000 and out[1] == 0.0
+        np.testing.assert_array_equal(out.errors, [1, 0])
+        np.testing.assert_array_equal(out.total, [300_000, 300_000])
+        assert repr(out) == (
+            "BER ch0  3.3333 × 10⁻⁶ (1 of 300,000 bits)\n"
+            "    ch1  0 (0 of 300,000 bits; resolution 3.3333 × 10⁻⁶)"
+        )
+        assert repr(out[0]) == "BER 3.3333 × 10⁻⁶ (1 of 300,000 bits)"
+        assert (
+            "BER: ch0 3.3333 × 10⁻⁶ (1 of 300,000 bits), "
+            "ch1 0 (0 of 300,000 bits; resolution 3.3333 × 10⁻⁶)"
+        ) in caplog.text
+
+    def test_units_and_labels_of_each_rate(self, xp: Any, caplog: Any) -> None:
+        """BER counts bits, SER symbols, FER blocks; 1-D input gives one
+        :class:`ErrorRate`, logged as it displays."""
+        c = Constellation.qam(4)
+        ref = xp.asarray(c.points[np.arange(1000) % 4])
+        rx = ref.copy()
+        rx[:3] = -rx[:3]  # three symbol errors
+        bits = xp.zeros(1000, dtype=xp.uint8)
+        wrong = bits.copy()
+        wrong[[0, 1, 150]] = 1  # two of ten 100-bit blocks
+        with caplog.at_level(logging.INFO, logger="commkit"):
+            ser = metrics.ser(rx, ref, constellation=c)
+            fer = metrics.fer(wrong, bits, info_bits=100)
+        assert isinstance(ser, metrics.ErrorRate) and ser == 3e-3
+        assert repr(ser) == "SER 3 × 10⁻³ (3 of 1,000 symbols)"
+        assert repr(fer) == "FER 2 × 10⁻¹ (2 of 10 blocks)"
+        assert repr(ser) in caplog.text and repr(fer) in caplog.text
+
+    def test_fec_labels(self, backend_device: str) -> None:
+        """A coded Signal's BER is labelled pre-FEC and counts the bits on
+        the air, a DecodeResult's post-FEC and counts the information bits
+        (7000 16-QAM symbols carry 4000 7-bit Hamming words of 4)."""
+        code = LinearBlockCode.hamming(3)
+        rx, llrs = coded_awgn(
+            code,
+            Constellation.qam(16),
+            num_symbols=7000,
+            esn0_db=13.0,
+            backend_device=backend_device,
+        )
+        out = metrics.ber(decode(llrs, code=code), rx)
+        assert out.label == "post-FEC BER" and out.total == 4000 * code.k
+        assert repr(out).startswith("post-FEC BER ")
+        pre = metrics.ber(rx)
+        assert pre.label == "pre-FEC BER" and pre.total == 4000 * code.n

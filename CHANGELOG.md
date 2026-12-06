@@ -4,6 +4,14 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+### Changes that may need code updates
+
+- **`ber`, `ser` and `fer` return `ErrorRate` (a `float`) and `ErrorRates` (a float64 `ndarray`)**, as do `ErrorRateCurve.ber`, `fer` and `pre_fec_ber`. The values are unchanged and work as before in arithmetic and format specs (`f"{ber:.2e}"`), but they keep the counts they are the exact ratio of (`errors`, `total`) and display as an error-rate tester does, whatever the log level: `print(ber(sig))` gives `pre-FEC BER 2.4 × 10⁻³ (336 of 140,000 bits)`, a record without errors `BER 0 (0 of 3,000 bits; resolution 3.3333 × 10⁻⁴)`, and several channels or curve points one line each. Code that tests `type(x) is float` or relies on `str()` of a rate sees the new type; arithmetic, reductions and slices give plain floats and arrays, and an integer index gives the entry's `ErrorRate`.
+
+### Fixed
+
+- **Error-rate reports keep every digit the record supports.** The INFO lines of `ber`, `ser`, `fer` and `error_rate_curve` read as the values display, with the counts and their unit; they showed three digits in e-notation and counts labelled "errors", and `error_rate_curve` gave no counts at all. The notebooks print the rates as they display: fixed-point formats printed few errors as `0.000` (notebooks 07 and 08), notebook 24 printed bare arrays, and zeros did not say how many bits or blocks were checked.
+
 ## [3.13.0] - 2026-12-06
 
 One reference scale, the constellation's: every block that relates samples to a constellation fits that scale itself and returns its data unrescaled, and blind metrics fit instead of deciding.
