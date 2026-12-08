@@ -9,10 +9,10 @@ from typing import Any
 
 import numpy as np
 
-from ...backend import ArrayType, to_device
-from ...core._signal_input import SignalInput
-from ...core.signal import Signal
-from ...logger import logger
+from ....backend import ArrayType
+from ....core._signal_input import SignalInput
+from ....core.signal import Signal
+from ....logger import logger
 from .._common import (
     _check_cma_kurtosis,
     _cma_profile,
@@ -21,7 +21,7 @@ from .._common import (
     _rde_ring_radii,
     _rde_rings,
 )
-from ..pilots import EqualizerPilots
+from ..pilots import EqualizerPilots, _check_pilots
 from ..result import (
     EqualizerResult,
     EqualizerState,
@@ -34,41 +34,6 @@ from ._setup import (
     _run_resumable,
     _Snapshot,
 )
-
-
-def _check_pilots(
-    samples: Any,
-    sps: int,
-    pilots: EqualizerPilots | None,
-    function_name: str,
-    state: Any = None,
-) -> tuple[Any, Any, float]:
-    """The dense pilot reference, uint8 mask and gain of ``pilots``, checked
-    before any work is done; ``(None, None, 0.0)`` without pilots.
-
-    The mask covers the output symbols of this call (a ``state`` adds its
-    pending input).  The returned gain is what the samples are de-boosted
-    by: at one sample per symbol each pilot is one sample, divided exactly.
-    Oversampled, a pulse spreads every pilot over its neighbors, so
-    dividing the pilots' own samples would notch the waveform; the
-    reference is boosted instead (gain 0 returned).
-    """
-    if pilots is None:
-        return None, None, 0.0
-    if not isinstance(pilots, EqualizerPilots):
-        raise TypeError(
-            f"{function_name}: pilots must be EqualizerPilots, got "
-            f"{type(pilots).__name__}."
-        )
-    num_ch = 1 if samples.ndim == 1 else samples.shape[0]
-    offset = 0 if state is None else state.pending.shape[-1] - state.lead
-    n_sym = (offset + samples.shape[-1]) // sps
-    reference, mask = pilots._dense(num_ch, n_sym, function_name)
-    if sps > 1 and pilots.gain_db != 0.0:
-        amp = 10.0 ** (pilots.gain_db / 20.0)
-        return reference * reference.dtype.type(amp), mask, 0.0
-    return reference, mask, pilots.gain_db
-
 
 # -----------------------------------------------------------------------------
 # BLIND equalization
@@ -100,23 +65,29 @@ def _blind_equalizer(
     sps = inp.integer_sps(sps)
     constellation = inp.constellation(constellation)
 
-    pilot_ref, pilot_mask, pilot_gain_db = _check_pilots(
+    pilot_ref, pilot_mask, pilot_gain_db, pilots_only = _check_pilots(
         inp.samples, sps, pilots, name, state
     )
     use_pilots = pilot_ref is not None
     if kind == "cma":
-        kurtosis, gaussian, step_scale = _cma_profile(constellation)
-        _check_cma_kurtosis(kurtosis, gaussian, name)
-        if step_size is None:
-            step_size = 1e-3 * step_scale
+        if pilots_only:
+            if step_size is None:
+                step_size = 1e-3
+        else:
+            kurtosis, gaussian, step_scale = _cma_profile(constellation)
+            _check_cma_kurtosis(kurtosis, gaussian, name)
+            if step_size is None:
+                step_size = 1e-3 * step_scale
     assert step_size is not None
     logger.info(
-        "%s equalizer: num_taps=%s, mu=%s, sps=%s, pilot_aided=%s, pilot_gain_db=%s",
+        "%s equalizer: num_taps=%s, mu=%s, sps=%s, pilot_aided=%s, "
+        "pilots_only=%s, pilot_gain_db=%s",
         label,
         num_taps,
         step_size,
         sps,
         use_pilots,
+        pilots_only,
         pilot_gain_db,
     )
 
@@ -142,25 +113,19 @@ def _blind_equalizer(
         state=state,
         store_weights=store_weights,
         pad_mode=pad_mode,
-        pilot_mask=pilot_mask if use_pilots else None,
+        pilot_ref=pilot_ref,
+        pilot_mask=pilot_mask,
         pilot_gain_db=pilot_gain_db,
+        pilots_only=pilots_only,
     )
     mu = np.float32(step_size)
-    if use_pilots:
-        pref = np.ascontiguousarray(to_device(pilot_ref, "cpu"), dtype=np.complex64)
-        pmask = np.ascontiguousarray(pilot_mask, dtype=np.uint8)
-    else:
-        pref = np.empty((run.num_ch, 0), np.complex64)
-        pmask = np.empty(0, np.uint8)
 
     def segment(start: int, stop: int) -> None:
         """Run the kernel over symbols ``start`` to ``stop``."""
         x, _, _, y_out, e_out, w_hist = run.segment(start, stop)
         kernel(
             x, run.W, mu, target, run.stride, store_weights, y_out, e_out, w_hist,
-            use_pilots,
-            np.ascontiguousarray(pref[:, start:]) if use_pilots else pref,
-            np.ascontiguousarray(pmask[start:]) if use_pilots else pmask,
+            *run.pilot_segment(start),
         )  # fmt: skip
 
     resume = run.n_done
@@ -196,10 +161,13 @@ def cma(
     up to a phase, so a carrier-phase recovery stage (e.g. Viterbi-Viterbi or
     pilot-aided) usually follows.
 
-    With ``pilots`` the equalizer runs pilot-aided: the Godard error at the
-    data positions, the LMS error towards the known symbol at the pilot
-    positions, which resolves the phase there while the data positions stay
-    blind.  ``EqualizerPilots.from_frame(frame)`` takes the pilots of a
+    With ``pilots`` the equalizer runs pilot-aided: by default the Godard
+    error at the data positions and the LMS error towards the known symbol at
+    the pilot positions, which resolves the phase there while the data
+    positions stay blind.  With ``pilots.pilots_only=True``, data positions
+    keep zero error and frozen weights so only pilot positions adapt (using
+    the LMS residual, bypassing the Godard criterion and kurtosis check).
+    ``EqualizerPilots.from_frame(frame)`` takes the pilots of a
     ``SingleCarrierFrame``.
 
     Parameters
@@ -452,8 +420,10 @@ def rde(
            w_{c,c'} -= mu * conj(e_c[n]) * x_{c',n}
 
     **Pilot-aided** (with ``pilots``): as for :func:`cma`, the RDE error at
-    a pilot position is replaced by ``e_p[n] = p[n] - y[n]`` with the LMS sign ``+mu``, which
-    resolves the phase there.
+    a pilot position is replaced by ``e_p[n] = p[n] - y[n]`` with the LMS sign
+    ``+mu``, which resolves the phase there.  With ``pilots.pilots_only=True``,
+    data positions keep zero error and frozen weights so only pilot positions
+    adapt (bypassing the ring-radius update on data).
 
     **Why RDE beats CMA on high-order QAM.**  For unit-power 16-QAM the
     Godard radius is ``R² = E[|s|⁴]/E[|s|²] ≈ 1.32``, a poor stand-in for the

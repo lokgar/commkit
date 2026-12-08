@@ -1,10 +1,11 @@
 """Frequency-domain (FDAF) block equalizers (private).
 
 - ``_engine.py``: the block loop, filter and gradient update shared by all.
-- ``_dd.py``: :func:`block_lms`, the trained and decision-directed block
-  equalizer.
-- ``_blind.py``: :func:`block_cma` and :func:`block_rde`, the blind block
-  equalizers, and their FDAF loop.
+- ``_cpr.py``: hard-decision slicer and inline BPS carrier recovery.
+- ``_dd.py``: :func:`block_lms`, the trained, decision-directed and pilot-aided
+  block equalizer.
+- ``_blind.py``: :func:`block_cma` and :func:`block_rde`, the blind and
+  pilot-aided block equalizers, and their FDAF loop.
 
 The public names are re-exported by :mod:`commkit.equalization`.
 """

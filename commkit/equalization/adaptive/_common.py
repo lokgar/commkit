@@ -1,7 +1,7 @@
-"""Shared helpers of the equalization package (private).
+"""Shared helpers of the adaptive equalizers (private).
 
-Normalization, padding, weight initialization and validation, used by the
-sequential and the block equalizers.
+Normalization, padding, weight initialization, validation and blind criteria,
+used by the sequential and block equalizers (and ``linear.apply_taps``).
 """
 
 from __future__ import annotations
@@ -11,15 +11,14 @@ from typing import Any
 
 import numpy as np
 
-from .._array import as_2d, require_integer_sps, restore_1d
-from ..backend import _to_host, dispatch, to_device
-from ..logger import logger
-from ..math import rms
-from .result import EqualizerResult, EqualizerState
+from ..._array import as_2d, require_integer_sps
+from ...backend import _to_host, dispatch, to_device
+from ...logger import logger
+from ...math import rms
 
 
 def _numba() -> ModuleType:
-    """``equalization._numba_loops``, imported (with Numba) on first use."""
+    """``equalization.adaptive._numba_loops``, imported (with Numba) on first use."""
     from . import _numba_loops
 
     return _numba_loops
@@ -181,112 +180,6 @@ def _validate_w_init(w: np.ndarray, num_ch: int, num_taps: int) -> np.ndarray:
     raise ValueError(
         f"initial_taps shape {tuple(w.shape)} does not match expected "
         f"(num_ch={num_ch}, num_ch={num_ch}, num_taps={num_taps}) = {expected}."
-    )
-
-
-def _prepare_training(
-    training_symbols: Any,
-    num_ch: int,
-    n_sym: int,
-) -> tuple[np.ndarray, int]:
-    """Training symbols for the Numba scan kernels, from host input.
-
-    Returns ``(train_full, n_train)``: complex64 ``(C, n_train)``,
-    C-contiguous, with ``n_train = min(K, n_sym)`` for ``(K,)`` (shared) or
-    ``(C, K)`` input; ``None`` gives ``(C, 0)`` and 0.
-    """
-    if training_symbols is None:
-        return np.zeros((num_ch, 0), dtype=np.complex64), 0
-    train_arr, _ = as_2d(
-        np.asarray(training_symbols, dtype=np.complex64), name="training_symbols"
-    )
-    n_train_aligned = max(0, min(train_arr.shape[1], n_sym))
-    train_full = np.empty((num_ch, n_train_aligned), dtype=np.complex64)
-    train_full[:] = train_arr[:, :n_train_aligned]
-    return train_full, n_train_aligned
-
-
-def _unpack_result(
-    y_out: np.ndarray,
-    e_out: np.ndarray,
-    W_final: np.ndarray,
-    w_hist: np.ndarray,
-    was_1d: bool,
-    store_weights: bool,
-    n_sym: int | None = None,
-    xp: Any = np,
-    num_train_symbols: int = 0,
-    input_norm_factor: Any = 1.0,
-    phase_trajectory: Any = None,
-    state: EqualizerState | None = None,
-    tail_trim: int = 0,
-) -> EqualizerResult:
-    """Convert the Numba kernels' host outputs into an ``EqualizerResult``.
-
-    The outputs are moved to ``xp``, the array module of the input.
-
-    Parameters
-    ----------
-    y_out : numpy.ndarray
-        Equalized symbols, complex64, ``(N_sym, C)``.
-    e_out : numpy.ndarray
-        Errors, complex64, ``(N_sym, C)``.
-    W_final : numpy.ndarray
-        Final weights, complex64, ``(C, C, num_taps)``.
-    w_hist : numpy.ndarray
-        Weight history, ``(N_sym, C, C, num_taps)``, or a ``(1, ...)``
-        placeholder without ``store_weights``.
-    was_1d : bool
-        Squeeze the channel axes for SISO input.
-    store_weights : bool
-        Return ``w_hist`` as ``weights_history``; otherwise it is ``None``.
-    n_sym : int, optional
-        Number of symbols to keep; by default all.
-    xp : module, default numpy
-        Array module of the outputs (``numpy`` or ``cupy``).
-    num_train_symbols : int, default 0
-        Training symbols used, stored in the result.
-    input_norm_factor : float or numpy.ndarray, default 1.0
-        Input normalization factor, stored in the result.
-    phase_trajectory : ndarray, optional
-        Phase of the inline CPR, already on ``xp`` and in the output layout.
-    state : EqualizerState, optional
-        Continuation state, stored in the result.
-    tail_trim : int, default 0
-        Symbols trimmed from the tail (RLS), stored in the result.
-
-    Returns
-    -------
-    EqualizerResult
-    """
-    y_hat = xp.asarray(y_out.T)  # (N_sym, C) -> (C, N_sym)
-    errors = xp.asarray(e_out.T)
-    W = xp.asarray(W_final)
-
-    if n_sym is not None:
-        y_hat = y_hat[..., :n_sym]
-        errors = errors[..., :n_sym]
-
-    if was_1d:
-        y_hat, errors = restore_1d(was_1d, y_hat, errors)
-        W = W[0, 0]
-
-    w_history = None
-    if store_weights:
-        w_history = xp.asarray(w_hist if n_sym is None else w_hist[:n_sym])
-        if was_1d:
-            w_history = w_history[:, 0, 0, :]
-
-    return EqualizerResult(
-        y_hat=y_hat,
-        weights=W,
-        error=errors,
-        weights_history=w_history,
-        num_train_symbols=num_train_symbols,
-        input_norm_factor=input_norm_factor,
-        phase_trajectory=phase_trajectory,
-        state=state,
-        tail_trim=tail_trim,
     )
 
 

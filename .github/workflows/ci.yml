@@ -130,7 +130,7 @@ jobs:
       - name: Kernel coverage report
         run: >-
           uv run coverage report --show-missing --fail-under=85
-          --include="commkit/equalization/_numba_loops.py,commkit/mapping/_numba_llr.py,commkit/recovery/_numba_loops.py,commkit/coding/_numba_loops.py,commkit/coding/_numba_trellis.py,commkit/timing/_numba_loops.py,commkit/filtering/_numba_loops.py,commkit/_numba_interpolation.py,commkit/_numba_frequency.py"
+          --include="commkit/equalization/adaptive/_numba_loops.py,commkit/mapping/_numba_llr.py,commkit/recovery/_numba_loops.py,commkit/coding/_numba_loops.py,commkit/coding/_numba_trellis.py,commkit/timing/_numba_loops.py,commkit/filtering/_numba_loops.py,commkit/_numba_interpolation.py,commkit/_numba_frequency.py"
 
 # GPU legs (--device=gpu / --device=all) require CuPy + CUDA and are run
 # manually or on a self-hosted runner; they are intentionally not part of

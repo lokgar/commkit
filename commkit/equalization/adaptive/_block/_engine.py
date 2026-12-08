@@ -18,12 +18,12 @@ from typing import Any
 
 import numpy as np
 
-from ... import _fft
-from ..._array import as_2d, broadcast_channels, require_int, warn_if_double
-from ..._cuda.graphs import GraphRunner
-from ...backend import ArrayType, dispatch, to_device
-from ...logger import logger
-from ...math import _next_pow2
+from .... import _fft
+from ...._array import as_2d, broadcast_channels, require_int, warn_if_double
+from ...._cuda.graphs import GraphRunner
+from ....backend import ArrayType, dispatch, to_device
+from ....logger import logger
+from ....math import _next_pow2
 from .._common import (
     _build_padded_samples,
     _init_butterfly_weights,
@@ -31,6 +31,7 @@ from .._common import (
     _validate_sps,
     _validate_w_init,
 )
+from ..pilots import _deboost_pilot_samples
 from ..result import EqualizerState, _check_state
 
 
@@ -236,20 +237,9 @@ def _prepare_block(
                 f"symbols but the record holds {n_sym}; slice it to the record."
             )
 
-    if pilot_mask is not None and pilot_gain_db != 0.0:
-        amp = xp.float32(10.0 ** (pilot_gain_db / 20.0))
-        smask_np = np.repeat(np.asarray(pilot_mask).astype(bool), sps)
-        if state is not None:  # the pending samples were de-boosted already
-            new = np.zeros(offset + N, dtype=bool)
-            new[: smask_np.size] = smask_np[: offset + N]
-            smask_np = new[offset:]
-        elif smask_np.size != N:
-            full = np.zeros(N, dtype=bool)
-            full[: smask_np.size] = smask_np[:N]
-            smask_np = full
-        smask = xp.asarray(smask_np)
-        samples = samples.copy()
-        samples[..., smask] /= amp
+    samples = _deboost_pilot_samples(
+        samples, pilot_mask, pilot_gain_db, sps, state=state, offset=offset, xp=xp
+    )
 
     samples, eq_norm = _normalize_inputs(
         samples,

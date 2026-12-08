@@ -10,13 +10,14 @@ from typing import Any
 
 import numpy as np
 
-from ...backend import ArrayType
-from ...core._signal_input import SignalInput
-from ...core.signal import Signal
-from ...logger import logger
-from ...mapping._lattice import slicer_params
-from ...recovery import BPS, PLL
+from ....backend import ArrayType
+from ....core._signal_input import SignalInput
+from ....core.signal import Signal
+from ....logger import logger
+from ....mapping._lattice import slicer_params
+from ....recovery import BPS, PLL
 from .._common import _numba
+from ..pilots import EqualizerPilots, _check_pilots
 from ..result import (
     EqualizerResult,
     EqualizerState,
@@ -95,6 +96,7 @@ def _cpr_segment(
             phase[start:stop],
             w_hist,
             *slicer,
+            *run.pilot_segment(start),
         )
 
     def snapshot() -> _Snapshot:
@@ -120,6 +122,7 @@ def lms(
     center_tap: int | None = None,
     initial_taps: ArrayType | None = None,
     cpr: PLL | BPS | None = None,
+    pilots: EqualizerPilots | None = None,
     state: EqualizerState | None = None,
     pad_mode: str = "zeros",
 ) -> EqualizerResult:
@@ -132,6 +135,11 @@ def lms(
     With ``training_symbols`` the equalizer adapts to them first, then
     switches to decision-directed (DD) adaptation on decisions against
     ``constellation``; without them it is decision-directed throughout.
+    With ``pilots`` (:class:`EqualizerPilots`), pilot positions always adapt
+    towards their known symbols (preventing decision errors and anchoring
+    an inline PLL); with ``pilots.pilots_only=True``, data positions keep
+    zero error and frozen taps (and no ``constellation`` is needed unless
+    ``cpr=BPS(...)`` is used).
     For ``(C, N)`` input the filter is a ``(C, C, num_taps)`` butterfly:
     every output is a weighted sum of all input streams, which cancels the
     crosstalk between them.
@@ -213,13 +221,19 @@ def lms(
         nested ``CycleSlip(history=, threshold=)`` predicts each phase from a
         linear fit through the last ``history`` values and removes the
         nearest multiple of ``2π/S`` from a deviation beyond ``threshold``.
+    pilots : EqualizerPilots, optional
+        Known pilot symbols, their positions among the ``N_sym`` output
+        symbols, their boost and whether to adapt on pilots only
+        (see :class:`EqualizerPilots`).  May be combined with leading
+        ``training_symbols`` (for example a frame preamble plus periodic
+        payload pilots).
     state : EqualizerState, optional
         Continue from ``result.state`` of an earlier call of this equalizer
         with the same configuration: its weights, normalization, inline CPR
         state and the input from where it stopped.  The earlier result's last
         ``state.overlap`` symbols are computed again here, so the outputs
-        join into exactly one uninterrupted run.  Training symbols start at
-        this call's first output symbol.
+        join into exactly one uninterrupted run.  Training symbols and pilots
+        start at this call's first output symbol.
     pad_mode : {'zeros', 'edge', 'reflect'}, default 'zeros'
         Padding of a cold start before the first ``center_tap`` positions:
         ``'zeros'`` prepends zeros, ``'edge'`` repeats the first sample and
@@ -336,16 +350,21 @@ def lms(
     sps = inp.integer_sps(sps)
     constellation = inp.constellation(constellation)
 
+    pilot_ref, pilot_mask, pilot_gain_db, pilots_only = _check_pilots(
+        inp.samples, sps, pilots, "lms()", state
+    )
+    use_pilots = pilot_ref is not None
     inline = _inline_cpr(cpr, constellation, "lms()")
 
     n_train_log = training_symbols.shape[-1] if training_symbols is not None else 0
     logger.info(
-        "LMS equalizer: num_taps=%s, mu=%s, sps=%s, n_train=%s%s",
+        "LMS equalizer: num_taps=%s, mu=%s, sps=%s, n_train=%s%s%s",
         num_taps,
         step_size,
         sps,
         n_train_log,
         f", cpr={type(cpr).__name__}" if cpr is not None else "",
+        f", pilot_aided=True(pilots_only={pilots_only})" if use_pilots else "",
     )
 
     run = _prepare_sequential(
@@ -360,9 +379,16 @@ def lms(
         pad_mode=pad_mode,
         cpr=cpr,
         training_symbols=training_symbols,
+        pilot_ref=pilot_ref,
+        pilot_mask=pilot_mask,
+        pilot_gain_db=pilot_gain_db,
+        pilots_only=pilots_only,
+    )
+    need_decisions = (not pilots_only and run.n_train < run.n_sym) or isinstance(
+        cpr, BPS
     )
     constellation_np = _dd_constellation(
-        constellation, "lms()", decisions=run.n_train < run.n_sym
+        constellation, "lms()", decisions=need_decisions
     )
     sq_side, sq_lev_min, sq_d_grid = slicer_params(constellation)
     slicer = (sq_lev_min, sq_d_grid, np.int32(sq_side))
@@ -389,6 +415,7 @@ def lms(
                 e_out,
                 w_hist,
                 *slicer,
+                *run.pilot_segment(start),
             )
 
         def snapshot() -> _Snapshot:
@@ -420,8 +447,10 @@ def lms(
         snapshot=snap,
         phase_out=phase_out,
     )
-    result = _log_equalizer_exit(result, name="LMS")
-    result = _check_decision_power(result, constellation, "lms()")
+    label = "LMS" if not use_pilots else "LMS(PA)"
+    result = _log_equalizer_exit(result, name=label)
+    if not pilots_only:
+        result = _check_decision_power(result, constellation, "lms()")
     return _attach_equalized_signal(result, sig, state)
 
 
@@ -449,6 +478,7 @@ def rls(
     center_tap: int | None = None,
     initial_taps: ArrayType | None = None,
     cpr: PLL | BPS | None = None,
+    pilots: EqualizerPilots | None = None,
     state: EqualizerState | None = None,
     pad_mode: str = "zeros",
 ) -> EqualizerResult:
@@ -457,7 +487,11 @@ def rls(
     RLS converges faster than LMS at a higher cost per symbol:
     ``O((C·num_taps)²)`` for the rank-1 Riccati update against
     ``O(C·num_taps)`` for LMS.  It keeps the inverse correlation matrix ``P``
-    of the stacked input windows.
+    of the stacked input windows.  With ``pilots`` (:class:`EqualizerPilots`),
+    pilot positions adapt towards the known symbols; with
+    ``pilots.pilots_only=True``, both ``W`` and ``P`` stay frozen on data
+    positions (avoiding decision errors and skipping the ``O((C·num_taps)²)``
+    update between pilots).
 
     Parameters
     ----------
@@ -534,6 +568,11 @@ def rls(
         Only for a cold start: a ``state`` carries its own weights.
     cpr : PLL or BPS, optional
         Inline carrier-phase recovery, as for :func:`lms`; ``None`` for none.
+    pilots : EqualizerPilots, optional
+        Known pilot symbols, their positions among the ``N_sym`` output
+        symbols, their boost and whether to adapt on pilots only (see
+        :class:`EqualizerPilots`).  With ``pilots_only=True``, both ``W``
+        and ``P`` stay frozen on data positions.
     state : EqualizerState, optional
         Continue from ``result.state`` of an earlier call with the same
         configuration, as for :func:`lms`; the state also carries ``P``.
@@ -599,13 +638,17 @@ def rls(
             sps,
         )
 
+    pilot_ref, pilot_mask, pilot_gain_db, pilots_only = _check_pilots(
+        inp.samples, sps, pilots, "rls()", state
+    )
+    use_pilots = pilot_ref is not None
     inline = _inline_cpr(cpr, constellation, "rls()")
 
     n_train_log = training_symbols.shape[-1] if training_symbols is not None else 0
     tail_trim = num_taps // 2
     logger.info(
         "RLS equalizer: num_taps=%s, forgetting_factor=%s, regularization=%.2e, "
-        "leakage=%.2e, sps=%s, n_train=%s, tail_trim=%s%s",
+        "leakage=%.2e, sps=%s, n_train=%s, tail_trim=%s%s%s",
         num_taps,
         forgetting_factor,
         regularization,
@@ -614,6 +657,7 @@ def rls(
         n_train_log,
         tail_trim,
         f", cpr={type(cpr).__name__}" if cpr is not None else "",
+        f", pilot_aided=True(pilots_only={pilots_only})" if use_pilots else "",
     )
 
     run = _prepare_sequential(
@@ -628,12 +672,19 @@ def rls(
         pad_mode=pad_mode,
         cpr=cpr,
         training_symbols=training_symbols,
+        pilot_ref=pilot_ref,
+        pilot_mask=pilot_mask,
+        pilot_gain_db=pilot_gain_db,
+        pilots_only=pilots_only,
     )
     # Early-halt boundary: freeze W and P once the sliding window reaches the
     # right zero-padding (last num_taps//2 symbols have contaminated windows).
     n_update_halt = max(0, run.n_sym - num_taps // 2)
+    need_decisions = (not pilots_only and run.n_train < run.n_sym) or isinstance(
+        cpr, BPS
+    )
     constellation_np = _dd_constellation(
-        constellation, "rls()", decisions=run.n_train < run.n_sym
+        constellation, "rls()", decisions=need_decisions
     )
     sq_side, sq_lev_min, sq_d_grid = slicer_params(constellation)
     slicer = (sq_lev_min, sq_d_grid, np.int32(sq_side))
@@ -671,6 +722,7 @@ def rls(
                 e_out,
                 w_hist,
                 *slicer,
+                *run.pilot_segment(start),
             )
 
         def snapshot() -> _Snapshot:
@@ -715,6 +767,8 @@ def rls(
     # logging or checking decision power.
     if not bool(run.xp.isfinite(result.weights).all()):
         raise RuntimeError(_rls_divergence_message(forgetting_factor, regularization))
-    result = _log_equalizer_exit(result, name="RLS")
-    result = _check_decision_power(result, constellation, "rls()")
+    label = "RLS" if not use_pilots else "RLS(PA)"
+    result = _log_equalizer_exit(result, name=label)
+    if not pilots_only:
+        result = _check_decision_power(result, constellation, "rls()")
     return _attach_equalized_signal(result, sig, state)

@@ -136,7 +136,7 @@ def test_godard_radius_follows_the_constellation_scale():
     """R2 = E|c|⁴/E|c|² scales with the power of the points, with or without
     a prior: 16-QAM at power 4 has R2 = 4 · 1.32 = 5.28 both ways (dividing
     by (E|c|²)² gave 1.32 with a pmf)."""
-    from commkit.equalization._common import _godard_radius
+    from commkit.equalization.adaptive._common import _godard_radius
 
     pts = 2.0 * Constellation.qam(16).points
     uniform = Constellation(pts)
@@ -151,7 +151,7 @@ def test_cma_profile_kurtosis_and_step_scale():
     Gaussian's 3.  The step scale is d_min² / E[(|s|² - R²)² |s|²] over its
     16-QAM value (0.4 / 0.2176): 64-QAM has d_min² = 4/42 and self-noise
     328/1029 (exact, over the 64 points), hence 0.163.  None of it depends on the scale of the points."""
-    from commkit.equalization._common import _cma_profile
+    from commkit.equalization.adaptive._common import _cma_profile
 
     k16, g16, s16 = _cma_profile(Constellation.qam(16))
     assert (k16, g16, s16) == pytest.approx((1.32, 2.0, 1.0))

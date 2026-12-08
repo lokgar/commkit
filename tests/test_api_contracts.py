@@ -408,7 +408,7 @@ ROWS: list[Row] = [
     Row("commkit.core.generation.generate", SYNTHESIS, data=1),
     # --- equalization -------------------------------------------------------
     Row(
-        "commkit.equalization._sequential._dd.lms",
+        "commkit.equalization.adaptive._sequential._dd.lms",
         EQUALIZER,
         data=2,
         call=lambda c, x: _a(
@@ -417,7 +417,7 @@ ROWS: list[Row] = [
         conflict=SPS_CONFLICT,
     ),
     Row(
-        "commkit.equalization._sequential._dd.rls",
+        "commkit.equalization.adaptive._sequential._dd.rls",
         EQUALIZER,
         data=2,
         call=lambda c, x: _a(
@@ -426,19 +426,19 @@ ROWS: list[Row] = [
         conflict=SPS_CONFLICT,
     ),
     Row(
-        "commkit.equalization._sequential._blind.cma",
+        "commkit.equalization.adaptive._sequential._blind.cma",
         EQUALIZER,
         call=lambda c, x: _a(x, num_taps=5, sps=SPS, constellation=C16),
         conflict=SPS_CONFLICT,
     ),
     Row(
-        "commkit.equalization._sequential._blind.rde",
+        "commkit.equalization.adaptive._sequential._blind.rde",
         EQUALIZER,
         call=lambda c, x: _a(x, num_taps=5, sps=SPS, constellation=C16),
         conflict=SPS_CONFLICT,
     ),
     Row(
-        "commkit.equalization._block._dd.block_lms",
+        "commkit.equalization.adaptive._block._dd.block_lms",
         EQUALIZER,
         data=2,
         call=lambda c, x: _a(
@@ -452,18 +452,18 @@ ROWS: list[Row] = [
         conflict=SPS_CONFLICT,
     ),
     Row(
-        "commkit.equalization._block._blind.block_cma",
+        "commkit.equalization.adaptive._block._blind.block_cma",
         EQUALIZER,
         call=lambda c, x: _a(x, num_taps=5, sps=SPS, block_size=64, constellation=C16),
         conflict=SPS_CONFLICT,
     ),
     Row(
-        "commkit.equalization._block._blind.block_rde",
+        "commkit.equalization.adaptive._block._blind.block_rde",
         EQUALIZER,
         call=lambda c, x: _a(x, num_taps=5, sps=SPS, block_size=64, constellation=C16),
         conflict=SPS_CONFLICT,
     ),
-    Row("commkit.equalization.pilots.EqualizerPilots", VALUE),
+    Row("commkit.equalization.adaptive.pilots.EqualizerPilots", VALUE),
     Row(
         "commkit.equalization.linear.apply_taps",
         RATE_CHANGE,
@@ -478,16 +478,16 @@ ROWS: list[Row] = [
         data=2,
         call=lambda c, x: _a(x, x, nfft=128),
     ),
-    Row("commkit.equalization.linear.GainEstimate", VALUE),
+    Row("commkit.equalization.gain.GainEstimate", VALUE),
     Row(
-        "commkit.equalization.linear.estimate_gain",
+        "commkit.equalization.gain.estimate_gain",
         ESTIMATE,
         data=2,
         call=lambda c, x: _a(x, _ref(c, x)),
         symbols=True,
     ),
     Row(
-        "commkit.equalization.linear.correct_gain",
+        "commkit.equalization.gain.correct_gain",
         TRANSFORM,
         data=2,
         call=lambda c, x: _a(x, _gain(c, x)),
@@ -520,8 +520,8 @@ ROWS: list[Row] = [
     Row("commkit.equalization.polarization.PolarizationEstimate", VALUE),
     Row("commkit.equalization.polarization.PolarizationTonesEstimate", VALUE),
     Row("commkit.equalization.polarization.PolarizationTones", VALUE),
-    Row("commkit.equalization.result.EqualizerState", VALUE),
-    Row("commkit.equalization.result.EqualizerResult", VALUE),
+    Row("commkit.equalization.adaptive.result.EqualizerState", VALUE),
+    Row("commkit.equalization.adaptive.result.EqualizerResult", VALUE),
     # --- filtering ----------------------------------------------------------
     Row("commkit.filtering.pulses.Gaussian", VALUE),
     Row("commkit.filtering.pulses.Pulse", VALUE),

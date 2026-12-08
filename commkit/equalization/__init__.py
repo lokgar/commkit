@@ -1,17 +1,18 @@
 """Equalization: the inverses of channel and front-end responses.
 
 - Sequential (symbol-by-symbol) equalizers :func:`lms` and :func:`rls`
-  (trained, then decision-directed) and :func:`cma` and :func:`rde` (blind),
-  as Numba loops on the CPU; :class:`EqualizerPilots` runs the blind ones
-  pilot-aided.
+  (trained, decision-directed or pilot-aided) and :func:`cma` and :func:`rde`
+  (blind or pilot-aided), as Numba loops on the CPU; :class:`EqualizerPilots`
+  runs any of them pilot-aided (hybrid or ``pilots_only=True``).
 - Frequency-domain block equalizers :func:`block_lms`, :func:`block_cma` and
-  :func:`block_rde`, on the input's device (CUDA graphs on the GPU).
+  :func:`block_rde`, on the input's device (CUDA graphs on the GPU,
+  pilot-aided included).
 - Linear block equalization: :func:`estimate_channel` (a
   :class:`ChannelEstimate` from a known reference), :func:`correct_channel`
   (its ZF / MMSE inverse) and :func:`apply_taps` (frozen taps).
-- Gain: :func:`estimate_gain` (the data-aided amplitude gain against a
-  reference, a :class:`GainEstimate`) and :func:`correct_gain`, which puts
-  symbols on the reference's scale before LLRs.
+- Gain: :func:`estimate_gain` (data-aided against a reference or blind M2M4
+  against a constellation, a :class:`GainEstimate`) and :func:`correct_gain`,
+  which puts symbols on the reference's or constellation's scale before LLRs.
 - Polarization demultiplexing: :func:`estimate_polarization` (a
   :class:`PolarizationEstimate`) with :class:`PolarizationTones` (a
   :class:`PolarizationTonesEstimate`), and
@@ -38,8 +39,18 @@ return an :class:`EqualizerResult`, whose ``state`` (an
 
 from __future__ import annotations
 
-from ._block import block_cma, block_lms, block_rde
-from ._sequential import cma, lms, rde, rls
+from .adaptive import (
+    EqualizerPilots,
+    EqualizerResult,
+    EqualizerState,
+    block_cma,
+    block_lms,
+    block_rde,
+    cma,
+    lms,
+    rde,
+    rls,
+)
 from .fiber import (
     ChromaticDispersionEstimate,
     ClockToneScan,
@@ -52,6 +63,7 @@ from .fiber import (
     dispersion_compensation_taps,
     estimate_chromatic_dispersion,
 )
+from .gain import GainEstimate, correct_gain, estimate_gain
 from .iq import (
     GramSchmidt,
     IQImbalanceEstimate,
@@ -61,14 +73,10 @@ from .iq import (
 )
 from .linear import (
     ChannelEstimate,
-    GainEstimate,
     apply_taps,
     correct_channel,
-    correct_gain,
     estimate_channel,
-    estimate_gain,
 )
-from .pilots import EqualizerPilots
 from .polarization import (
     PolarizationEstimate,
     PolarizationTones,
@@ -76,7 +84,6 @@ from .polarization import (
     correct_polarization,
     estimate_polarization,
 )
-from .result import EqualizerResult, EqualizerState
 
 __all__ = [
     "ChannelEstimate",

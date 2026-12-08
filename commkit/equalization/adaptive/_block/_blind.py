@@ -13,11 +13,10 @@ from typing import Any
 
 import numpy as np
 
-from ..._array import broadcast_channels
-from ...backend import ArrayType, to_device
-from ...core._signal_input import SignalInput
-from ...core.signal import Signal
-from ...logger import logger
+from ....backend import ArrayType, to_device
+from ....core._signal_input import SignalInput
+from ....core.signal import Signal
+from ....logger import logger
 from .._common import (
     _check_cma_kurtosis,
     _cma_profile,
@@ -25,8 +24,7 @@ from .._common import (
     _rde_ring_radii,
     _rde_rings,
 )
-from .._sequential._blind import _check_pilots
-from ..pilots import EqualizerPilots
+from ..pilots import EqualizerPilots, _check_pilots, _pilots_to_device
 from ..result import (
     EqualizerResult,
     EqualizerState,
@@ -72,8 +70,9 @@ class _BlockBlindRun:
     """One ``block_cma`` / ``block_rde`` run: buffers and the block loop's steps.
 
     The methods are the callbacks of :func:`._engine._block_loop`; results go
-    to the persistent ``y_ws`` and ``e_ws``, so a block without pilots is
-    CUDA-graph capturable.
+    to the persistent ``y_ws`` and ``e_ws`` and pilot symbols are staged into
+    ``pref_ws`` and ``pmask_ws`` via ``run.take``, so every full block —
+    blind or pilot-aided — is CUDA-graph capturable.
     """
 
     run: _Block
@@ -81,30 +80,46 @@ class _BlockBlindRun:
     r2: float  # Godard radius (CMA)
     rings: ArrayType | None  # RDE: (2, K) squared radii and decision bounds
     rde_error: Any  # the CuPy RDE error kernel, or None
-    pilot: tuple[ArrayType, ArrayType] | None  # (reference (C, N), mask (N,))
+    pilot: tuple[ArrayType, ArrayType] | None  # (pref (C, N), pmask (1, N) uint8)
+    pilots_only: bool
     y_all: ArrayType  # (C, n_sym) outputs
     e_all: ArrayType  # (C, n_sym) errors
     e_scatter: ArrayType  # (C, fftsize) gradient scratch
     y_ws: ArrayType  # (C, block_size) the block's outputs
     e_ws: ArrayType  # (C, block_size) the block's errors
+    pref_ws: ArrayType  # (C, block_size) staged pilot refs, (C, 0) without
+    pmask_ws: ArrayType  # (1, block_size) uint8 staged pilot mask, (1, 0) without
+    zero: ArrayType  # 0-d complex64 device zero (graph-safe)
     snap: list[np.ndarray] = field(default_factory=list)  # weights at the resume
+
+    def prepare(self, B: int, b_start: int) -> None:
+        """Stage this block's pilot references and mask via the device block index."""
+        if self.pilot is not None:
+            pref, pmask = self.pilot
+            self.run.take(self.pref_ws, pref, B)
+            self.run.take(self.pmask_ws, pmask, B)
 
     def run_block(self, B: int, b_start: int) -> None:
         """Forward FDAF, blind error (the LMS residual at pilots), update."""
         run, xp = self.run, self.run.xp
         y_block, X_fd = _fdaf_forward(run.h, run.x_win, run.fftsize, run.sps, B, xp)
-        abs2 = xp.real(y_block * xp.conj(y_block))  # (C, B) strict-real |y|^2
-        if self.rings is None:  # CMA
-            e = y_block * (xp.float32(self.r2) - abs2)
-        elif self.rde_error is not None:  # RDE: nearest ring radius per symbol
-            e = self.rde_error(y_block, abs2, self.rings, np.int32(self.rings.shape[1]))
+        if self.pilot is not None and self.pilots_only:
+            pm = self.pmask_ws[:, :B] != 0
+            e = xp.where(pm, self.pref_ws[:, :B] - y_block, self.zero)
         else:
-            ring2, bounds2 = self.rings[0], self.rings[1, :-1]
-            e = y_block * (ring2[np.searchsorted(bounds2, abs2)] - abs2)
-        if self.pilot is not None:
-            pref, pmask = self.pilot
-            pm = pmask[b_start : b_start + B][None, :]
-            e = xp.where(pm, pref[:, b_start : b_start + B] - y_block, e)
+            abs2 = xp.real(y_block * xp.conj(y_block))  # (C, B) strict-real |y|^2
+            if self.rings is None:  # CMA
+                e = y_block * (xp.float32(self.r2) - abs2)
+            elif self.rde_error is not None:  # RDE: nearest ring radius per symbol
+                e = self.rde_error(
+                    y_block, abs2, self.rings, np.int32(self.rings.shape[1])
+                )
+            else:
+                ring2, bounds2 = self.rings[0], self.rings[1, :-1]
+                e = y_block * (ring2[np.searchsorted(bounds2, abs2)] - abs2)
+            if self.pilot is not None:
+                pm = self.pmask_ws[:, :B] != 0
+                e = xp.where(pm, self.pref_ws[:, :B] - y_block, e)
         self.y_ws[:, :B] = y_block
         self.e_ws[:, :B] = e
         _fdaf_gradient_update(
@@ -138,6 +153,7 @@ def _block_fdaf_blind(
     pilot_ref: Any,
     pilot_mask: np.ndarray | None,
     pilot_gain_db: float,
+    pilots_only: bool,
     cuda_graph: bool,
     name: str,
 ) -> EqualizerResult:
@@ -174,7 +190,7 @@ def _block_fdaf_blind(
         mu = step_size
     logger.info(
         "%s: C=%s, num_taps=%s, sps=%s, block_size=%s, fftsize=%s, mu=%s, "
-        "n_sym=%s, pilot_aided=%s",
+        "n_sym=%s, pilot_aided=%s, pilots_only=%s",
         name,
         C,
         run.num_taps,
@@ -184,15 +200,13 @@ def _block_fdaf_blind(
         mu,
         n_sym,
         use_pilots,
+        pilots_only,
     )
 
     pilot = None
     if use_pilots:
-        pref = xp.asarray(
-            np.ascontiguousarray(to_device(pilot_ref, "cpu"), dtype=np.complex64)
-        )
-        pref = xp.ascontiguousarray(broadcast_channels(pref, C, xp, name="pilots"))
-        pilot = (pref, xp.asarray(np.asarray(pilot_mask).astype(bool)))
+        assert pilot_ref is not None and pilot_mask is not None
+        pilot = _pilots_to_device(pilot_ref, pilot_mask, C, xp)
     rings = None
     if kind == "rde":
         assert radii_np is not None
@@ -205,26 +219,29 @@ def _block_fdaf_blind(
         rings=rings,
         rde_error=_cupy_rde_error() if rings is not None and xp is not np else None,
         pilot=pilot,
+        pilots_only=pilots_only,
         y_all=xp.empty((C, n_sym), dtype=xp.complex64),
         e_all=xp.empty((C, n_sym), dtype=xp.complex64),
         e_scatter=xp.zeros((C, run.fftsize), dtype=xp.complex64),
         y_ws=xp.empty((C, run.block_size), dtype=xp.complex64),
         e_ws=xp.empty((C, run.block_size), dtype=xp.complex64),
+        pref_ws=xp.empty((C, run.block_size if use_pilots else 0), dtype=xp.complex64),
+        pmask_ws=xp.empty((1, run.block_size if use_pilots else 0), dtype=xp.uint8),
+        zero=xp.zeros((), dtype=xp.complex64),
     )
     _block_loop(
         run,
         run_block=loop.run_block,
         store=loop.store,
         capturable=lambda B, b_start: B == run.block_size,
-        # Pilot indexing depends on b_start, which a replayed graph freezes.
         use_graph=(
             cuda_graph
             and xp is not np
-            and not use_pilots
             and n_sym // run.block_size >= 2  # >= 1 warmup + 1 captured block
         ),
         name=name,
         at_resume=loop.at_resume,
+        prepare=loop.prepare if use_pilots else None,
     )
     y_all, e_all = loop.y_all, loop.e_all
 
@@ -280,14 +297,17 @@ def _block_blind(
     x = inp.samples
     sps = inp.integer_sps(sps)
     constellation = inp.constellation(constellation)
-    pilot_ref, pilot_mask, pilot_gain_db = _check_pilots(
+    pilot_ref, pilot_mask, pilot_gain_db, pilots_only = _check_pilots(
         inp.samples, sps, pilots, name, state
     )
     if kind == "cma":
         r2, radii_np = _godard_radius(constellation), None
-        kurtosis, gaussian, step_scale = _cma_profile(constellation)
-        _check_cma_kurtosis(kurtosis, gaussian, name)
-        base_step = 1e-3 * step_scale
+        if pilots_only:
+            base_step = 1e-3
+        else:
+            kurtosis, gaussian, step_scale = _cma_profile(constellation)
+            _check_cma_kurtosis(kurtosis, gaussian, name)
+            base_step = 1e-3 * step_scale
     else:
         r2, radii_np = 1.0, _rde_ring_radii(constellation)
         base_step = 1e-3
@@ -308,6 +328,7 @@ def _block_blind(
         pilot_ref=pilot_ref,
         pilot_mask=pilot_mask,
         pilot_gain_db=pilot_gain_db,
+        pilots_only=pilots_only,
         cuda_graph=cuda_graph,
         name=label if pilot_ref is None else f"{label}(PA)",
     )
@@ -341,7 +362,10 @@ def block_cma(
     carrier-phase recovery stage afterwards (there is no ``cpr``, see the
     Notes of :func:`cma`).  ``pilots`` switch the pilot positions to the LMS
     residual error, which resolves the ambiguity there while the data
-    positions stay blind.  Like :func:`cma`, it does not converge on
+    positions stay blind (with ``pilots.pilots_only=True``, data positions
+    carry zero error so only pilot positions contribute to each block's
+    gradient, bypassing the Godard criterion and kurtosis check).  Like
+    :func:`cma`, it does not converge on
     probabilistically shaped QAM, whose kurtosis is close to a Gaussian's,
     and warns there: use :func:`block_rde` instead (see the Notes of
     :func:`cma`).
@@ -380,7 +404,7 @@ def block_cma(
     cuda_graph : bool, default True
         On the GPU, capture the per-block body once into a CUDA graph and
         replay it (one launch per block, a large gain at small
-        ``block_size``).  Ignored on the CPU and for the pilot-aided path.
+        ``block_size``), blind or pilot-aided.  Ignored on the CPU.
 
     Returns
     -------
@@ -428,7 +452,9 @@ def block_rde(
     :func:`block_cma`.
 
     Blind up to a phase ambiguity (run carrier-phase recovery afterwards);
-    ``pilots`` resolve it at the pilot positions.  From a
+    ``pilots`` resolve it at the pilot positions (with
+    ``pilots.pilots_only=True``, data positions carry zero error so only
+    pilot positions contribute to each block's gradient).  From a
     cold start RDE converges several times slower than CMA: pass ``state=``
     from a :func:`block_cma` call over the first part of the record to start
     from CMA-converged taps.
@@ -465,7 +491,7 @@ def block_rde(
         ``block_cma`` call with the same configuration; see :func:`lms`.
     cuda_graph : bool, default True
         On the GPU, capture the per-block body once into a CUDA graph and
-        replay it.  Ignored on the CPU and for the pilot-aided path.
+        replay it, blind or pilot-aided.  Ignored on the CPU.
 
     Returns
     -------
@@ -487,7 +513,3 @@ def block_rde(
         state=state,
         cuda_graph=cuda_graph,
     )
-
-
-# -----------------------------------------------------------------------------
-# PILOT REFERENCE BUILDER (array-only)

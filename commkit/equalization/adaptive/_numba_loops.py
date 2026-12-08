@@ -5,7 +5,7 @@ The compiled CPU hot loops behind :func:`commkit.equalization.lms` and
 (blind and pilot-aided) and ``cs_block``, the cycle-slip scan of
 ``block_lms``; the cycle-slip recursion is the one of
 :func:`commkit.recovery.correct_cycle_slips`, through its shared steps.  Imported on first use through
-``equalization._common._numba()``, so ``import commkit`` does not load
+``equalization.adaptive._common._numba()``, so ``import commkit`` does not load
 Numba.
 
 The kernels share their steps (window, butterfly, slicer, tap update, the
@@ -34,7 +34,7 @@ from typing import Any
 import numba
 import numpy as np
 
-from ..recovery._numba_loops import cs_push, cs_refresh, cs_repair
+from ...recovery._numba_loops import cs_push, cs_refresh, cs_repair
 
 _fast = numba.njit(cache=True, fastmath=True, nogil=True)
 _strict = numba.njit(cache=True, nogil=True)
@@ -279,8 +279,17 @@ def lms_loop(
     sq_lev_min,
     sq_d_grid,
     sq_side,
+    use_pilots,
+    pilot_ref,
+    pilot_mask,
+    pilots_only,
 ):
-    """Decision-directed LMS; ``training`` ``(C, N_sym)`` until ``n_train``."""
+    """Decision-directed or pilot-aided LMS; ``training`` ``(C, N_sym)`` until ``n_train``.
+
+    With ``use_pilots``, symbols where ``pilot_mask`` ``(N_sym,)`` is set use
+    ``pilot_ref`` ``(C, N_sym)`` as the reference.  With ``pilots_only``, data
+    symbols (neither training nor pilot) have zero error and leave ``W`` frozen.
+    """
     C = W.shape[0]
     num_taps = W.shape[2]
     X_wins = np.empty((C, num_taps), dtype=np.complex64)
@@ -289,15 +298,23 @@ def lms_loop(
     for idx in range(y_out.shape[0]):
         _load_window(x_padded, idx * stride, X_wins)
         _butterfly(W, X_wins, y)
+        is_train = idx < n_train
+        is_pilot = (not is_train) and use_pilots and (pilot_mask[idx] != 0)
+        adapt = is_train or is_pilot or (not pilots_only)
         for i in range(C):
             y_out[idx, i] = y[i]
-            if idx < n_train:
-                d_i = training[i, idx]
+            if is_train:
+                e[i] = training[i, idx] - y[i]
+            elif is_pilot:
+                e[i] = pilot_ref[i, idx] - y[i]
+            elif pilots_only:
+                e[i] = np.complex64(0.0)
             else:
                 d_i = _slice(y[i], constellation, sq_lev_min, sq_d_grid, sq_side)
-            e[i] = d_i - y[i]
+                e[i] = d_i - y[i]
             e_out[idx, i] = e[i]
-        _update_taps(W, e, X_wins, step_size)
+        if adapt:
+            _update_taps(W, e, X_wins, step_size)
         if store_weights:
             _store_weights(W, w_hist_out, idx)
 
@@ -321,11 +338,16 @@ def rls_loop(
     sq_lev_min,
     sq_d_grid,
     sq_side,
+    use_pilots,
+    pilot_ref,
+    pilot_mask,
+    pilots_only,
 ):
-    """Decision-directed RLS.
+    """Decision-directed or pilot-aided RLS.
 
     ``P`` ``(C·T, C·T)`` complex128 is updated in place, and the taps are
-    frozen from symbol ``n_update_halt`` on.
+    frozen from symbol ``n_update_halt`` on (and on data symbols when
+    ``pilots_only`` is set, leaving both ``W`` and ``P`` untouched).
     """
     C = W.shape[0]
     num_taps = W.shape[2]
@@ -342,17 +364,26 @@ def rls_loop(
     for idx in range(y_out.shape[0]):
         _load_window(x_padded, idx * stride, X)
         _butterfly(W, X, y)
+        is_train = idx < n_train
+        is_pilot = (not is_train) and use_pilots and (pilot_mask[idx] != 0)
+        adapt = is_train or is_pilot or (not pilots_only)
         for i in range(C):
             y_out[idx, i] = y[i]
-            if idx < n_train:
-                d_i = training[i, idx]
+            if is_train:
+                e[i] = training[i, idx] - y[i]
+            elif is_pilot:
+                e[i] = pilot_ref[i, idx] - y[i]
+            elif pilots_only:
+                e[i] = np.complex64(0.0)
             else:
                 d_i = _slice(y[i], constellation, sq_lev_min, sq_d_grid, sq_side)
-            e[i] = d_i - y[i]
+                e[i] = d_i - y[i]
             e_out[idx, i] = e[i]
-        _rls_update(
-            W, P, x_bar, e, Px, xH_P, k_gain, lam_f64, leak_term, idx < n_update_halt
-        )
+        if adapt:
+            _rls_update(
+                W, P, x_bar, e, Px, xH_P, k_gain, lam_f64, leak_term,
+                idx < n_update_halt,
+            )  # fmt: skip
         if store_weights:
             _store_weights(W, w_hist_out, idx)
 
@@ -402,6 +433,10 @@ def cpr_loop(
     sq_lev_min,
     sq_d_grid,
     sq_side,
+    use_pilots,
+    pilot_ref,
+    pilot_mask,
+    pilots_only,
 ):
     """LMS or RLS with inline carrier recovery.
 
@@ -580,18 +615,34 @@ def cpr_loop(
             y_out[idx, i] = y_fin[i]
 
         # -- Slicer and error ---------------------------------------
+        is_train = idx < n_train
+        is_pilot = (not is_train) and use_pilots and (pilot_mask[idx] != 0)
+        adapt = is_train or is_pilot or (not pilots_only)
         for i in range(C):
-            if idx < n_train:
+            if is_train:
                 d_i = training[i, idx]
+                d_sym[i] = d_i
+                e_clean[i] = d_i - y_fin[i]
+            elif is_pilot:
+                d_i = pilot_ref[i, idx]
+                d_sym[i] = d_i
+                e_clean[i] = d_i - y_fin[i]
+            elif pilots_only:
+                d_sym[i] = np.complex64(0.0)
+                e_clean[i] = np.complex64(0.0)
             else:
                 d_i = _slice(y_fin[i], constellation, sq_lev_min, sq_d_grid, sq_side)
-            d_sym[i] = d_i
-            e_clean[i] = d_i - y_fin[i]
+                d_sym[i] = d_i
+                e_clean[i] = d_i - y_fin[i]
             e_out[idx, i] = e_clean[i]
 
         # -- PLL state update ---------------------------------------
         if cpr_mode == 1:
-            if bps_joint_channels:
+            if not adapt:
+                # Coast with the frequency integrator between pilots.
+                for i in range(C):
+                    pll_phi[i] = pll_phi[i] + pll_freq[i]
+            elif bps_joint_channels:
                 # Average phase error across channels (shared LO)
                 e_ph_sum = np.float32(0.0)
                 for i in range(C):
@@ -610,21 +661,22 @@ def cpr_loop(
                     pll_freq[i] = pll_freq[i] + pll_beta * np.float32(e_ph)
 
         # -- De-rotate error and weight update ----------------------
-        for i in range(C):
-            # e_eq = e_clean * exp(+j * phi_corr)  (back to pre-rotation plane)
-            cos_p = cos_c[i]
-            sin_p = sin_c[i]
-            er = e_clean[i].real * cos_p - e_clean[i].imag * sin_p
-            ei = e_clean[i].real * sin_p + e_clean[i].imag * cos_p
-            e_eq[i] = np.complex64(er + ei * np.complex64(1j))
+        if adapt:
+            for i in range(C):
+                # e_eq = e_clean * exp(+j * phi_corr)  (back to pre-rotation plane)
+                cos_p = cos_c[i]
+                sin_p = sin_c[i]
+                er = e_clean[i].real * cos_p - e_clean[i].imag * sin_p
+                ei = e_clean[i].real * sin_p + e_clean[i].imag * cos_p
+                e_eq[i] = np.complex64(er + ei * np.complex64(1j))
 
-        if rls:
-            _rls_update_fm(
-                W, P, x_bar, e_eq, Px, xH_P, k_gain, lam_f64, leak_term,
-                idx < n_update_halt,
-            )  # fmt: skip
-        else:
-            _update_taps_fm(W, e_eq, X_wins, step_size)
+            if rls:
+                _rls_update_fm(
+                    W, P, x_bar, e_eq, Px, xH_P, k_gain, lam_f64, leak_term,
+                    idx < n_update_halt,
+                )  # fmt: skip
+            else:
+                _update_taps_fm(W, e_eq, X_wins, step_size)
 
         if store_weights:
             _store_weights(W, w_hist_out, idx)
@@ -633,12 +685,13 @@ def cpr_loop(
 @_fast
 def cma_loop(
     x_padded, W, step_size, r2, stride, store_weights, y_out, e_out, w_hist_out,
-    use_pilots, pilot_ref, pilot_mask,
+    use_pilots, pilot_ref, pilot_mask, pilots_only,
 ):  # fmt: skip
-    """CMA with the Godard radius ``r2``, blind or pilot-aided.
+    """CMA with the Godard radius ``r2``, blind, hybrid pilot-aided or pilots-only.
 
     With ``use_pilots``, the symbols where ``pilot_mask`` ``(N_sym,)`` is set
-    use the LMS residual against ``pilot_ref`` ``(C, N_sym)`` instead.
+    use the LMS residual against ``pilot_ref`` ``(C, N_sym)`` instead.  With
+    ``pilots_only``, data symbols have zero error and leave ``W`` frozen.
     """
     C = W.shape[0]
     num_taps = W.shape[2]
@@ -648,17 +701,22 @@ def cma_loop(
     for idx in range(y_out.shape[0]):
         _load_window(x_padded, idx * stride, X_wins)
         _butterfly(W, X_wins, y)
+        is_pilot = use_pilots and (pilot_mask[idx] != 0)
+        adapt = is_pilot or (not pilots_only)
         for i in range(C):
             y_out[idx, i] = y[i]
-            if use_pilots and pilot_mask[idx]:
+            if is_pilot:
                 # The residual inverted, to match the subtractive update.
                 e[i] = y[i] - pilot_ref[i, idx]
+            elif pilots_only:
+                e[i] = np.complex64(0.0)
             else:
                 # Real |y|² keeps FP noise from rotating the error through y.
                 mod2 = y[i].real * y[i].real + y[i].imag * y[i].imag
                 e[i] = y[i] * np.float32(mod2 - r2)
             e_out[idx, i] = e[i]
-        _descend_taps(W, e, X_wins, step_size)
+        if adapt:
+            _descend_taps(W, e, X_wins, step_size)
         if store_weights:
             _store_weights(W, w_hist_out, idx)
 
@@ -666,9 +724,9 @@ def cma_loop(
 @_fast
 def rde_loop(
     x_padded, W, step_size, rings, stride, store_weights, y_out, e_out,
-    w_hist_out, use_pilots, pilot_ref, pilot_mask,
+    w_hist_out, use_pilots, pilot_ref, pilot_mask, pilots_only,
 ):  # fmt: skip
-    """RDE towards the nearest ring, blind or pilot-aided as :func:`cma_loop`.
+    """RDE towards the nearest ring, blind, hybrid pilot-aided or pilots-only.
 
     ``rings`` is the ``(2, K)`` table of ``_common._rde_rings``.
     """
@@ -681,10 +739,14 @@ def rde_loop(
     for idx in range(y_out.shape[0]):
         _load_window(x_padded, idx * stride, X_wins)
         _butterfly(W, X_wins, y)
+        is_pilot = use_pilots and (pilot_mask[idx] != 0)
+        adapt = is_pilot or (not pilots_only)
         for i in range(C):
             y_out[idx, i] = y[i]
-            if use_pilots and pilot_mask[idx]:
+            if is_pilot:
                 e[i] = y[i] - pilot_ref[i, idx]
+            elif pilots_only:
+                e[i] = np.complex64(0.0)
             else:
                 mod2 = y[i].real * y[i].real + y[i].imag * y[i].imag
                 k = 0
@@ -692,7 +754,8 @@ def rde_loop(
                     k += mod2 > rings[1, j]
                 e[i] = y[i] * np.float32(mod2 - rings[0, k])
             e_out[idx, i] = e[i]
-        _descend_taps(W, e, X_wins, step_size)
+        if adapt:
+            _descend_taps(W, e, X_wins, step_size)
         if store_weights:
             _store_weights(W, w_hist_out, idx)
 

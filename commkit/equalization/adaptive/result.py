@@ -12,14 +12,14 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .._value import _Record
-from ..backend import ArrayType, dispatch, to_device
-from ..logger import logger
+from ..._value import _Record
+from ...backend import ArrayType, dispatch, to_device
+from ...logger import logger
 
 __all__ = ["EqualizerResult", "EqualizerState"]
 
 if TYPE_CHECKING:
-    from ..core.signal import Signal
+    from ...core.signal import Signal
 
 # -----------------------------------------------------------------------------
 # RESULT CONTAINER

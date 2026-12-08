@@ -21,21 +21,92 @@ from typing import Any
 
 import numpy as np
 
-from ..._array import restore_1d, warn_if_double
-from ...backend import ArrayType, dispatch, to_device
-from ...core._signal_input import require_value
-from ...recovery import BPS, PLL, CycleSlip
+from ...._array import as_2d, restore_1d, warn_if_double
+from ....backend import ArrayType, dispatch, to_device
+from ....core._signal_input import require_value
+from ....recovery import BPS, PLL, CycleSlip
 from .._common import (
     _build_padded_samples,
     _cpr_symmetry,
     _init_butterfly_weights,
     _normalize_inputs,
-    _prepare_training,
-    _unpack_result,
     _validate_sps,
     _validate_w_init,
 )
+from ..pilots import _deboost_pilot_samples
 from ..result import EqualizerResult, EqualizerState, _check_state
+
+
+def _prepare_training(
+    training_symbols: Any,
+    num_ch: int,
+    n_sym: int,
+) -> tuple[np.ndarray, int]:
+    """Training symbols for the Numba scan kernels, from host input.
+
+    Returns ``(train_full, n_train)``: complex64 ``(C, n_train)``,
+    C-contiguous, with ``n_train = min(K, n_sym)`` for ``(K,)`` (shared) or
+    ``(C, K)`` input; ``None`` gives ``(C, 0)`` and 0.
+    """
+    if training_symbols is None:
+        return np.zeros((num_ch, 0), dtype=np.complex64), 0
+    train_arr, _ = as_2d(
+        np.asarray(training_symbols, dtype=np.complex64), name="training_symbols"
+    )
+    n_train_aligned = max(0, min(train_arr.shape[1], n_sym))
+    train_full = np.empty((num_ch, n_train_aligned), dtype=np.complex64)
+    train_full[:] = train_arr[:, :n_train_aligned]
+    return train_full, n_train_aligned
+
+
+def _unpack_result(
+    y_out: np.ndarray,
+    e_out: np.ndarray,
+    W_final: np.ndarray,
+    w_hist: np.ndarray,
+    was_1d: bool,
+    store_weights: bool,
+    n_sym: int | None = None,
+    xp: Any = np,
+    num_train_symbols: int = 0,
+    input_norm_factor: Any = 1.0,
+    phase_trajectory: Any = None,
+    state: EqualizerState | None = None,
+    tail_trim: int = 0,
+) -> EqualizerResult:
+    """Convert the Numba kernels' host outputs into an ``EqualizerResult``.
+
+    The outputs are moved to ``xp``, the array module of the input.
+    """
+    y_hat = xp.asarray(y_out.T)  # (N_sym, C) -> (C, N_sym)
+    errors = xp.asarray(e_out.T)
+    W = xp.asarray(W_final)
+
+    if n_sym is not None:
+        y_hat = y_hat[..., :n_sym]
+        errors = errors[..., :n_sym]
+
+    if was_1d:
+        y_hat, errors = restore_1d(was_1d, y_hat, errors)
+        W = W[0, 0]
+
+    w_history = None
+    if store_weights:
+        w_history = xp.asarray(w_hist if n_sym is None else w_hist[:n_sym])
+        if was_1d:
+            w_history = w_history[:, 0, 0, :]
+
+    return EqualizerResult(
+        y_hat=y_hat,
+        weights=W,
+        error=errors,
+        weights_history=w_history,
+        num_train_symbols=num_train_symbols,
+        input_norm_factor=input_norm_factor,
+        phase_trajectory=phase_trajectory,
+        state=state,
+        tail_trim=tail_trim,
+    )
 
 
 @dataclass
@@ -61,6 +132,23 @@ class _Sequential:
     e_out: np.ndarray  # (n_sym, C) complex64
     w_hist: np.ndarray  # (n_sym or 1, C, C, T) complex64
     store_weights: bool
+    use_pilots: bool
+    pref: np.ndarray  # (C, n_sym) complex64 with pilots, (C, 0) without
+    pmask: np.ndarray  # (n_sym,) uint8 with pilots, (0,) without
+    pilots_only: bool
+
+    def pilot_segment(self, start: int) -> tuple[bool, np.ndarray, np.ndarray, bool]:
+        """Pilot kernel arguments sliced from ``start`` (C-contiguous)."""
+        if not self.use_pilots:
+            return False, self.pref, self.pmask, False
+        if start == 0:
+            return True, self.pref, self.pmask, self.pilots_only
+        return (
+            True,
+            np.ascontiguousarray(self.pref[:, start:]),
+            np.ascontiguousarray(self.pmask[start:]),
+            self.pilots_only,
+        )
 
     def segment(
         self, start: int, stop: int
@@ -100,8 +188,10 @@ def _prepare_sequential(
     pad_mode: str,
     cpr: Any = None,
     training_symbols: ArrayType | None = None,
+    pilot_ref: np.ndarray | None = None,
     pilot_mask: np.ndarray | None = None,
     pilot_gain_db: float = 0.0,
+    pilots_only: bool = False,
 ) -> _Sequential:
     """Validate, move to the host, normalize, pad and allocate.
 
@@ -153,17 +243,9 @@ def _prepare_sequential(
     # Plain NumPy (no-op for CPU NumPy; downloads CuPy)
     warn_if_double(samples, f"{equalizer}()")
     samples_np = np.ascontiguousarray(to_device(samples, "cpu"), dtype=np.complex64)
-    if pilot_mask is not None and pilot_gain_db != 0.0:
-        # A copy: for NumPy complex64 input samples_np is the caller's array.
-        samples_np = samples_np.copy()
-        amp = np.float32(10.0 ** (pilot_gain_db / 20.0))
-        smask = np.repeat(pilot_mask.astype(bool), stride)  # per sample of x
-        if state is None:
-            samples_np[..., : smask.size][..., smask] /= amp
-        else:  # the pending samples were de-boosted by the previous call
-            new = np.zeros(offset + n_new, dtype=bool)
-            new[: smask.size] = smask[: offset + n_new]
-            samples_np[..., new[offset:]] /= amp
+    samples_np = _deboost_pilot_samples(
+        samples_np, pilot_mask, pilot_gain_db, stride, state=state, offset=offset, xp=np
+    )
     training_np = (
         to_device(training_symbols, "cpu").astype(np.complex64)
         if training_symbols is not None
@@ -209,6 +291,14 @@ def _prepare_sequential(
     w_hist = np.empty(
         (n_sym if store_weights else 1, num_ch, num_ch, num_taps), dtype=np.complex64
     )
+    use_pilots = pilot_ref is not None and pilot_mask is not None
+    if use_pilots:
+        assert pilot_ref is not None and pilot_mask is not None
+        pref = np.ascontiguousarray(to_device(pilot_ref, "cpu"), dtype=np.complex64)
+        pmask = np.ascontiguousarray(pilot_mask, dtype=np.uint8)
+    else:
+        pref = np.empty((num_ch, 0), dtype=np.complex64)
+        pmask = np.empty(0, dtype=np.uint8)
     return _Sequential(
         xp=xp,
         was_1d=was_1d,
@@ -229,6 +319,10 @@ def _prepare_sequential(
         e_out=e_out,
         w_hist=w_hist,
         store_weights=store_weights,
+        use_pilots=use_pilots,
+        pref=pref,
+        pmask=pmask,
+        pilots_only=bool(pilots_only) if use_pilots else False,
     )
 
 

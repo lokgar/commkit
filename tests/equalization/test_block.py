@@ -21,7 +21,7 @@ import pytest
 
 from commkit.core import Signal
 from commkit.equalization import block_lms
-from commkit.equalization._block._engine import _Block
+from commkit.equalization.adaptive._block._engine import _Block
 from commkit.mapping import Constellation
 from commkit.math import normalize
 from commkit.recovery import BPS, PLL, CycleSlip
@@ -619,7 +619,7 @@ class TestBlockLMSCUDAGraphAndPerformance:
     @pytest.mark.gpu_only
     @pytest.mark.parametrize("cs_corr", [False, True])
     def test_block_lms_bps_loop_transfer_count_constant(self, cs_corr, xp, monkeypatch):
-        import commkit.equalization._block._dd as eqmod
+        import commkit.equalization.adaptive._block._cpr as eqmod
 
         real_to_device = eqmod.to_device
         counts = {"n": 0}

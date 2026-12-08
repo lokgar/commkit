@@ -15,8 +15,8 @@ from commkit.equalization import (
     block_lms,
     block_rde,
 )
-from commkit.equalization._block._blind import _cupy_rde_error
-from commkit.equalization._common import _rde_ring_radii, _rde_rings
+from commkit.equalization.adaptive._block._blind import _cupy_rde_error
+from commkit.equalization.adaptive._common import _rde_ring_radii, _rde_rings
 from commkit.mapping import Constellation
 from tests.common import scoring
 from tests.common.conversions import to_numpy
@@ -349,7 +349,7 @@ class TestBlockBlindMIMO:
 def test_block_cma_default_step_follows_the_constellation(xp, xpt):
     """block_cma's default is ``min(μ₀, 0.5 / block_size) / sps`` with ``μ₀``
     the per-symbol default of cma: 1e-3 for 16-QAM, 1.6e-4 for 64-QAM."""
-    from commkit.equalization._common import _cma_profile
+    from commkit.equalization.adaptive._common import _cma_profile
 
     for c in (Constellation.qam(16), Constellation.qam(64)):
         rx = make_channel_signal(c, 4096, esn0_db=30.0, seed=1, xp=xp)

@@ -70,18 +70,21 @@ _DOCUMENTED: dict[str, str] = {
     "core/generation.py::generate": _PAYLOAD,
     "core/signal.py::Reference.to": "explicit device move",
     "core/signal.py::Signal.to": "explicit device move",
-    "equalization/_block/_blind.py::_block_fdaf_blind": _HOST_VALUE + " (pilots)",
-    "equalization/_block/_dd.py::_BlockBps.snapshot": _STATE,
-    "equalization/_block/_dd.py::_block_bps": _STATE + " (BPS distance history)",
-    "equalization/_block/_dd.py::_select_cuda_kernels": _STATE
+    "equalization/adaptive/pilots.py::_pilots_to_device": _HOST_VALUE + " (pilots)",
+    "equalization/adaptive/_block/_cpr.py::_BlockBps.snapshot": _STATE,
+    "equalization/adaptive/_block/_cpr.py::_block_bps": _STATE
+    + " (BPS distance history)",
+    "equalization/adaptive/_block/_cpr.py::_select_cuda_kernels": _STATE
     + " (cycle-slip buffers)",
-    "equalization/_block/_engine.py::_block_state": _STATE,
-    "equalization/_block/_engine.py::_prepare_block": _HOST_VALUE
+    "equalization/adaptive/_block/_engine.py::_block_state": _STATE,
+    "equalization/adaptive/_block/_engine.py::_prepare_block": _HOST_VALUE
     + " (training symbols, pilot mask)",
-    "equalization/_common.py::_unpack_result": _RECURSION,
+    "equalization/adaptive/pilots.py::_deboost_pilot_samples": _HOST_VALUE
+    + " (pilot mask)",
+    "equalization/adaptive/_sequential/_setup.py::_unpack_result": _RECURSION,
     "equalization/polarization.py::_jones_at_grid_points": _HOST_VALUE + " (taps)",
-    "equalization/_sequential/_setup.py::_assemble_sequential": _RECURSION,
-    "equalization/_sequential/_setup.py::_prepare_sequential": _RECURSION,
+    "equalization/adaptive/_sequential/_setup.py::_assemble_sequential": _RECURSION,
+    "equalization/adaptive/_sequential/_setup.py::_prepare_sequential": _RECURSION,
     "io.py::save_npz": "explicit device move (samples to the host to store them)",
     "equalization/fiber/estimation.py::_quadratic_phase": _HOST_VALUE
     + " (the known symbols)",

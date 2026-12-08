@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from commkit import _cuda
-from commkit.equalization._common import _numba
+from commkit.equalization.adaptive._common import _numba
 from tests.common.conversions import to_numpy
 from tests.common.kernel_utils import (
     reference_cs_block,

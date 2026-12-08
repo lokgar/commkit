@@ -169,7 +169,7 @@ module = [
     "commkit._numba_interpolation",
     "commkit.coding._numba_loops",
     "commkit.coding._numba_trellis",
-    "commkit.equalization._numba_loops",
+    "commkit.equalization.adaptive._numba_loops",
     "commkit.filtering._numba_loops",
     "commkit.mapping._numba_llr",
     "commkit.recovery._numba_loops",

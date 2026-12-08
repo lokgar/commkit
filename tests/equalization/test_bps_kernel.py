@@ -56,7 +56,7 @@ class TestBPSAnchorKernel:
     @pytest.mark.parametrize("joint", [False, True])
     @pytest.mark.parametrize("window", [1, 32])
     def test_anchor_matches_numpy(self, backend_device, xp, joint, window):
-        from commkit.equalization._block._dd import _block_bps
+        from commkit.equalization.adaptive._block._cpr import _block_bps
 
         rng = np.random.RandomState(5)
         C, n_blocks, B = 2, 3, 96
