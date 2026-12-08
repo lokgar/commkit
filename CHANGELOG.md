@@ -4,6 +4,24 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+## [3.14.1] - 2026-12-08
+
+Pilot-aided and pilot-only equalization across every adaptive equalizer, CUDA-graph pilot staging on the GPU, and a cleaner internal `equalization` layout.
+
+### Added
+
+- **`lms`, `rls` and `block_lms` accept `pilots: EqualizerPilots`**, combinable with leading `training_symbols` and inline `PLL` / `BPS`, matching `cma`, `rde`, `block_cma` and `block_rde`.
+- **`EqualizerPilots(..., pilots_only=False)`** (and `EqualizerPilots.from_frame(..., pilots_only=False)`) across all seven adaptive equalizers: with `pilots_only=True`, data positions keep zero error and frozen taps (and frozen `P` on `rls`, skipping the $O((CT)^2)$ Riccati update on data); `lms`, `rls` and `block_lms` need no `constellation` unless `cpr=BPS()` is used; inline `PLL` coasts with its frequency integrator between pilots; and `cma` / `block_cma` bypass the Godard kurtosis check.
+- Section 7 in notebook 17 (`17-adaptive-equalization.ipynb`) demonstrating framed hybrid and pilot-only adaptive equalization.
+
+### Performance
+
+- **CUDA graph capture for pilot-aided block equalizers:** `block_lms`, `block_cma` and `block_rde` stage per-block pilot references and uint8 masks through the device block-window kernel (`_Block.take`), keeping CUDA graph capture active for both hybrid and `pilots_only=True` GPU runs.
+
+### Development
+
+- Grouped the adaptive equalizers under `commkit/equalization/adaptive/` (mirroring `fiber/`), moved `GainEstimate`, `estimate_gain` and `correct_gain` out of `linear.py` into `equalization/gain.py`, extracted the slicer and inline BPS from `_block/_dd.py` into `_block/_cpr.py`, and consolidated pilot validation, sample de-boosting and GPU upload into `adaptive/pilots.py`. The flat public API of `commkit.equalization` is unchanged.
+
 ## [3.14.0] - 2026-12-06
 
 Error rates that keep their counts and display them as an error-rate tester does, in powers of ten, whatever the log level.
@@ -923,7 +941,8 @@ See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.1.0) 
 
 First release. See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.0.0).
 
-[Unreleased]: https://github.com/lokgar/commkit/compare/v3.14.0...HEAD
+[Unreleased]: https://github.com/lokgar/commkit/compare/v3.14.1...HEAD
+[3.14.1]: https://github.com/lokgar/commkit/compare/v3.14.0...v3.14.1
 [3.14.0]: https://github.com/lokgar/commkit/compare/v3.13.0...v3.14.0
 [3.13.0]: https://github.com/lokgar/commkit/compare/v3.12.0...v3.13.0
 [3.12.0]: https://github.com/lokgar/commkit/compare/v3.11.0...v3.12.0
