@@ -619,6 +619,21 @@ class TestPhotodetection:
         assert abs(float(xp.var(y)) / expected - 1) < 5 * np.sqrt(2 / n)
         assert float(xp.mean(y)) == pytest.approx(power, rel=1e-3)
 
+    def test_numpy_scalar_power_keeps_single_precision(self, xp, xpt):
+        """A NumPy scalar power computes as a Python float does: under NEP 50
+        it would promote the float32 record to float64, whose rounding
+        changes the output bits."""
+        rng = xp.random.default_rng(1)
+        x = (rng.standard_normal(4096) + 1j * rng.standard_normal(4096)).astype(
+            xp.complex64
+        )
+        kw = {"sampling_rate": self.FS, "thermal_noise_density": 15e-12, "rng": 3}
+        python = apply_photodetection(x, received_power_dbm=-10.3, **kw)
+        numpy = apply_photodetection(x, received_power_dbm=np.float64(-10.3), **kw)
+        xpt.assert_array_equal(numpy, python)
+        with pytest.raises(ValueError, match="received_power_dbm"):
+            apply_photodetection(x, received_power_dbm=float("nan"), **kw)
+
     @pytest.mark.parametrize("p_dbm", [-17.0, -15.0])
     def test_thermal_limited_ook(self, xp, p_dbm):
         """On-off keying at 1 sample per symbol with only thermal noise

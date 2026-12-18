@@ -602,7 +602,12 @@ def apply_photodetection(
     total = float(xp.sum(xp.mean(intensity, axis=-1, dtype=xp.float64)))
     if total == 0:
         raise ValueError(f"{function_name}: the input is all zeros.")
-    p_rx = 1e-3 * 10 ** (received_power_dbm / 10)
+    # A Python float: a NumPy scalar here would promote the record to
+    # float64 under NEP 50.
+    power_dbm = require_finite(
+        received_power_dbm, f"{function_name}: received_power_dbm"
+    )
+    p_rx = 1e-3 * 10 ** (power_dbm / 10)
     to_amps = responsivity * p_rx / total  # current per unit of |x|²
     current = intensity * to_amps + dark_current
     if saturation_current is not None:
