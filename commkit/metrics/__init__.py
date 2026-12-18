@@ -1,12 +1,14 @@
-"""Performance metrics: EVM, SNR, Es/N0, BER, FER, SER, GMI, NGMI and MI, and
-their closed forms over AWGN.
+"""Performance metrics: EVM, SNR, Es/N0, BER, FER, SER, GMI, NGMI and MI,
+their closed forms over AWGN, and the levels of intensity modulation.
 
 :mod:`~commkit.metrics.quality` holds :func:`evm`, :func:`snr`,
 :func:`noise_variance` and :func:`esn0`; :mod:`~commkit.metrics.error_rates`
 :func:`ber`, :func:`fer` and :func:`ser`; :mod:`~commkit.metrics.information`
 :func:`mi`, :func:`gmi` and :func:`ngmi`; :mod:`~commkit.metrics.awgn` the
 expected values over AWGN at an Es/N0, :func:`awgn_ser`, :func:`awgn_ber`,
-:func:`awgn_mi` and :func:`awgn_gmi`.  Import them from
+:func:`awgn_mi` and :func:`awgn_gmi`; :mod:`~commkit.metrics.intensity`
+the eye of an intensity-modulated signal, :func:`extinction_ratio`,
+:func:`q_factor` and :func:`eye_opening`.  Import them from
 :mod:`commkit.metrics`.
 
 Metrics are the reporting layer.  They take received symbols (or bits, or
@@ -169,6 +171,7 @@ count the noise as signal and shrink them by ``1/sqrt(1 + 1/SNR)``.
 lazy from .awgn import awgn_ber, awgn_gmi, awgn_mi, awgn_ser
 lazy from .error_rates import ErrorRate, ErrorRates, ber, fer, ser
 lazy from .information import gmi, mi, ngmi
+lazy from .intensity import extinction_ratio, eye_opening, q_factor
 lazy from .quality import esn0, evm, noise_variance, snr
 
 __all__ = [
@@ -181,11 +184,14 @@ __all__ = [
     "ber",
     "esn0",
     "evm",
+    "extinction_ratio",
+    "eye_opening",
     "fer",
     "gmi",
     "mi",
     "ngmi",
     "noise_variance",
+    "q_factor",
     "ser",
     "snr",
 ]

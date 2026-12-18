@@ -217,6 +217,12 @@ def _codeword_llrs(c: Inputs, x: Any) -> Any:
     return llrs[..., : llrs.shape[-1] // 7 * 7]
 
 
+def _two_levels(c: Inputs, x: Any) -> Any:
+    """Binary levels of a real record, split at each channel's median."""
+    a = _arr(x)
+    return (a > c.xp.median(a, axis=-1, keepdims=True)).astype(a.dtype)
+
+
 def _identity_taps(c: Inputs, x: Any) -> Any:
     """Centre-tap identity: (T,) for SISO, (C, C, T) for MIMO."""
     if _arr(x).ndim == 1:
@@ -818,6 +824,30 @@ ROWS: list[Row] = [
         data=2,
         call=lambda c, x: _a(x * 1.01, _ref(c, x)),
         symbols=True,
+    ),
+    Row(
+        "commkit.metrics.intensity.extinction_ratio",
+        METRIC,
+        data=2,
+        call=lambda c, x: _a(x, _two_levels(c, x)),
+        symbols=True,
+        real=True,
+    ),
+    Row(
+        "commkit.metrics.intensity.q_factor",
+        METRIC,
+        data=2,
+        call=lambda c, x: _a(x, _two_levels(c, x)),
+        symbols=True,
+        real=True,
+    ),
+    Row(
+        "commkit.metrics.intensity.eye_opening",
+        METRIC,
+        data=2,
+        call=lambda c, x: _a(x, _two_levels(c, x)),
+        symbols=True,
+        real=True,
     ),
     Row(
         "commkit.metrics.quality.snr",
