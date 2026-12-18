@@ -12,11 +12,11 @@ from types import ModuleType
 
 import numpy as np
 
-from .. import _cuda
 from .._array import require_int
 from ..backend import ArrayType, dispatch
 from ..logger import logger
 from ..math import normalize as _normalize
+lazy from .. import _cuda
 
 __all__ = ["gray_code", "gray_to_binary"]
 

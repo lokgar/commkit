@@ -3,10 +3,10 @@
 Viterbi and BCJR decoding on a trellis (:func:`viterbi`, :func:`bcjr`,
 :func:`bcjr_blocks`) for :mod:`commkit.coding.convolutional`, and turbo
 encoding and decoding (:func:`turbo_encode`, :func:`turbo_decode`) for
-:mod:`commkit.coding.turbo`, parallel over blocks.  Imported on first use
-through ``coding.base._numba_trellis()``, so ``import commkit`` does not
-load Numba; at module level so that Numba's disk cache holds them (see
-``_numba_loops.py``).
+:mod:`commkit.coding.turbo`, parallel over blocks.  Imported lazily via
+PEP 810 in ``convolutional.py`` and ``turbo.py``, so ``import commkit``
+does not load Numba; at module level so that Numba's disk cache holds them
+(see ``_numba_loops.py``).
 """
 
 import numba

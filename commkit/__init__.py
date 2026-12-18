@@ -28,88 +28,43 @@ Importing commkit has no side effects: it does not configure logging or
 Matplotlib, change warning filters, or touch the GPU.
 """
 
-import importlib as _importlib
-from typing import TYPE_CHECKING as _TYPE_CHECKING
-from typing import Any as _Any
-
 __version__ = "3.14.1"
 
-from .backend import PrecisionWarning
-from .core import (
+# Imported lazily (PEP 810), so ``import commkit`` stays cheap and never loads
+# NumPy, Matplotlib, SciPy, Numba, or CuPy until an attribute is accessed.
+lazy from . import (
+    analysis,
+    backend,
+    coding,
+    core,
+    equalization,
+    filtering,
+    frequency,
+    impairments,
+    io,
+    logger,
+    mapping,
+    math,
+    metrics,
+    multirate,
+    plotting,
+    recovery,
+    smoothing,
+    spectral,
+    timing,
+)
+lazy from .backend import PrecisionWarning
+lazy from .core import (
     Preamble,
     Reference,
     Signal,
     SingleCarrierFrame,
     generate,
 )
-from .io import load_npz, save_npz
-from .logger import set_log_level
-from .mapping import Constellation
-
-# Loaded on first attribute access (PEP 562), so ``import commkit`` stays cheap
-# and does not import Matplotlib, SciPy-heavy modules, or CuPy until needed.
-_SUBMODULES = frozenset(
-    {
-        "analysis",
-        "coding",
-        "equalization",
-        "filtering",
-        "frequency",
-        "impairments",
-        "math",
-        "metrics",
-        "multirate",
-        "plotting",
-        "recovery",
-        "smoothing",
-        "spectral",
-        "timing",
-    }
-)
-
-
-# What the checker sees of the lazy names below (PEP 562 hides them).
-if _TYPE_CHECKING:
-    from . import (
-        analysis,
-        coding,
-        equalization,
-        filtering,
-        frequency,
-        impairments,
-        math,
-        metrics,
-        multirate,
-        plotting,
-        recovery,
-        smoothing,
-        spectral,
-        timing,
-    )
-    from .filtering import RC, RRC, Gaussian, Rect, SmoothRect
-
-# Value objects re-exported at top level from modules that are loaded lazily.
-_LAZY_NAMES = {
-    "RRC": "filtering",
-    "RC": "filtering",
-    "Gaussian": "filtering",
-    "Rect": "filtering",
-    "SmoothRect": "filtering",
-}
-
-
-def __getattr__(name: str) -> _Any:
-    if name in _SUBMODULES:
-        return _importlib.import_module(f".{name}", __name__)
-    if name in _LAZY_NAMES:
-        module = _importlib.import_module(f".{_LAZY_NAMES[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | _SUBMODULES | set(_LAZY_NAMES))
-
+lazy from .filtering import RC, RRC, Gaussian, Rect, SmoothRect
+lazy from .io import load_npz, save_npz
+lazy from .logger import set_log_level
+lazy from .mapping import Constellation
 
 __all__ = [
     "Constellation",

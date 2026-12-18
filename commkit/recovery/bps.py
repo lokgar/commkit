@@ -10,9 +10,11 @@ from ..backend import ArrayType, dispatch
 from ..logger import logger
 from ..mapping._lattice import square_grid
 from ..math import _blind_gain
-from ._common import _Context, _interp_block_phases, _mfold_unwrap, _num_blocks, _numba
+from ._common import _Context, _interp_block_phases, _mfold_unwrap, _num_blocks
 from .corrections import CycleSlip, _log_phase_summary, _repair_slips
 from .estimates import BlockPhaseEstimate
+lazy from .. import _cuda
+lazy from . import _numba_loops
 
 __all__ = ["BPS"]
 
@@ -200,8 +202,6 @@ def _bps_metrics_kernel(
     the chunk can be far larger than the array path's; its ``(B, C, n)``
     output is block-summed into the ``(C, n_blocks, B)`` layout.
     """
-    from .. import _cuda
-
     xp = dispatch(symbols)[1]
     side, lev_min, d_grid = grid
     C, B = symbols.shape[0], phasors.size
@@ -252,10 +252,12 @@ def _bps_metrics_numba(
         np.ascontiguousarray(phasors.imag, dtype=real),
     )
     if side > 0:
-        _numba().bps_grid(*data, real(lev_min), real(d_grid), side, block_size, metrics)
+        _numba_loops.bps_grid(
+            *data, real(lev_min), real(d_grid), side, block_size, metrics
+        )
     else:
         points = np.asarray(constellation.points, dtype=np.complex128)
-        _numba().bps_table(
+        _numba_loops.bps_table(
             *data,
             np.ascontiguousarray(points.real, dtype=real),
             np.ascontiguousarray(points.imag, dtype=real),

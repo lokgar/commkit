@@ -166,10 +166,10 @@ count the noise as signal and shrink them by ``1/sqrt(1 + 1/SNR)``.
 * :func:`esn0` is a ratio of powers in one spectrum: no scale matters.
 """
 
-from .awgn import awgn_ber, awgn_gmi, awgn_mi, awgn_ser
-from .error_rates import ErrorRate, ErrorRates, ber, fer, ser
-from .information import gmi, mi, ngmi
-from .quality import esn0, evm, noise_variance, snr
+lazy from .awgn import awgn_ber, awgn_gmi, awgn_mi, awgn_ser
+lazy from .error_rates import ErrorRate, ErrorRates, ber, fer, ser
+lazy from .information import gmi, mi, ngmi
+lazy from .quality import esn0, evm, noise_variance, snr
 
 __all__ = [
     "ErrorRate",

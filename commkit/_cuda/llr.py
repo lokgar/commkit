@@ -8,6 +8,10 @@ bits per symbol.
 from collections.abc import Callable
 from typing import Any
 
+lazy import cupy as cp
+
+lazy from . import compiler
+
 # LLR_MAX_K and LLR_THREADS in llr.cu.
 LLR_MAX_K = 16
 LLR_THREADS = 128
@@ -43,10 +47,6 @@ def _llr_factory() -> Callable[..., Any]:
     point) in registers, so no ``(N, k, M/2)`` intermediate is formed.
     Returns ``(n, k)`` float32 LLRs.
     """
-    import cupy as cp
-
-    from . import compiler
-
     kern = compiler.get_raw_kernel("llr", "llr")
 
     def launch(
@@ -93,10 +93,6 @@ def _llr_separable_factory() -> Callable[..., Any]:
     2·sqrt(M) metrics (and exponentials) per symbol instead of M.
     Returns ``(n, k)`` float32 LLRs.
     """
-    import cupy as cp
-
-    from . import compiler
-
     kern = compiler.get_raw_kernel("llr", "llr_separable")
 
     def launch(
@@ -156,10 +152,6 @@ def _llr_separable_maxlog_factory() -> Callable[..., Any]:
     level's metric against the two levels just outside its run of equal
     bits, 1 + 2k metrics instead of sqrt(M).  Returns ``(n, k)`` float32.
     """
-    import cupy as cp
-
-    from . import compiler
-
     kern = compiler.get_raw_kernel("llr", "llr_separable_maxlog")
 
     def launch(

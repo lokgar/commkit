@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+lazy import cupy as cp
 
 from ....backend import ArrayType, to_device
 from ....core._signal_input import SignalInput
@@ -51,8 +52,6 @@ def _cupy_rde_error() -> Any:
     ``(2, K)`` table of ``_rde_rings`` and the error formed, in one launch
     instead of a search and three ufunc passes.
     """
-    import cupy as cp
-
     return cp.ElementwiseKernel(
         "complex64 y, float32 a2, raw float32 rings, int32 K",
         "complex64 e",

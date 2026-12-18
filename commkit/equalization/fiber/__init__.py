@@ -8,12 +8,12 @@ by digital backpropagation (:func:`correct_fiber_propagation`).  Users
 import these names from :mod:`commkit.equalization`.
 """
 
-from .compensation import (
+lazy from .compensation import (
     correct_chromatic_dispersion,
     correct_fiber_propagation,
     dispersion_compensation_taps,
 )
-from .estimation import (
+lazy from .estimation import (
     ChromaticDispersionEstimate,
     ClockToneScan,
     DispersionScanEstimate,

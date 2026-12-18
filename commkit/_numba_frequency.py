@@ -1,9 +1,8 @@
 """Numba loop of the Mengali-Morelli frequency estimator (private).
 
 The iterative bootstrap over the autocorrelation lags behind
-:class:`commkit.frequency.MengaliMorelli`.  Imported on first use through
-the ``_numba()`` of ``frequency.py``, so ``import commkit`` does not load
-Numba.
+:class:`commkit.frequency.MengaliMorelli`.  Imported lazily via PEP 810 in
+``frequency.py``, so ``import commkit`` does not load Numba.
 """
 
 import numba

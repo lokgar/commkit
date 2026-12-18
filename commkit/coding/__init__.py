@@ -31,11 +31,11 @@ decoder), :func:`demapper_exit_curve` (iterative demapping) or
 an :class:`ErrorRateCurve` of counts by Monte Carlo.
 """
 
-from .algebraic import BCHCode, BerlekampMassey, ReedSolomonCode
-from .base import DecodeResult, decode, encode
-from .convolutional import BCJR, ConvolutionalCode, Viterbi
-from .crc import CRC
-from .exit import (
+lazy from .algebraic import BCHCode, BerlekampMassey, ReedSolomonCode
+lazy from .base import DecodeResult, decode, encode
+lazy from .convolutional import BCJR, ConvolutionalCode, Viterbi
+lazy from .crc import CRC
+lazy from .exit import (
     ExitChart,
     ExitCurve,
     decoder_exit_curve,
@@ -44,15 +44,15 @@ from .exit import (
     ldpc_exit_curves,
     ldpc_threshold,
 )
-from .interleaving import Interleaver, deinterleave, interleave
-from .ldpc import LDPCCode, MinSum, SumProduct
-from .linear import Chase, LinearBlockCode, MaximumLikelihood, Syndrome
-from .performance import ErrorRateCurve, error_rate_curve
-from .polar import SC, SCL, PolarCode
-from .product import Concatenated, HardIterations, StageDecoders, StaircaseCode
-from .ratematch import Punctured, Shortened
-from .shaping import CCDM, PAS
-from .turbo import TurboCode, TurboIterations
+lazy from .interleaving import Interleaver, deinterleave, interleave
+lazy from .ldpc import LDPCCode, MinSum, SumProduct
+lazy from .linear import Chase, LinearBlockCode, MaximumLikelihood, Syndrome
+lazy from .performance import ErrorRateCurve, error_rate_curve
+lazy from .polar import SC, SCL, PolarCode
+lazy from .product import Concatenated, HardIterations, StageDecoders, StaircaseCode
+lazy from .ratematch import Punctured, Shortened
+lazy from .shaping import CCDM, PAS
+lazy from .turbo import TurboCode, TurboIterations
 
 __all__ = [
     "BCHCode",

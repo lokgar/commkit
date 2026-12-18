@@ -22,28 +22,16 @@ off the nearest levels, so it keeps the level metrics.
 
 from __future__ import annotations
 
-from types import ModuleType
-from typing import TYPE_CHECKING
-
 import numpy as np
 
-from .. import _cuda
 from .._array import require_finite
 from .._bits import pack_bits
-from .._cuda.llr import LLR_MAX_K
 from ..backend import ArrayType, _device_tables, dispatch
 from ._lattice import Axis
-
-
-def _numba() -> ModuleType:
-    """``mapping._numba_llr``, imported (with Numba) on first use."""
-    from . import _numba_llr
-
-    return _numba_llr
-
-
-if TYPE_CHECKING:
-    from .constellation import Constellation
+lazy from .. import _cuda
+lazy from .._cuda.llr import LLR_MAX_K
+lazy from . import _numba_llr
+lazy from .constellation import Constellation
 
 
 def _noise_variance(
@@ -181,7 +169,7 @@ def _llr(
 
         c_re, c_im, log_pmf_cpu, halves = _device_tables(owner, "llr", np, build_cpu)
         llrs = np.empty((n, k), dtype=np.float32)
-        _numba().llr_kernel(
+        _numba_llr.llr_kernel(
             *_real_imag(sym_flat),
             c_re,
             # Real symbols are the complex ones r + 0j, as on the GPU and in
@@ -262,9 +250,30 @@ def _llr_separable(
                 )
             )
 
-        _numba().llr_separable_maxlog_kernel(
+        (
+            lev_re,
+            lab_re,
+            lo_re,
+            hi_re,
+            pos_re,
+            lev_im,
+            lab_im,
+            lo_im,
+            hi_im,
+            pos_im,
+        ) = _device_tables(owner, "llr_separable_maxlog", np, build_closed)
+        _numba_llr.llr_separable_maxlog_kernel(
             *_real_imag(flat),
-            *_device_tables(owner, "llr_separable_maxlog", np, build_closed),
+            lev_re,
+            lab_re,
+            lo_re,
+            hi_re,
+            pos_re,
+            lev_im,
+            lab_im,
+            lo_im,
+            hi_im,
+            pos_im,
             np.float32(1.0 / max(noise_var, 1e-20)),
             llrs,
         )
@@ -283,9 +292,26 @@ def _llr_separable(
             im.bits.astype(np.int64),
         )
 
-    _numba().llr_separable_kernel(
+    (
+        lev_re,
+        lev_im,
+        logp_re,
+        logp_im,
+        idx_re,
+        idx_im,
+        bits_re,
+        bits_im,
+    ) = _device_tables(owner, "llr_separable", np, build)
+    _numba_llr.llr_separable_kernel(
         *_real_imag(flat),
-        *_device_tables(owner, "llr_separable", np, build),
+        lev_re,
+        lev_im,
+        logp_re,
+        logp_im,
+        idx_re,
+        idx_im,
+        bits_re,
+        bits_im,
         np.float32(1.0 / max(noise_var, 1e-20)),
         method == "exact",
         llrs,

@@ -13,6 +13,7 @@ import functools
 from typing import Any
 
 import numpy as np
+lazy import cupy as cp
 
 from ..backend import ArrayType, dispatch
 
@@ -180,8 +181,6 @@ def matmul_mod2(a: ArrayType, b: ArrayType) -> ArrayType:
 def _mod2_kernel() -> Any:
     """CuPy kernel: exact float32 sums to their parity, written as int8
     (built once per process)."""
-    import cupy as cp
-
     return cp.ElementwiseKernel(
         "float32 p", "int8 out", "out = ((int)p) & 1", "commkit_f32_mod2"
     )

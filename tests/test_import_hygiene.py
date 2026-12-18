@@ -6,6 +6,7 @@ already imported Matplotlib, CuPy and commkit.
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -36,13 +37,91 @@ def test_import_configures_nothing_global():
 
 
 def test_import_does_not_load_matplotlib_or_cupy():
-    """``import commkit`` loads neither Matplotlib, CuPy, Numba nor filtering."""
+    """``import commkit`` loads neither heavy backends nor unused subpackages."""
     result = _run(
         "import sys, commkit\n"
-        "print('matplotlib' in sys.modules, 'cupy' in sys.modules,"
-        " 'numba' in sys.modules, 'commkit.filtering' in sys.modules)"
+        "loaded = [\n"
+        "    m in sys.modules\n"
+        "    for m in (\n"
+        "        'numpy',\n"
+        "        'scipy',\n"
+        "        'matplotlib',\n"
+        "        'cupy',\n"
+        "        'numba',\n"
+        "        'commkit.core',\n"
+        "        'commkit.filtering',\n"
+        "        'commkit.coding',\n"
+        "    )\n"
+        "]\n"
+        "print(*loaded)"
     )
-    assert result == "False False False False"
+    assert result == "False False False False False False False False"
+
+
+def test_plotting_defers_matplotlib_until_access():
+    """``import commkit.plotting`` loads Matplotlib only when an attribute is used."""
+    result = _run(
+        "import sys, commkit.plotting\n"
+        "before = 'matplotlib' in sys.modules\n"
+        "commkit.plotting.plot_psd\n"
+        "print(before, 'matplotlib' in sys.modules)"
+    )
+    assert result == "False True"
+
+
+def test_subpackage_lms_defers_scipy_and_fiber():
+    """``from commkit.equalization import lms`` loads neither SciPy, Numba nor fiber."""
+    result = _run(
+        "import sys\n"
+        "from commkit.equalization import lms\n"
+        "print('scipy' in sys.modules, 'numba' in sys.modules,"
+        " 'commkit.equalization.fiber' in sys.modules)"
+    )
+    assert result == "False False False"
+
+
+def test_load_npz_loads_only_needed_coding_module(tmp_path: Path):
+    """``load_npz`` reconstructs stored FEC codes lazily without loading unrelated codecs."""
+    from commkit import Constellation, generate, save_npz
+    from commkit.coding import Concatenated, LDPCCode
+
+    qpsk = Constellation.psk(4)
+    ldpc_path = tmp_path / "ldpc.npz"
+    concat_path = tmp_path / "concat.npz"
+    save_npz(
+        generate(
+            qpsk,
+            num_symbols=8100,
+            symbol_rate=1.0,
+            code=LDPCCode.dvbs2("1/2", frame="short"),
+            rng=0,
+        ),
+        ldpc_path,
+    )
+    save_npz(
+        generate(
+            qpsk,
+            num_symbols=8704,
+            symbol_rate=1.0,
+            code=Concatenated.ieee_802_3dj(),
+            rng=1,
+        ),
+        concat_path,
+    )
+    result = _run(
+        "import sys\n"
+        "from commkit import load_npz\n"
+        f"s1 = load_npz({str(ldpc_path)!r})\n"
+        f"s2 = load_npz({str(concat_path)!r})\n"
+        "print(\n"
+        "    type(s1.reference.code).__name__,\n"
+        "    type(s2.reference.code).__name__,\n"
+        "    type(s2.reference.code.outer).__name__,\n"
+        "    'commkit.coding.polar' in sys.modules,\n"
+        "    'commkit.coding.turbo' in sys.modules,\n"
+        ")"
+    )
+    assert result == "LDPCCode Concatenated _Repeat False False"
 
 
 def test_import_does_not_load_coding():
@@ -126,11 +205,15 @@ def test_gpu_dispatch_emits_no_cupy_jit_warning(backend_device):
 
 
 def test_top_level_namespace_holds_only_the_api():
-    """Every public name of ``commkit`` is in ``__all__``, and every lazy
-    submodule is listed in ``__all__``: no helper (``importlib``, ``Any``)
-    leaks."""
+    """Every public name of ``commkit`` is in ``__all__``, and ``dir(commkit)``
+    does not reify lazy submodules."""
     import commkit
 
-    assert commkit._SUBMODULES <= set(commkit.__all__)
     public = {name for name in dir(commkit) if not name.startswith("_")}
     assert public == set(commkit.__all__) - {"__version__"}
+    loaded = _run(
+        "import sys, commkit\n"
+        "_ = dir(commkit)\n"
+        "print('commkit.plotting' in sys.modules, 'commkit.coding' in sys.modules)"
+    )
+    assert loaded == "False False"

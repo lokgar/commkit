@@ -22,13 +22,13 @@ three increment methods.  The values are host floats (SISO) or ``(C,)`` arrays
 reductions.
 """
 
-from collections.abc import Callable
-from typing import Any
+lazy from collections.abc import Callable
+lazy from typing import Any
 
-from ...backend import ArrayType, dispatch
-from ...core._signal_input import SignalInput
-from ...core.signal import Signal
-from .dsh import (
+lazy from ...backend import ArrayType, dispatch
+lazy from ...core._signal_input import SignalInput
+lazy from ...core.signal import Signal
+lazy from .dsh import (
     DshFmFit,
     DshIncrement,
     DshLorentzian,
@@ -37,7 +37,7 @@ from .dsh import (
     _dsh_lorentzian,
     _warn_if_phase_trajectory,
 )
-from .phase import (
+lazy from .phase import (
     BetaSeparation,
     IncrementSlope,
     IncrementSubtract,
@@ -45,7 +45,7 @@ from .phase import (
     _increment_slope,
     _increment_subtract,
 )
-from .result import (
+lazy from .result import (
     BetaSeparationEstimate,
     DshFmFitEstimate,
     DshIncrementEstimate,
@@ -78,17 +78,6 @@ __all__ = [
 # -----------------------------------------------------------------------------
 # Verb
 # -----------------------------------------------------------------------------
-
-_PHASE_METHODS: dict[type, Callable[..., LinewidthEstimate]] = {
-    IncrementSlope: _increment_slope,
-    IncrementSubtract: _increment_subtract,
-    BetaSeparation: _beta_separation,
-}
-_BEAT_METHODS: dict[type, Callable[..., LinewidthEstimate]] = {
-    DshFmFit: _dsh_fm_psd,
-    DshIncrement: _dsh_increment,
-    DshLorentzian: _dsh_lorentzian,
-}
 
 
 def estimate_linewidth(
@@ -145,7 +134,22 @@ def estimate_linewidth(
     fs = inp.sampling_rate(sampling_rate)
     x, xp, _ = dispatch(inp.samples)
     kind = type(method)
-    if kind in _PHASE_METHODS:
+    phase_fn: Callable[..., LinewidthEstimate] | None = None
+    beat_fn: Callable[..., LinewidthEstimate] | None = None
+    match kind.__name__:
+        case "IncrementSlope" if kind is IncrementSlope:
+            phase_fn = _increment_slope
+        case "IncrementSubtract" if kind is IncrementSubtract:
+            phase_fn = _increment_subtract
+        case "BetaSeparation" if kind is BetaSeparation:
+            phase_fn = _beta_separation
+        case "DshFmFit" if kind is DshFmFit:
+            beat_fn = _dsh_fm_psd
+        case "DshIncrement" if kind is DshIncrement:
+            beat_fn = _dsh_increment
+        case "DshLorentzian" if kind is DshLorentzian:
+            beat_fn = _dsh_lorentzian
+    if phase_fn is not None:
         if xp.iscomplexobj(x):
             raise ValueError(
                 f"{name}: {kind.__name__} reads a real phase trajectory in "
@@ -153,13 +157,11 @@ def estimate_linewidth(
                 "carrier_phase_trajectory or dsh_phase, or use a Dsh* method "
                 "for a beat record)."
             )
-        return _PHASE_METHODS[kind](x, method, fs)
-    if kind in _BEAT_METHODS:
-        f_shift = (
-            method.f_shift if isinstance(method, DshFmFit | DshIncrement) else None
-        )
+        return phase_fn(x, method, fs)
+    if beat_fn is not None:
+        f_shift = method.f_shift if kind in (DshFmFit, DshIncrement) else None
         _warn_if_phase_trajectory(x, f_shift, fs)
-        return _BEAT_METHODS[kind](x, method, fs)
+        return beat_fn(x, method, fs)
     raise TypeError(
         f"{name}: method must be IncrementSlope, IncrementSubtract, "
         "BetaSeparation, DshFmFit, DshIncrement or DshLorentzian, got "

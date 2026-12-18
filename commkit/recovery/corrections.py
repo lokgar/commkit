@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+lazy from scipy.optimize import linear_sum_assignment
 
 from .. import _fft
 from .._array import (
@@ -27,8 +28,9 @@ from ..backend import ArrayType, dispatch, to_device
 from ..core._signal_input import S, SignalInput
 from ..logger import logger
 from ..math import _remove_linear_trend
-from ._common import _Context, _numba
+from ._common import _Context
 from .estimates import CarrierPhaseEstimate
+lazy from . import _numba_loops
 
 __all__ = [
     "CycleSlip",
@@ -290,7 +292,7 @@ def correct_cycle_slips(
     if phase.ndim not in (1, 2):
         raise ValueError(f"phase must be (B,) or (C, B), got shape {phase.shape}.")
     host = np.array(to_device(phase, "cpu"), dtype=np.float64, ndmin=2)  # a copy
-    out = _numba().cycle_slip(host, int(symmetry), int(history), float(threshold))
+    out = _numba_loops.cycle_slip(host, int(symmetry), int(history), float(threshold))
     return xp.asarray(out.reshape(phase.shape))
 
 
@@ -600,9 +602,6 @@ def _resolve_channel_permutation_array(
     metric: str = "coherence",
 ) -> ArrayType:
     """Array-only channel assignment implementation."""
-
-    from scipy.optimize import linear_sum_assignment
-
     if metric not in ("coherence", "phase_increment"):
         raise ValueError(
             f"resolve_channel_permutation(): metric must be 'coherence' or "

@@ -52,10 +52,10 @@ from .base import (
     _encode_blocks,
     _hard,
     _info_positions,
-    _numba,
     _resolve_method,
 )
 from .interleaving import Interleaver, deinterleave, interleave
+lazy from . import _numba_loops
 
 __all__ = ["CCDM", "PAS"]
 
@@ -178,7 +178,7 @@ class CCDM(_Code):
     def _match(self, bits: np.ndarray) -> np.ndarray:
         """Host ``(R, k)`` bits to ``(R, num_symbols)`` point indices."""
         out = np.empty((bits.shape[0], self.num_symbols), dtype=np.int64)
-        _numba().ccdm_match(
+        _numba_loops.ccdm_match(
             np.ascontiguousarray(bits, dtype=np.int8), self.composition, out
         )
         return out
@@ -188,7 +188,7 @@ class CCDM(_Code):
         rows = symbols.shape[0]
         bits = np.empty((rows, self.k), dtype=np.int8)
         valid = np.empty(rows, dtype=np.bool_)
-        _numba().ccdm_dematch(
+        _numba_loops.ccdm_dematch(
             np.ascontiguousarray(symbols, dtype=np.int64),
             self.composition,
             self._buffer_bits,

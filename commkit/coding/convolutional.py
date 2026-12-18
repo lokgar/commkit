@@ -28,7 +28,8 @@ import numpy as np
 
 from .._array import require_int
 from ..backend import ArrayType, dispatch, to_device
-from .base import _CODECS, _Code, _Codec, _Decoded, _numba_trellis
+from .base import _CODECS, _Code, _Codec, _Decoded
+lazy from . import _numba_trellis
 
 __all__ = ["BCJR", "ConvolutionalCode", "Viterbi"]
 
@@ -247,7 +248,7 @@ def _decode(
     tail_biting = not code._zero
     if isinstance(method, Viterbi):
         bits = np.empty((rows, code.k), dtype=np.int8)
-        _numba_trellis().viterbi(
+        _numba_trellis.viterbi(
             host, trellis.next, trellis.outputs, tail_biting, code.k, bits
         )
         soft = None
@@ -260,7 +261,7 @@ def _decode(
         app_c = np.empty((rows, steps, r))
         forced = np.zeros(steps, dtype=np.bool_)
         forced[code.k :] = True
-        _numba_trellis().bcjr_blocks(
+        _numba_trellis.bcjr_blocks(
             host, trellis.next, trellis.outputs, trellis.tail, forced, 0, 0, method.method == "exact",
             app_u, app_c,
         )  # fmt: skip

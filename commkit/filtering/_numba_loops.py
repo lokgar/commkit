@@ -2,7 +2,7 @@
 
 The CPU kernel of :func:`commkit.filtering.iir_filter`, also run by
 ``filtering.linear._iir_transitions`` to build the state transitions of the
-GPU ``iir`` kernel.  Imported on first use through ``filtering.linear._numba()``,
+GPU ``iir`` kernel.  Imported lazily via PEP 810 in ``filtering/linear.py``,
 so ``import commkit`` does not load Numba.
 """
 

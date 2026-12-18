@@ -24,20 +24,11 @@ samples' real precision, shared by the channels that share the instant.
 Both return the input's dtype on its device.
 """
 
-from types import ModuleType
-
 import numpy as np
 
-from ._cuda import get_kernel
 from .backend import ArrayType, dispatch
-
-
-def _numba() -> ModuleType:
-    """``_numba_interpolation``, imported (with Numba) on first use."""
-    from . import _numba_interpolation
-
-    return _numba_interpolation
-
+lazy from . import _numba_interpolation
+lazy from ._cuda import get_kernel
 
 # Half-width of the interpolator (2·HALF_WIDTH taps).  Measured error of a
 # complex tone: below -119 dB up to 0.4 cycles per sample (80 % of the
@@ -57,9 +48,8 @@ def interpolate_at(x: ArrayType, base: ArrayType, frac: ArrayType) -> ArrayType:
     x, xp, _ = dispatch(x)
     if xp is np:
         out = np.empty((x.shape[0], base.shape[0]), dtype=x.dtype)
-        kernels = _numba()
         re, im, write_imag = _parts(out)
-        kernels.interp_at(x, base, frac, HALF_WIDTH, re, im, write_imag)
+        _numba_interpolation.interp_at(x, base, frac, HALF_WIDTH, re, im, write_imag)
         return out
     launch = get_kernel("interpolate", half=HALF_WIDTH)
     frac = frac.astype(x.real.dtype, copy=False)
@@ -77,9 +67,10 @@ def interpolate_piecewise(x: ArrayType, knots: np.ndarray, sub: int) -> ArrayTyp
         return xp.empty((x.shape[0], n_out), dtype=x.dtype)
     if xp is np:
         out = np.empty((x.shape[0], n_out), dtype=x.dtype)
-        kernels = _numba()
         re, im, write_imag = _parts(out)
-        kernels.interp_piecewise(x, knots, sub, HALF_WIDTH, re, im, write_imag)
+        _numba_interpolation.interp_piecewise(
+            x, knots, sub, HALF_WIDTH, re, im, write_imag
+        )
         return out
     launch = get_kernel("interpolate", half=HALF_WIDTH)
     return launch(xp.ascontiguousarray(x), knots=xp.asarray(knots), sub=sub)

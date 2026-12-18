@@ -11,6 +11,10 @@ and :func:`irfft`:
 
 from typing import Any
 
+lazy import cupy
+lazy import cupyx.scipy.fft
+lazy import scipy.fft
+
 from .backend import ArrayType, _is_cupy_array
 
 # scipy.fft worker threads: -1 uses every core, as the Numba kernels do.
@@ -29,16 +33,10 @@ def _call(
         if overwrite_x or norm != "backward":
             # cupyx.scipy.fft transforms a C2C input in place when allowed
             # (same cuFFT plans and cache as cupy.fft).
-            import cupyx.scipy.fft
-
             return getattr(cupyx.scipy.fft, name)(
                 x, n=n, axis=axis, norm=norm, overwrite_x=overwrite_x
             )
-        import cupy
-
         return getattr(cupy.fft, name)(x, n=n, axis=axis)
-    import scipy.fft
-
     return getattr(scipy.fft, name)(
         x, n=n, axis=axis, norm=norm, workers=_WORKERS, overwrite_x=overwrite_x
     )

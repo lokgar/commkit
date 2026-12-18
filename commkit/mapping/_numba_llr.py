@@ -28,9 +28,9 @@ whose bit is 0 and of those whose bit is 1:
   symbol's peak metric (which cancels in the difference), so one
   exponential per point instead of one per point and bit.
 
-Imported on first use through the ``_numba()`` of ``commkit.mapping._demap``,
-so ``import commkit`` does not load Numba; at module level, so Numba's disk
-cache holds the kernels, which call each other's helpers.
+Imported lazily via PEP 810 in ``commkit.mapping._demap``, so ``import commkit``
+does not load Numba; at module level, so Numba's disk cache holds the kernels,
+which call each other's helpers.
 """
 
 import numba

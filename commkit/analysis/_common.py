@@ -8,8 +8,8 @@ and :mod:`commkit.analysis.fm_noise`.
 from typing import Any
 
 import numpy as np
-from scipy.optimize import nnls
-from scipy.stats import chi2
+lazy from scipy.optimize import nnls
+lazy from scipy.stats import chi2
 
 from ..backend import ArrayType, _to_host
 

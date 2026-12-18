@@ -194,7 +194,7 @@ class TestBPSNumbaTable:
 
     @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
     def test_block_metric_matches_brute_force(self, dtype):
-        from commkit.recovery._common import _numba
+        from commkit.recovery import _numba_loops
 
         rng = np.random.default_rng(5)
         points = Constellation.qam(32).points
@@ -207,7 +207,7 @@ class TestBPSNumbaTable:
         ph = np.exp(-1j * theta)
         real = np.float32 if dtype == np.complex64 else np.float64
         out = np.empty((C, n_blocks, B))
-        _numba().bps_table(
+        _numba_loops.bps_table(
             np.ascontiguousarray(x.real, real),
             np.ascontiguousarray(x.imag, real),
             ph.real.astype(real),

@@ -28,14 +28,14 @@ from types import ModuleType
 from typing import Any
 
 import numpy as np
-import scipy.linalg
-import scipy.special
+lazy import scipy.linalg
+lazy import scipy.special
 
-from . import _fft
 from ._array import as_2d, restore_1d
 from ._constants import SPEED_OF_LIGHT as _SPEED_OF_LIGHT
 from .backend import ArrayType, dispatch
 from .math import _phasor
+lazy from . import _fft
 
 
 def beta2_length(*, dispersion_ps_nm: float, center_wavelength_nm: float) -> float:

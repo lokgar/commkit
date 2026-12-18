@@ -14,13 +14,13 @@
   :func:`correct_sampling_clock_offset` with a :class:`Gardner` loop.
 """
 
-from .clock_recovery import (
+lazy from .clock_recovery import (
     Gardner,
     SamplingClockOffsetEstimate,
     correct_sampling_clock_offset,
     estimate_sampling_clock_offset,
 )
-from .synchronization import (
+lazy from .synchronization import (
     TimingEstimate,
     apply_delay,
     barker_sequence,

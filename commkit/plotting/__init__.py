@@ -26,31 +26,29 @@ follow that theme or any other style.
   Allan deviation and linewidth.
 """
 
-from __future__ import annotations
-
-from .analysis import (
+lazy from .analysis import (
     plot_allan_deviation,
     plot_carrier_phase_characterization,
     plot_carrier_phase_decomposition,
     plot_frequency_drift,
     plot_linewidth_estimate,
 )
-from .coding import (
+lazy from .coding import (
     plot_error_rate,
     plot_exit_chart,
     plot_llr_distribution,
     plot_parity_check,
 )
-from .constellation import plot_constellation, plot_ideal_constellation
-from .equalizer import plot_channel_correction, plot_equalizer_result
-from .eye import plot_eye_diagram
-from .filter_response import plot_filter_response
-from .frequency import plot_frequency_offset_estimate
-from .recovery import plot_carrier_phase_estimate, plot_carrier_phase_trajectory
-from .spectral import plot_psd, plot_spectrogram
-from .theme import apply_default_theme
-from .timing import plot_timing_estimate
-from .waveform import plot_time_domain
+lazy from .constellation import plot_constellation, plot_ideal_constellation
+lazy from .equalizer import plot_channel_correction, plot_equalizer_result
+lazy from .eye import plot_eye_diagram
+lazy from .filter_response import plot_filter_response
+lazy from .frequency import plot_frequency_offset_estimate
+lazy from .recovery import plot_carrier_phase_estimate, plot_carrier_phase_trajectory
+lazy from .spectral import plot_psd, plot_spectrogram
+lazy from .theme import apply_default_theme
+lazy from .timing import plot_timing_estimate
+lazy from .waveform import plot_time_domain
 
 __all__ = [
     "apply_default_theme",

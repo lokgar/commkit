@@ -17,7 +17,6 @@ from .._common import (
     _check_cma_kurtosis,
     _cma_profile,
     _godard_radius,
-    _numba,
     _rde_ring_radii,
     _rde_rings,
 )
@@ -34,6 +33,7 @@ from ._setup import (
     _run_resumable,
     _Snapshot,
 )
+lazy from .. import _numba_loops
 
 # -----------------------------------------------------------------------------
 # BLIND equalization
@@ -95,12 +95,12 @@ def _blind_equalizer(
     if kind == "cma":
         r2 = _godard_radius(constellation)
         logger.debug("CMA R2: %.4f", r2)
-        target, kernel = np.float32(r2), _numba().cma_loop
+        target, kernel = np.float32(r2), _numba_loops.cma_loop
     else:
         radii = _rde_ring_radii(constellation)
         logger.debug("RDE radii: %s", ", ".join(f"{r:.4f}" for r in radii))
         target = _rde_rings(radii)
-        kernel = _numba().rde_loop
+        kernel = _numba_loops.rde_loop
 
     # RMS-normalize samples to unit symbol-rate power (no training)
     run = _prepare_sequential(

@@ -9,6 +9,9 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import numpy as np
+lazy import cupyx.scipy.interpolate
+lazy import scipy.interpolate
+lazy from scipy.signal import get_window
 
 from .. import _fft
 from .._array import broadcast_channels, freeze_host, require_finite
@@ -167,10 +170,11 @@ def _pilot_aided(
     else:
         # CubicSpline is inherently per-channel (1D y input); loop is unavoidable.
         # Both scipy (CPU) and cupyx.scipy (GPU) share the same API.
-        if xp is not np:
-            from cupyx.scipy.interpolate import CubicSpline
-        else:
-            from scipy.interpolate import CubicSpline
+        CubicSpline = (
+            scipy.interpolate.CubicSpline
+            if xp is np
+            else cupyx.scipy.interpolate.CubicSpline
+        )
 
         first_idx = int(pilot_indices_np[0])
         last_idx = int(pilot_indices_np[-1])
@@ -305,8 +309,6 @@ def _extract_pilot_phasor(
         f_centers = np.full(C, float(tone_frequency), dtype=np.float64)
 
     # 3) Zero-phase extraction window placed circularly at each channel's tone bin.
-    from scipy.signal import get_window
-
     half = int(bandwidth // df)  # bins from center to band edge
     n_win = 2 * half + 1
     # The passband and a guard band of its width on either side (the noise

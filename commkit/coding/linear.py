@@ -23,6 +23,7 @@ from math import comb
 from typing import Any, NamedTuple
 
 import numpy as np
+lazy import cupy as cp
 
 from .._array import freeze_host, host_array, require_finite, require_int
 from .._bits import pack_bits, unpack_bits
@@ -37,9 +38,9 @@ from .base import (
     _Decoded,
     _encode_blocks,
     _hard,
-    _numba,
     _resolve_method,
 )
+lazy from . import _numba_loops
 
 __all__ = ["Chase", "LinearBlockCode", "MaximumLikelihood", "Syndrome"]
 
@@ -426,7 +427,7 @@ def _decode_ml(
         for w0 in range(0, num_words, words_chunk):
             u = unpack_bits(np.arange(w0, min(w0 + words_chunk, num_words)), k)
             words = matmul_mod2(u, g)
-            _numba().ml_search(
+            _numba_loops.ml_search(
                 x, 1.0 - 2.0 * words.astype(np.float32), words.astype(np.bool_), w0,
                 method.soft, best_metric, best, m0, m1,
             )  # fmt: skip
@@ -496,8 +497,6 @@ def _ml_gemm(
 @cache
 def _bit_max_kernel() -> Any:
     """CuPy reduction: the best metric over the codewords whose bit is ``bit``."""
-    import cupy as cp
-
     return cp.ReductionKernel(
         "float32 m, int8 c, int8 bit",
         "float32 y",

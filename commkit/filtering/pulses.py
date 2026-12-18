@@ -10,7 +10,7 @@ pulse object (or raw taps).
 from dataclasses import dataclass
 
 import numpy as np
-import scipy
+lazy import scipy.special
 
 from .._array import require_finite, require_int, require_integer_sps
 from ..math import normalize

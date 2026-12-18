@@ -31,14 +31,17 @@ from functools import cache, cached_property
 from typing import Any, NamedTuple
 
 import numpy as np
+lazy import cupyx.scipy.sparse
+lazy import scipy.sparse
 
-from .. import _cuda
 from .._array import freeze_host, host_array, require_finite, require_int
 from ..backend import ArrayType, _device_tables, dispatch
 from ..logger import logger
 from ._gf2 import inverse, matmul_mod2, row_reduce
 from ._ldpc_tables import DVBS2, PON_BASE
-from .base import _CODECS, _Code, _Codec, _Decoded, _numba
+from .base import _CODECS, _Code, _Codec, _Decoded
+lazy from .. import _cuda
+lazy from . import _numba_loops
 
 __all__ = ["LDPCCode", "MinSum", "SumProduct"]
 
@@ -136,8 +139,6 @@ class LDPCCode(_Code):
             ``(num_checks, num_variables)`` int8 on the host, over the mother
             codeword (punctured positions included).
         """
-        import scipy.sparse
-
         return scipy.sparse.csr_array(
             (np.ones(self.checks.size, np.int8), (self.checks, self.variables)),
             shape=(self.num_checks, self.num_variables),
@@ -162,8 +163,6 @@ class LDPCCode(_Code):
             Logs a warning when the Tanner graph has 4-cycles (two checks
             sharing two bits), which degrade belief propagation.
         """
-        import scipy.sparse
-
         if not scipy.sparse.issparse(parity_check):
             parity_check = host_array(parity_check)
         if getattr(parity_check, "ndim", None) != 2:
@@ -496,10 +495,7 @@ def _csr(
 
 def _sparse(xp: Any, tables: tuple[Any, ...], shape: tuple[int, int]) -> Any:
     """A CSR array on ``xp``'s device from cached ``(data, indices, indptr)``."""
-    if xp is np:
-        import scipy.sparse as sparse
-    else:
-        import cupyx.scipy.sparse as sparse
+    sparse = scipy.sparse if xp is np else cupyx.scipy.sparse
     return sparse.csr_array(tuple(tables), shape=shape)
 
 
@@ -550,7 +546,7 @@ def _decode(code: LDPCCode, llrs: ArrayType, method: MinSum | SumProduct) -> _De
     if xp is np:
         iters = np.empty(rows, dtype=np.int32)
         valid = np.empty(rows, dtype=np.bool_)
-        _numba().ldpc_layered(
+        _numba_loops.ldpc_layered(
             app,
             row_ptr,
             cols,

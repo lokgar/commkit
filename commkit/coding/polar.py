@@ -30,8 +30,9 @@ import numpy as np
 
 from .._array import freeze_host, host_array, require_int
 from ..backend import ArrayType, _device_tables, dispatch, to_device
-from .base import _CODECS, _Code, _Codec, _Decoded, _encode_blocks, _numba
+from .base import _CODECS, _Code, _Codec, _Decoded, _encode_blocks
 from .crc import CRC
+lazy from . import _numba_loops
 
 __all__ = ["PolarCode", "SC", "SCL"]
 
@@ -295,7 +296,7 @@ def _decode(code: PolarCode, llrs: ArrayType, method: SC | SCL) -> _Decoded:
         crc_g, crc_c = g.astype(np.int8), c.astype(np.int8)
     u = np.empty((rows, code.length), dtype=np.int8)
     valid = np.empty(rows, dtype=np.bool_)
-    _numba().polar_scl(
+    _numba_loops.polar_scl(
         host, code._frozen, size, crc_g, crc_c, code.info_positions, code.k, u, valid
     )
     if code.crc is None:

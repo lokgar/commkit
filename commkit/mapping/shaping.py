@@ -18,15 +18,13 @@ prior (:class:`~commkit.coding.CCDM`, :class:`~commkit.coding.PAS`) are in
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import TYPE_CHECKING
 
 import numpy as np
+lazy from scipy.optimize import brentq
 
 from .._array import require_finite
 from ..backend import ArrayType, _to_host
-
-if TYPE_CHECKING:
-    from .constellation import Constellation
+lazy from .constellation import Constellation
 
 __all__ = ["maxwell_boltzmann", "optimal_nu"]
 
@@ -106,8 +104,6 @@ def maxwell_boltzmann(constellation: Constellation, *, nu: float) -> np.ndarray:
         pmf, ``(M,)``, float64, aligned with ``constellation.points``
         and summing to 1.
     """
-    from .constellation import Constellation
-
     if not isinstance(constellation, Constellation):
         raise TypeError(
             f"maxwell_boltzmann(): constellation must be a Constellation, got "
@@ -136,8 +132,6 @@ def optimal_nu(constellation: Constellation, *, entropy: float) -> float:
     float
         ``nu >= 0``; ``0.0`` when ``entropy = log2(M)``.
     """
-    from .constellation import Constellation
-
     if not isinstance(constellation, Constellation):
         raise TypeError(
             f"optimal_nu(): constellation must be a Constellation, got "
@@ -186,8 +180,6 @@ def _entropy_bits(pmf: np.ndarray) -> float:
 
 
 def _nu_for_entropy(energies: np.ndarray, entropy: float) -> float:
-    from scipy.optimize import brentq
-
     min_e = float(energies.min())
     m_min = int(np.count_nonzero(np.isclose(energies, min_e, rtol=1e-9, atol=1e-12)))
     min_h = float(np.log2(m_min))

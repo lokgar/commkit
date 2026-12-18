@@ -14,11 +14,11 @@
   function, for writing your own with the library's conventions.
 """
 
-from ._signal_input import SignalInput
-from .frame import FrameStructure, SingleCarrierFrame, extract_payload
-from .generation import expand, generate, shape_pulse
-from .preamble import Preamble
-from .signal import Reference, Signal
+lazy from ._signal_input import SignalInput
+lazy from .frame import FrameStructure, SingleCarrierFrame, extract_payload
+lazy from .generation import expand, generate, shape_pulse
+lazy from .preamble import Preamble
+lazy from .signal import Reference, Signal
 
 __all__ = [
     "FrameStructure",

@@ -16,11 +16,9 @@ trajectories, and the ambiguity resolution against the reference,
 :func:`resolve_phase_ambiguity` and :func:`resolve_channel_permutation`.
 """
 
-from __future__ import annotations
-
-from .bps import BPS
-from .carrier_phase import correct_carrier_phase, estimate_carrier_phase
-from .corrections import (
+lazy from .bps import BPS
+lazy from .carrier_phase import correct_carrier_phase, estimate_carrier_phase
+lazy from .corrections import (
     ConstantPhase,
     CycleSlip,
     correct_cycle_slips,
@@ -28,17 +26,17 @@ from .corrections import (
     resolve_phase_ambiguity,
     smooth_phase,
 )
-from .estimates import (
+lazy from .estimates import (
     BlockPhaseEstimate,
     CarrierPhaseEstimate,
     PilotInterpolationEstimate,
     PilotToneEstimate,
     PilotTonesEstimate,
 )
-from .pilots import PilotInterpolation, PilotTone, PilotTones
-from .pll import PLL
-from .tikhonov import Tikhonov
-from .viterbi_viterbi import ViterbiViterbi
+lazy from .pilots import PilotInterpolation, PilotTone, PilotTones
+lazy from .pll import PLL
+lazy from .tikhonov import Tikhonov
+lazy from .viterbi_viterbi import ViterbiViterbi
 
 __all__ = [
     "BPS",

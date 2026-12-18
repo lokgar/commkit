@@ -7,6 +7,10 @@ code uses it.
 from collections.abc import Callable
 from typing import Any
 
+lazy import cupy as cp
+
+lazy from . import compiler
+
 
 def _selftest_scale_factory(dtype: str = "float32") -> Callable[..., Any]:
     """Wrapper factory for the infrastructure self-test kernel.
@@ -14,10 +18,6 @@ def _selftest_scale_factory(dtype: str = "float32") -> Callable[..., Any]:
     Exercises the whole path of compiling, specializing and launching; no
     DSP code uses it.
     """
-    import cupy as cp
-
-    from . import compiler
-
     ctypes = {"float32": "float", "float64": "double"}
     if dtype not in ctypes:
         raise ValueError(

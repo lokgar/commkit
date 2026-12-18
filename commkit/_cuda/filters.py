@@ -7,6 +7,10 @@ and ``interpolate`` (the windowed sinc of :mod:`commkit._interpolation`).
 from collections.abc import Callable
 from typing import Any
 
+lazy import cupy as cp
+
+lazy from . import compiler
+
 # IIR_MAX_S in iir.cu, and the threads per block of its launches.
 _IIR_MAX_S = 16
 _IIR_THREADS = 128
@@ -26,10 +30,6 @@ def _iir_factory() -> Callable[..., Any]:
     sections in double precision, reading and writing the samples in their
     own dtype (see ``iir.cu``).
     """
-    import cupy as cp
-
-    from . import compiler
-
     kernels: dict[tuple[str, str, str], Any] = {}
 
     def kernel(name: str, t: str, u: str) -> Any:
@@ -134,10 +134,6 @@ def _interpolate_factory(half: int = 24) -> Callable[..., Any]:
     channels) or ``(x, knots=, sub=)`` (instants linear between float64
     knots, one row or one per channel).
     """
-    import cupy as cp
-
-    from . import compiler
-
     if half < 1:
         raise ValueError(f"half must be >= 1, got {half}")
     kernels: dict[tuple[str, int], Any] = {}

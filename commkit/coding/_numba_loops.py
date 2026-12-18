@@ -6,8 +6,8 @@ maximum-likelihood soft output (:func:`ml_search`), polar list decoding
 (:func:`polar_scl`), algebraic decoding from the syndromes
 (:func:`algebraic_correct`) and the CCDM (:func:`ccdm_match`,
 :func:`ccdm_dematch`); the trellis decoders are in ``_numba_trellis.py``.
-Imported on first use through ``coding.base._numba()``, so ``import
-commkit`` does not load Numba.
+Imported lazily via PEP 810 in each decoder module, so ``import commkit``
+does not load Numba.
 
 The kernels sit at module level so that Numba's disk cache holds them: a
 kernel built inside a function and calling another kernel built there

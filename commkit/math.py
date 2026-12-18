@@ -14,6 +14,7 @@ import functools
 from typing import Any
 
 import numpy as np
+lazy import cupy as cp
 
 from .backend import ArrayType, dispatch
 from .logger import logger
@@ -270,8 +271,6 @@ def _cupy_moment_sums(complex_input: bool) -> Any:
     ``complex<double>`` accumulator, since a reduction has one output: one
     read of the record, no ``|x|²`` temporary and no float64 copy of it.
     """
-    import cupy as cp
-
     # The input is named z: CuPy substitutes parameter names textually, and
     # x would also match inside "complex".
     power = "(double)norm(z)" if complex_input else "(double)z * (double)z"
@@ -317,8 +316,6 @@ def _moments(x: ArrayType, xp: Any) -> tuple[ArrayType, ArrayType]:
 def _cupy_moment_gain() -> Any:
     """Fused CuPy kernel of :func:`_moment_gain`: one launch instead of about
     eight on a ``(C, 1)`` array, which dominate on short records."""
-    import cupy as cp
-
     return cp.ElementwiseKernel(
         "float64 m2, float64 m4, float64 noise_kurtosis, float64 gap, "
         "float64 power, bool moments",
@@ -533,8 +530,6 @@ def _cupy_derotate() -> Any:
     The float64 wrap, the float32 sin and cos and the complex product in one
     pass, instead of about 7 ufunc passes.
     """
-    import cupy as cp
-
     return cp.ElementwiseKernel(
         "complex64 s, float64 phi",
         "complex64 out",

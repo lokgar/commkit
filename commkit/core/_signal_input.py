@@ -23,17 +23,15 @@ and fully resolved scalar metadata.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar, cast, overload
+from typing import Any, Generic, Literal, TypeVar, cast, overload
 
 import numpy as np
 
-from .._array import require_integer_sps
-
-if TYPE_CHECKING:
-    from ..backend import ArrayType
-    from ..filtering.pulses import Pulse
-    from ..mapping import Constellation
-    from .signal import Reference, Signal
+from .._array import require_finite, require_integer_sps
+lazy from ..backend import ArrayType
+lazy from ..filtering.pulses import Pulse
+lazy from ..mapping import Constellation
+lazy from .signal import Reference, Signal
 
 #: Type of a transform's waveform argument and result: ``def f(x: S) -> S``
 #: returns a Signal for a Signal and an array for an array.  CuPy has no type
@@ -101,8 +99,6 @@ class SignalInput(Generic[S]):
     __slots__ = ("_samples", "_signal", "function_name")
 
     def __init__(self, samples: S, function_name: str) -> None:
-        from .signal import Signal
-
         self.function_name = function_name
         if isinstance(samples, Signal):
             self._signal: Signal | None = samples
@@ -272,8 +268,6 @@ class SignalInput(Generic[S]):
         value that is not a :class:`~commkit.mapping.Constellation` raises
         ``TypeError``.
         """
-        from ..mapping import Constellation
-
         value = self._default("constellation", supplied)
         if value is None and not required:
             return None
@@ -421,8 +415,6 @@ class SignalInput(Generic[S]):
 def reference_of(value: Any) -> Any:
     """The :class:`Reference` of a Signal passed as a reference argument;
     any other value as it is."""
-    from .signal import Signal
-
     return value.reference if isinstance(value, Signal) else value
 
 
@@ -432,8 +424,6 @@ def _float_or_none(value: Any) -> float | None:
 
 def _checked_property(field: str, value: Any, function_name: str) -> Any:
     """A supplied property value, validated as the Signal field would be."""
-    from .._array import require_finite
-
     if field == "domain":
         if not isinstance(value, str) or value.upper() not in ("DIG", "RF", "OPT"):
             raise ValueError(

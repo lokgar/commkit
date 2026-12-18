@@ -11,7 +11,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 import numpy as np
 
@@ -26,9 +26,8 @@ from . import generation
 from ._signal_input import _same_value
 from .preamble import Preamble
 from .signal import Reference, Signal
-
-if TYPE_CHECKING:
-    from ..filtering.pulses import Pulse
+lazy from .. import coding
+lazy from ..filtering.pulses import Pulse
 
 __all__ = ["FrameStructure", "SingleCarrierFrame", "extract_payload"]
 
@@ -270,8 +269,6 @@ class SingleCarrierFrame:
             if self.payload_pad or self.payload_blocks is not None:
                 raise ValueError("payload_pad and payload_blocks need a payload_code.")
         else:
-            from .. import coding
-
             coding.base._codec(self.payload_code, "SingleCarrierFrame()")
             if self.payload_pad and getattr(self.payload_code, "constellation", None):
                 raise ValueError(

@@ -31,6 +31,11 @@ from ..backend import (
 
 __all__ = ["Reference", "Signal"]
 
+lazy from ..coding.base import _Code as _CodeType
+lazy from ..filtering.pulses import Pulse as _Pulse
+lazy from ..mapping import Constellation as _Constellation
+lazy from .frame import SingleCarrierFrame as _SingleCarrierFrame
+
 if TYPE_CHECKING:
     from ..coding.base import _Code
     from ..filtering.pulses import Pulse
@@ -132,10 +137,8 @@ class Reference(_Record):
 
     def _take_code_block(self) -> None:
         """``code_block`` from ``code``, which must agree with a given one."""
-        from ..coding.base import _Code
-
         code = self.code
-        if not isinstance(code, _Code):
+        if not isinstance(code, _CodeType):
             raise TypeError(
                 f"code must be a code object from commkit.coding, got "
                 f"{type(code).__name__}."
@@ -645,16 +648,12 @@ def _validate_field(name: str, value: Any) -> Any:
     if value is None:
         return None
     if name == "constellation":
-        from ..mapping import Constellation
-
-        if not isinstance(value, Constellation):
+        if not isinstance(value, _Constellation):
             raise TypeError(
                 f"constellation must be a Constellation, got {type(value).__name__}."
             )
     elif name == "pulse":
-        from ..filtering.pulses import Pulse
-
-        if not isinstance(value, Pulse):
+        if not isinstance(value, _Pulse):
             raise TypeError(f"pulse must be a Pulse, got {type(value).__name__}.")
     elif name == "reference":
         if not isinstance(value, Reference):
@@ -662,9 +661,7 @@ def _validate_field(name: str, value: Any) -> Any:
                 f"reference must be a Reference, got {type(value).__name__}."
             )
     elif name == "frame":
-        from .frame import SingleCarrierFrame
-
-        if not isinstance(value, SingleCarrierFrame):
+        if not isinstance(value, _SingleCarrierFrame):
             raise TypeError(
                 f"frame must be a SingleCarrierFrame, got {type(value).__name__}."
             )

@@ -13,12 +13,11 @@ paths read it here: LLRs and decisions in ``mapping``, the PLL and BPS of
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 
-if TYPE_CHECKING:
-    from .constellation import Constellation
+lazy from .constellation import Constellation
 
 
 class Axis(NamedTuple):

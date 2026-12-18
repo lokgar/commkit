@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from commkit import _cuda
-from commkit.equalization.adaptive._common import _numba
+from commkit.equalization.adaptive import _numba_loops
 from tests.common.conversions import to_numpy
 from tests.common.kernel_utils import (
     reference_cs_block,
@@ -77,7 +77,7 @@ class TestCSBlockKernel:
     def test_cs_block_more_than_1024_channels(self, backend_device, xp, xpt):
         """One thread block per channel: wider than one block's thread limit,
         the kernel matches the Numba path that the CPU runs."""
-        cs_numba = _numba().cs_block
+        cs_numba = _numba_loops.cs_block
 
         C, H = 1100, 100
         phi = slip_workload(C=C, n_total=400)
@@ -171,7 +171,7 @@ class TestWarmupMatchesCorrectCycleSlips:
                 max_block=200,
             )  # fmt: skip
         else:
-            numba_kernel = _numba().cs_block
+            numba_kernel = _numba_loops.cs_block
         out = []
         for a, b in ((0, 3), (3, 11), (11, 200), (200, 400)):
             blk = xp.asarray(np.ascontiguousarray(phi[:, a:b]))

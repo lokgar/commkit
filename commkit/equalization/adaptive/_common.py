@@ -6,23 +6,15 @@ used by the sequential and block equalizers (and ``linear.apply_taps``).
 
 from __future__ import annotations
 
-from types import ModuleType
 from typing import Any
 
 import numpy as np
+lazy from scipy.spatial import cKDTree
 
 from ..._array import as_2d, require_integer_sps
 from ...backend import _to_host, dispatch, to_device
 from ...logger import logger
 from ...math import rms
-
-
-def _numba() -> ModuleType:
-    """``equalization.adaptive._numba_loops``, imported (with Numba) on first use."""
-    from . import _numba_loops
-
-    return _numba_loops
-
 
 # -----------------------------------------------------------------------------
 # SHARED HELPERS
@@ -263,7 +255,6 @@ def _cma_profile(constellation: Any) -> tuple[float, float, float]:
     """
     if constellation is None:
         return 1.0, 2.0, 1.0
-    from scipy.spatial import cKDTree
 
     pts = np.asarray(constellation.points).astype(np.complex128)
     if constellation.pmf is None:

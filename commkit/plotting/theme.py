@@ -12,6 +12,7 @@ import matplotlib as mpl
 import matplotlib.font_manager as fm
 import matplotlib.pyplot as plt
 import numpy as np
+lazy from matplotlib.colors import to_rgb
 
 from .._array import as_2d
 from ..backend import _to_host, get_array_module
@@ -191,8 +192,6 @@ _ACCENT_ON_LIGHT = "#e64545"
 def _accent() -> str:
     """Color of reference lines and guides, by the background's luminance,
     so a user's own dark or light style gets the matching shade."""
-    from matplotlib.colors import to_rgb
-
     r, g, b = to_rgb(_background())
     dark = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5
     return _ACCENT_ON_DARK if dark else _ACCENT_ON_LIGHT

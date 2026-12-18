@@ -8,6 +8,10 @@ the two per-block scans of ``block_lms``: ``cs_block`` (cycle slips) and
 from collections.abc import Callable
 from typing import Any
 
+lazy import cupy as cp
+
+lazy from . import compiler
+
 
 def _bps_min_d2_factory(
     mode: str = "table", return_argmin: bool = False
@@ -20,10 +24,6 @@ def _bps_min_d2_factory(
     ``return_argmin=True`` (TABLE only) the nearest-point indices are
     returned alongside the distances.
     """
-    import cupy as cp
-
-    from . import compiler
-
     modes = {"table": 0, "grid": 1}
     if mode not in modes:
         raise ValueError(f"bps_min_d2: mode must be 'table' or 'grid', got {mode!r}.")
@@ -129,10 +129,6 @@ def _cs_block_factory() -> Callable[..., Any]:
     block once, and returns the per-block launch, which checks only the
     block's phases.
     """
-    import cupy as cp
-
-    from . import compiler
-
     kern = compiler.get_raw_kernel("cs_block", "cs_block")
 
     def bind(
@@ -212,10 +208,6 @@ def _bps_anchor_factory() -> Callable[..., Any]:
     (complex64) are returned.  The products are float32, their window sums
     and the unwrap float64.
     """
-    import cupy as cp
-
-    from . import compiler
-
     kern = compiler.get_raw_kernel("bps_anchor", "bps_anchor")
 
     def launch(

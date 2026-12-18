@@ -15,7 +15,7 @@ inserts zeros between samples.
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 
@@ -27,9 +27,8 @@ from ..logger import logger
 from ..mapping.constellation import Constellation
 from ..math import normalize
 from .signal import Reference, Signal
-
-if TYPE_CHECKING:
-    from ..filtering.pulses import Pulse
+lazy from .. import coding
+lazy from ..filtering.pulses import Pulse
 
 __all__ = ["expand", "generate", "shape_pulse"]
 
@@ -74,11 +73,9 @@ def expand(samples: ArrayType, *, factor: int) -> ArrayType:
 def _pulse_object(pulse: Any) -> Pulse | None:
     """``pulse`` when it is a :class:`~commkit.filtering.Pulse`, else ``None``
     (no pulse, or raw taps), for the Signal's ``pulse`` field.  ``filtering``
-    is imported here, not at module level, so ``core`` loads without it."""
+    is imported lazily via PEP 810, so ``core`` loads without it."""
     if pulse is None:
         return None
-    from ..filtering.pulses import Pulse
-
     return pulse if isinstance(pulse, Pulse) else None
 
 
@@ -323,8 +320,6 @@ def generate(
     # Draw on the host (same data on every device), move the small draw,
     # build symbols and samples on the target device.
     if code is not None or c.pmf is not None:
-        from .. import coding
-
         if code is None:
             # Every shaped symbol comes from bits: one matcher block per channel.
             assert num_symbols is not None

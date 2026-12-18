@@ -16,7 +16,6 @@ from ....core.signal import Signal
 from ....logger import logger
 from ....mapping._lattice import slicer_params
 from ....recovery import BPS, PLL
-from .._common import _numba
 from ..pilots import EqualizerPilots, _check_pilots
 from ..result import (
     EqualizerResult,
@@ -27,6 +26,7 @@ from ..result import (
 )
 from ._setup import (
     _assemble_sequential,
+    _CarrierArrays,
     _dd_constellation,
     _inline_cpr,
     _InlineCpr,
@@ -35,6 +35,7 @@ from ._setup import (
     _Sequential,
     _Snapshot,
 )
+lazy from .. import _numba_loops
 
 # -----------------------------------------------------------------------------
 # ADAPTIVE equalization
@@ -49,7 +50,7 @@ def _cpr_segment(
     inline: _InlineCpr,
     state: EqualizerState | None,
     constellation_np: np.ndarray,
-    slicer: tuple[Any, ...],
+    slicer: tuple[np.float32, np.float32, np.int32],
     store_weights: bool,
     *,
     mu: np.float32,
@@ -64,7 +65,7 @@ def _cpr_segment(
     The carrier continues from ``state`` or starts cold; the RLS updates
     stop at symbol ``halt``.
     """
-    carrier = (
+    carrier: _CarrierArrays = (
         inline.cold_carrier(run.num_ch)
         if state is None or state.carrier is None
         else state.carrier.copy()
@@ -74,7 +75,7 @@ def _cpr_segment(
     def segment(start: int, stop: int) -> None:
         """Run the kernel from ``start`` to ``stop``."""
         x, train, n_train, y_out, e_out, w_hist = run.segment(start, stop)
-        _numba().cpr_loop(
+        _numba_loops.cpr_loop(
             x,
             train,
             constellation_np,
@@ -402,7 +403,7 @@ def lms(
         def segment(start: int, stop: int) -> None:
             """Run the LMS kernel over symbols ``start`` to ``stop``."""
             x, train, n_train, y_out, e_out, w_hist = run.segment(start, stop)
-            _numba().lms_loop(
+            _numba_loops.lms_loop(
                 x,
                 train,
                 constellation_np,
@@ -706,7 +707,7 @@ def rls(
         def segment(start: int, stop: int) -> None:
             """Run the RLS kernel over symbols ``start`` to ``stop``."""
             x, train, n_train, y_out, e_out, w_hist = run.segment(start, stop)
-            _numba().rls_loop(
+            _numba_loops.rls_loop(
                 x,
                 train,
                 constellation_np,

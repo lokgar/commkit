@@ -37,9 +37,7 @@ return an :class:`EqualizerResult`, whose ``state`` (an
 :class:`EqualizerState`) continues a later call with ``state=``.
 """
 
-from __future__ import annotations
-
-from .adaptive import (
+lazy from .adaptive import (
     EqualizerPilots,
     EqualizerResult,
     EqualizerState,
@@ -51,7 +49,7 @@ from .adaptive import (
     rde,
     rls,
 )
-from .fiber import (
+lazy from .fiber import (
     ChromaticDispersionEstimate,
     ClockToneScan,
     DispersionScanEstimate,
@@ -63,21 +61,21 @@ from .fiber import (
     dispersion_compensation_taps,
     estimate_chromatic_dispersion,
 )
-from .gain import GainEstimate, correct_gain, estimate_gain
-from .iq import (
+lazy from .gain import GainEstimate, correct_gain, estimate_gain
+lazy from .iq import (
     GramSchmidt,
     IQImbalanceEstimate,
     Lowdin,
     correct_iq_imbalance,
     estimate_iq_imbalance,
 )
-from .linear import (
+lazy from .linear import (
     ChannelEstimate,
     apply_taps,
     correct_channel,
     estimate_channel,
 )
-from .polarization import (
+lazy from .polarization import (
     PolarizationEstimate,
     PolarizationTones,
     PolarizationTonesEstimate,

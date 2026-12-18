@@ -20,6 +20,7 @@ from ..core.signal import Reference
 from ..logger import logger
 from ..mapping import Constellation
 from ..math import _data_aided_gain
+lazy from ..coding import DecodeResult
 
 
 def _log_per_channel(
@@ -142,8 +143,6 @@ def _decoded(bits: Any, reference: Any, name: str) -> tuple[Any, Any, Any] | Non
     """For a :class:`~commkit.coding.DecodeResult`: its bits, the reference's
     information bits and the reference's code (``None`` for an array
     reference); ``None`` for any other ``bits``."""
-    from ..coding import DecodeResult
-
     if not isinstance(bits, DecodeResult):
         return None
     ref = reference_of(reference)

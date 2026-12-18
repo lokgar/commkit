@@ -16,7 +16,6 @@ trajectory ``τ_k`` is the strobe of symbol ``k`` minus ``k``, so its slope is
 import logging
 import math
 from dataclasses import dataclass
-from types import ModuleType
 from typing import Any, Literal
 
 import numpy as np
@@ -29,14 +28,7 @@ from ..backend import ArrayType, _to_host, dispatch, to_device
 from ..core._signal_input import S, SignalInput
 from ..core.signal import Signal
 from ..logger import logger
-
-
-def _numba() -> ModuleType:
-    """``timing._numba_loops``, imported (with Numba) on first use."""
-    from . import _numba_loops
-
-    return _numba_loops
-
+lazy from . import _numba_loops
 
 __all__ = [
     "Gardner",
@@ -259,7 +251,7 @@ def _track(
         num_cal, max(_CAL_MIN_BLOCK, int(_CAL_DRIFT / (how.max_offset_ppm * 1e-6)))
     )
     offsets = np.arange(_CAL_OFFSETS) / _CAL_OFFSETS
-    curves, power_curves = _numba().ted_curve(
+    curves, power_curves = _numba_loops.ted_curve(
         xn, pad, float(sps), offsets, block, num_cal // block, power
     )
     if how.joint_channels:
@@ -279,7 +271,7 @@ def _track(
     rows = curves.shape[0]
     nu_max = how.max_offset_ppm * 1e-6
     gains = np.array([how.gains(float(g)) for g in kd])
-    pos, err, count = _numba().gardner_loop(
+    pos, err, count = _numba_loops.gardner_loop(
         xn,
         pad,
         float(sps),

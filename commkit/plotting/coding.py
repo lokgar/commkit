@@ -16,6 +16,8 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
+lazy import scipy.sparse
+lazy from scipy import stats
 
 from .._array import validate_array
 from ..backend import dispatch, to_device
@@ -150,8 +152,6 @@ def plot_error_rate(
     -----
     Rates of zero are left out of the logarithmic axes.
     """
-    from scipy import stats
-
     if x_axis not in ("esn0", "ebn0"):
         raise ValueError(
             f"plot_error_rate(): x_axis must be 'esn0' or 'ebn0', got {x_axis!r}."
@@ -495,8 +495,6 @@ def plot_parity_check(
     one rasterized marker per nonzero entry, so that a DVB-S2 matrix
     (32400 x 64800) is drawn from its 2 x 10^5 edges.
     """
-    import scipy.sparse
-
     panels = _select(quantity, ("matrix", "degrees"), xlim=xlim, ylim=ylim)
     if label is not None and quantity != "degrees":
         raise ValueError("label requires quantity='degrees'")

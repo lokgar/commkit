@@ -530,7 +530,7 @@ class TestClosedFormMaxLog:
 
         used: list[str] = []
         if xp is np:
-            kernels = llr_module._numba()
+            from commkit.mapping import _numba_llr as kernels
 
             class Spy:
                 """The kernel module, recording which kernel is fetched."""
@@ -539,7 +539,7 @@ class TestClosedFormMaxLog:
                     used.append(name.removesuffix("_kernel"))
                     return getattr(kernels, name)
 
-            monkeypatch.setattr(llr_module, "_numba", Spy)
+            monkeypatch.setattr(llr_module, "_numba_llr", Spy())
         else:
             real = _cuda.get_kernel
             monkeypatch.setattr(

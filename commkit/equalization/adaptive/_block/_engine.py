@@ -17,10 +17,10 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+lazy import cupy as cp
 
 from .... import _fft
 from ...._array import as_2d, broadcast_channels, require_int, warn_if_double
-from ...._cuda.graphs import GraphRunner
 from ....backend import ArrayType, dispatch, to_device
 from ....logger import logger
 from ....math import _next_pow2
@@ -33,6 +33,7 @@ from .._common import (
 )
 from ..pilots import _deboost_pilot_samples
 from ..result import EqualizerState, _check_state
+lazy from ...._cuda.graphs import GraphRunner
 
 
 @dataclass
@@ -133,8 +134,6 @@ def _block_kernels() -> dict[str, Any]:
     ``put``: ``dst[c, start + j] = src[c, j]``, only inside ``dst``'s row.
     ``advance``: ``blk[0] += 1``.
     """
-    import cupy as cp
-
     kernels: dict[str, Any] = {}
     kernels["window"] = cp.ElementwiseKernel(
         "raw S src, int64 n_src, raw int64 blk, int64 step, int64 n, int64 cols",

@@ -23,15 +23,32 @@ import functools
 from collections.abc import Callable
 from typing import Any
 
-from .bps import _bps_anchor_factory, _bps_min_d2_factory, _cs_block_factory
-from .coding import _algebraic_correct_factory, _ldpc_layered_factory
-from .filters import _iir_factory, _interpolate_factory
-from .llr import (
+lazy from .bps import _bps_anchor_factory, _bps_min_d2_factory, _cs_block_factory
+lazy from .coding import _algebraic_correct_factory, _ldpc_layered_factory
+lazy from .filters import _iir_factory, _interpolate_factory
+lazy from .llr import (
     _llr_factory,
     _llr_separable_factory,
     _llr_separable_maxlog_factory,
 )
-from .selftest import _selftest_scale_factory
+lazy from .selftest import _selftest_scale_factory
+
+#: Registered kernel names.
+_KNOWN_KERNELS = frozenset(
+    {
+        "selftest_scale",
+        "bps_min_d2",
+        "cs_block",
+        "bps_anchor",
+        "llr",
+        "llr_separable",
+        "llr_separable_maxlog",
+        "iir",
+        "ldpc_layered",
+        "algebraic_correct",
+        "interpolate",
+    }
+)
 
 
 def get_kernel(name: str, **spec: Any) -> Callable[..., Any]:
@@ -40,7 +57,7 @@ def get_kernel(name: str, **spec: Any) -> Callable[..., Any]:
     Parameters
     ----------
     name : str
-        Registered kernel name (see ``_KERNEL_FACTORIES``).
+        Registered kernel name (see ``_KNOWN_KERNELS``).
     **spec
         Kernel-specific specialization options (e.g. mode or dtype),
         forwarded to the kernel's wrapper factory.
@@ -59,9 +76,9 @@ def get_kernel(name: str, **spec: Any) -> Callable[..., Any]:
     ValueError
         If ``spec`` is not a valid specialization of the kernel.
     """
-    if name not in _KERNEL_FACTORIES:
+    if name not in _KNOWN_KERNELS:
         raise KeyError(
-            f"Unknown CUDA kernel {name!r}; registered: {sorted(_KERNEL_FACTORIES)}"
+            f"Unknown CUDA kernel {name!r}; registered: {sorted(_KNOWN_KERNELS)}"
         )
     return _wrapper(name, tuple(sorted(spec.items())))
 
@@ -74,20 +91,30 @@ def _wrapper(name: str, spec: tuple[tuple[str, Any], ...]) -> Callable[..., Any]
     on each device it runs on, and placeholders come from
     :func:`.compiler.null` per device), so one serves every device.
     """
-    return _KERNEL_FACTORIES[name](**dict(spec))
-
-
-#: Kernel name -> wrapper factory.
-_KERNEL_FACTORIES: dict[str, Callable[..., Callable[..., Any]]] = {
-    "selftest_scale": _selftest_scale_factory,
-    "bps_min_d2": _bps_min_d2_factory,
-    "cs_block": _cs_block_factory,
-    "bps_anchor": _bps_anchor_factory,
-    "llr": _llr_factory,
-    "llr_separable": _llr_separable_factory,
-    "llr_separable_maxlog": _llr_separable_maxlog_factory,
-    "iir": _iir_factory,
-    "ldpc_layered": _ldpc_layered_factory,
-    "algebraic_correct": _algebraic_correct_factory,
-    "interpolate": _interpolate_factory,
-}
+    factory: Callable[..., Callable[..., Any]]
+    match name:
+        case "selftest_scale":
+            factory = _selftest_scale_factory
+        case "bps_min_d2":
+            factory = _bps_min_d2_factory
+        case "cs_block":
+            factory = _cs_block_factory
+        case "bps_anchor":
+            factory = _bps_anchor_factory
+        case "llr":
+            factory = _llr_factory
+        case "llr_separable":
+            factory = _llr_separable_factory
+        case "llr_separable_maxlog":
+            factory = _llr_separable_maxlog_factory
+        case "iir":
+            factory = _iir_factory
+        case "ldpc_layered":
+            factory = _ldpc_layered_factory
+        case "algebraic_correct":
+            factory = _algebraic_correct_factory
+        case "interpolate":
+            factory = _interpolate_factory
+        case _:  # pragma: no cover - guarded by get_kernel
+            raise KeyError(name)
+    return factory(**dict(spec))

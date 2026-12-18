@@ -14,36 +14,16 @@ an optional shaping prior); every function here takes one, never a
 Constellations live on the host; operations run on the data's device.
 
 The Signal-aware functions (:func:`map_bits`, :func:`demap_symbols`,
-:func:`compute_llr`) are loaded on first access (PEP 562): they import
+:func:`compute_llr`) are imported lazily (PEP 810): they import
 ``commkit.core``, and :mod:`commkit.coding`, which sits below ``core``,
 imports :class:`Constellation` from here.
 """
 
-import importlib as _importlib
-from typing import TYPE_CHECKING
-from typing import Any as _Any
-
-from .constellation import Constellation
-from .gray import gray_code, gray_to_binary
-from .shaping import maxwell_boltzmann, optimal_nu
-
-if TYPE_CHECKING:
-    from .bits import demap_symbols, map_bits
-    from .llr import compute_llr
-
-_LAZY_NAMES = {"demap_symbols": "bits", "map_bits": "bits", "compute_llr": "llr"}
-
-
-def __getattr__(name: str) -> _Any:
-    if name in _LAZY_NAMES:
-        module = _importlib.import_module(f".{_LAZY_NAMES[name]}", __name__)
-        return getattr(module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(_LAZY_NAMES))
-
+lazy from .bits import demap_symbols, map_bits
+lazy from .constellation import Constellation
+lazy from .gray import gray_code, gray_to_binary
+lazy from .llr import compute_llr
+lazy from .shaping import maxwell_boltzmann, optimal_nu
 
 __all__ = [
     "Constellation",

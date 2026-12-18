@@ -24,26 +24,26 @@ polarization), :mod:`commkit.frequency`, :mod:`commkit.timing` (sampling
 clock) and :mod:`commkit.recovery` (carrier phase).
 """
 
-from .fiber_channel import (
+lazy from .fiber_channel import (
     Fiber,
     apply_chromatic_dispersion,
     apply_fiber_propagation,
     apply_pmd,
     apply_polarization_mixing,
 )
-from .frontend import (
+lazy from .frontend import (
     apply_iq_imbalance,
     apply_quantization,
     apply_sampling_clock_offset,
     apply_sampling_jitter,
 )
-from .noise import (
+lazy from .noise import (
     apply_ase,
     apply_awgn,
     apply_coherent_detection,
     apply_photodetection,
 )
-from .source import (
+lazy from .source import (
     apply_frequency_offset,
     apply_intensity_noise,
     apply_phase_noise,

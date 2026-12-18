@@ -73,10 +73,10 @@ from types import ModuleType
 from typing import Any
 
 import numpy as np
+lazy import cupy as cp
 
 from . import _fft
 from ._array import as_2d, require_finite, require_int
-from ._cuda.graphs import GraphRunner
 from ._dispersion import (
     _SPEED_OF_LIGHT,
     beta2_length,
@@ -87,6 +87,7 @@ from ._random import as_generator, complex_normal
 from .backend import ArrayType
 from .logger import logger
 from .math import _phasor, _unit_phasor, db_to_linear
+lazy from ._cuda.graphs import GraphRunner
 
 _PLANCK = 6.62607015e-34  # J s
 
@@ -397,8 +398,6 @@ class _Ops:
 @functools.cache
 def _cupy_kernels() -> dict[str, Any]:
     """Fused CuPy elementwise kernels of the three stages (complex64)."""
-    import cupy as cp
-
     kernels: dict[str, Any] = {}
     kernels["linear"] = cp.ElementwiseKernel(
         "float32 phi, float32 scale",

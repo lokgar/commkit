@@ -33,7 +33,7 @@ from functools import cache
 from typing import Any
 
 import numpy as np
-from scipy.special import erfc
+lazy from scipy.special import erfc
 
 from ..logger import logger
 from ..mapping import Constellation

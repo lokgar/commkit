@@ -378,7 +378,23 @@ class _CarrierArrays:
     bps_da_sum: np.ndarray  # (C,) complex128, data-aided BPS anchor sum
     bps_da_ptr: np.ndarray  # (1,) int64, anchor write position
 
-    def args(self) -> tuple[np.ndarray, ...]:
+    def args(
+        self,
+    ) -> tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+    ]:
         """The kernels' in-place CPR arguments, in their order."""
         return (
             self.pll_phi,
@@ -418,11 +434,13 @@ class _InlineCpr:
     history: int
     threshold: float
 
-    def bps_args(self) -> tuple[Any, ...]:
+    def bps_args(self) -> tuple[np.ndarray, np.ndarray, np.int32, bool]:
         """The BPS arguments of the CPR kernel."""
         return (self.phases_neg, self.angles, np.int32(self.window), bool(self.joint))
 
-    def loop_args(self) -> tuple[Any, ...]:
+    def loop_args(
+        self,
+    ) -> tuple[np.int32, float, float, np.int32, bool, np.float32]:
         """The loop arguments of the CPR kernel.
 
         Kind, PLL gains, symmetry and the cycle-slip settings.

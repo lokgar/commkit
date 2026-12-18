@@ -3,9 +3,10 @@
 The graph is read from the sources (``ast``), not from ``sys.modules``:
 ``import commkit`` loads ``core`` and ``io`` for its top-level exports, so
 what a module loads at run time says nothing about what it depends on.  An
-edge is an import executed when the module loads; imports inside functions
-(deliberately lazy) and under ``if TYPE_CHECKING:`` are not edges, and a
-parent package is not implied by importing its submodule.
+edge is an eager import executed when the module loads; PEP 810 ``lazy``
+imports, imports inside functions and under ``if TYPE_CHECKING:`` are
+excluded from ``imports()`` (``all_imports()`` includes ``lazy`` imports),
+and a parent package is not implied by importing its submodule.
 """
 
 import ast
@@ -51,12 +52,15 @@ def _top_level(body: list[ast.stmt]) -> list[ast.stmt]:
 
 
 @cache
-def imports(module: str) -> frozenset[str]:
-    """The ``commkit`` modules ``module`` imports when it loads."""
+def _imports(module: str, *, include_lazy: bool) -> frozenset[str]:
+    """The ``commkit`` modules ``module`` imports, optionally including ``lazy``."""
     path = MODULES[module]
     package = module if path.name == "__init__.py" else module.rpartition(".")[0]
     found: set[str] = set()
     for node in _top_level(ast.parse(path.read_text()).body):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            if not include_lazy and getattr(node, "is_lazy", 0):
+                continue
         if isinstance(node, ast.Import):
             found.update(a.name for a in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -72,6 +76,16 @@ def imports(module: str) -> frozenset[str]:
             # ``from pkg import sub`` imports the submodule ``pkg.sub``.
             found.update(f"{target}.{a.name}" for a in node.names)
     return frozenset(m for m in found if m in MODULES and m != module)
+
+
+def imports(module: str) -> frozenset[str]:
+    """The ``commkit`` modules ``module`` eagerly imports when it loads."""
+    return _imports(module, include_lazy=False)
+
+
+def all_imports(module: str) -> frozenset[str]:
+    """All ``commkit`` top-level imports of ``module``, eager and lazy."""
+    return _imports(module, include_lazy=True)
 
 
 def closure(start: set[str]) -> set[str]:
@@ -93,7 +107,8 @@ def _package(prefix: str) -> set[str]:
 def test_graph_sees_known_edges() -> None:
     """The parser resolves relative, package and submodule imports."""
     assert "commkit.backend" in imports("commkit._array")
-    assert "commkit.mapping.constellation" in imports("commkit.mapping")
+    assert "commkit.mapping.constellation" not in imports("commkit.mapping")
+    assert "commkit.mapping.constellation" in all_imports("commkit.mapping")
     assert "commkit.core._signal_input" in imports("commkit.core.frame")
     assert "commkit._random" in imports("commkit.coding.exit")
     assert "commkit" not in imports("commkit.coding.exit")
@@ -122,7 +137,7 @@ def test_lower_layers_do_not_load_upper_ones(
 
 def test_nothing_imports_plotting() -> None:
     outside = set(MODULES) - _package("commkit.plotting") - {"commkit"}
-    bad = sorted(m for m in outside if imports(m) & _package("commkit.plotting"))
+    bad = sorted(m for m in outside if all_imports(m) & _package("commkit.plotting"))
     assert not bad, f"{bad} import commkit.plotting"
 
 

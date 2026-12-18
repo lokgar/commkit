@@ -9,12 +9,10 @@
 Users import these names from :mod:`commkit.equalization`.
 """
 
-from __future__ import annotations
-
-from ._block import block_cma, block_lms, block_rde
-from ._sequential import cma, lms, rde, rls
-from .pilots import EqualizerPilots
-from .result import EqualizerResult, EqualizerState
+lazy from ._block import block_cma, block_lms, block_rde
+lazy from ._sequential import cma, lms, rde, rls
+lazy from .pilots import EqualizerPilots
+lazy from .result import EqualizerResult, EqualizerState
 
 __all__ = [
     "EqualizerPilots",

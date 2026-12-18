@@ -17,10 +17,11 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from types import ModuleType
 from typing import Any
 
 import numpy as np
+lazy import cupyx.scipy.interpolate
+lazy import scipy.interpolate
 
 from . import _fft
 from ._array import (
@@ -39,14 +40,7 @@ from .core._signal_input import S, SignalInput
 from .core.signal import Signal
 from .logger import logger
 from .math import _derotate, _linear_trend_slope, _next_pow2
-
-
-def _numba() -> ModuleType:
-    """``_numba_frequency``, imported (with Numba) on first use."""
-    from . import _numba_frequency
-
-    return _numba_frequency
-
+lazy from . import _numba_frequency
 
 __all__ = [
     "BlockwiseFrequencyEstimate",
@@ -633,7 +627,7 @@ def _mengali_morelli(
     # Numba call over all rows.
     R_np = _to_host(R_rows)
     amp = np.abs(R_np)
-    values = _numba().mm_bootstrap(np.angle(R_np), amp, float(M), float(fs))
+    values = _numba_frequency.mm_bootstrap(np.angle(R_np), amp, float(M), float(fs))
     values, weights = xp.asarray(values), xp.asarray(np.sum(amp**2, axis=-1))
     if not shared_rows:
         return FrequencyOffsetEstimate(values, weights, fs)
@@ -960,10 +954,11 @@ def _correct_blockwise(
     if B == 1:
         df_dense = xp.broadcast_to(df, (df.shape[0], N))
     else:
-        if xp is np:
-            from scipy.interpolate import PchipInterpolator
-        else:
-            from cupyx.scipy.interpolate import PchipInterpolator
+        PchipInterpolator = (
+            scipy.interpolate.PchipInterpolator
+            if xp is np
+            else cupyx.scipy.interpolate.PchipInterpolator
+        )
         centers = xp.asarray(block_centers, dtype=xp.float64)
         n_grid = xp.arange(N, dtype=xp.float64)
         n_clamped = xp.clip(n_grid, float(block_centers[0]), float(block_centers[-1]))

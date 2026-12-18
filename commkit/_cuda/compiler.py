@@ -18,6 +18,7 @@ from importlib import resources
 from typing import Any
 
 import numpy as np
+lazy import cupy as cp
 
 # No --use_fast_math by default: it changed neither the output nor the speed
 # of bps_min_d2 or cs_block (measured), and a kernel that gains from it
@@ -83,8 +84,6 @@ def get_raw_kernel(
     if cached is not None:
         return cached[1]
 
-    import cupy as cp
-
     module = cp.RawModule(
         code=read_source(source_name),
         options=options,
@@ -105,8 +104,6 @@ def null(dtype: Any) -> Any:
     The argument of a kernel pointer that a specialization never
     dereferences, allocated once per device instead of on every launch.
     """
-    import cupy as cp
-
     key = (int(cp.cuda.Device().id), np.dtype(dtype).str)
     arr = _NULLS.get(key)
     if arr is None:

@@ -9,7 +9,7 @@ take a distinct root per channel.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 
@@ -18,9 +18,7 @@ from .._sequences import barker_sequence, zadoff_chu_sequence, zc_mimo_root
 from ..backend import ArrayType, require_device, to_device
 from . import generation
 from .signal import Signal
-
-if TYPE_CHECKING:
-    from ..filtering.pulses import Pulse
+lazy from ..filtering.pulses import Pulse
 
 __all__ = ["Preamble"]
 

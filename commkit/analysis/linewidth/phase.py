@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from scipy.stats import chi2
+lazy from scipy.stats import chi2
 
 from ..._array import (
     as_2d,

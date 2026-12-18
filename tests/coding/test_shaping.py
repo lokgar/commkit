@@ -14,10 +14,10 @@ from commkit.coding import (
     LDPCCode,
     LinearBlockCode,
     SumProduct,
+    _numba_loops,
     decode,
     encode,
 )
-from commkit.coding.base import _numba
 from commkit.coding.shaping import _composition
 from commkit.impairments import apply_awgn
 from commkit.mapping import Constellation
@@ -130,7 +130,7 @@ class TestCCDM:
         symbols = cc._match(to_device(random_bits(cc.k, np, seed=3), "cpu")[None])
         bits = np.empty((1, cc.k), dtype=np.int8)
         valid = np.empty(1, dtype=np.bool_)
-        dematch = _numba().ccdm_dematch
+        dematch = _numba_loops.ccdm_dematch
         dematch(symbols, cc.composition, cc._buffer_bits, bits, valid)
         assert valid[0]
         dematch(symbols, cc.composition, cc.k + 1, bits, valid)

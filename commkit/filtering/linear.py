@@ -9,21 +9,22 @@ optionally circular), :func:`iir_filter` and :func:`matched_filter`.
 """
 
 import functools
-from types import ModuleType
 from typing import Any
 
 import numpy as np
-import scipy
+lazy import cupy as cp
+lazy import scipy.signal
 
-from .. import _cuda, _fft
 from .._array import as_2d, restore_1d
-from .._circular import convolve_periodic
-from .._overlap_save import ols_apply
 from ..backend import ArrayType, _to_host, dispatch, to_device
 from ..core._signal_input import S, SignalInput
 from ..logger import logger
 from ..math import _next_pow2, normalize
 from .pulses import Pulse
+lazy from .. import _cuda, _fft
+lazy from .._circular import convolve_periodic
+lazy from .._overlap_save import ols_apply
+lazy from . import _numba_loops
 
 __all__ = [
     "bessel_sos",
@@ -578,13 +579,6 @@ def matched_filter(
     return inp.wrap(_fir_filter(x, matched_taps, matched_taps.size // 2, xp, sp))
 
 
-def _numba() -> ModuleType:
-    """``filtering._numba_loops``, imported (with Numba) on first use."""
-    from . import _numba_loops
-
-    return _numba_loops
-
-
 # Samples per block and blocks per group of the GPU filter: enough threads
 # for long records, and short sequential carries (G steps per group, one
 # step per group across the record).  Sections above _GPU_IIR_MAX_SECTIONS
@@ -614,7 +608,7 @@ def _iir_transitions(sos_bytes: bytes, length: int, count: int) -> np.ndarray:
     out[0] = np.eye(D)
     zeros, scratch = np.zeros((D, length)), np.empty((D, length))
     for j in range(1, count + 1):
-        _numba().sos_loop(sos, zeros, z, scratch)
+        _numba_loops.sos_loop(sos, zeros, z, scratch)
         out[j] = z.reshape(D, D).T
     out.setflags(write=False)
     return out
@@ -629,8 +623,6 @@ def _iir_device_tables(
     Cached so that repeated filtering with the same sections uploads the
     transitions (up to 270 KB at 16 sections) once.
     """
-    import cupy as cp
-
     with cp.cuda.Device(device):
         sos = cp.asarray(np.frombuffer(sos_bytes).reshape(-1, 6))
         return sos, cp.asarray(_iir_transitions(sos_bytes, length, count))
@@ -661,10 +653,10 @@ def _sosfilt(sos: np.ndarray, x: ArrayType, zi: ArrayType, xp: Any) -> ArrayType
         x_cpu = np.ascontiguousarray(to_device(x, "cpu"))
         zi_cpu = np.ascontiguousarray(to_device(zi, "cpu"))
         y_cpu = np.empty_like(x_cpu)
-        _numba().sos_loop(sos, x_cpu, zi_cpu, y_cpu)
+        _numba_loops.sos_loop(sos, x_cpu, zi_cpu, y_cpu)
         return to_device(y_cpu, "gpu")
     y = np.empty_like(x)
-    _numba().sos_loop(sos, x, zi.copy(), y)
+    _numba_loops.sos_loop(sos, x, zi.copy(), y)
     return y
 
 

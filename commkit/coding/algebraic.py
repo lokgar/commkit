@@ -34,15 +34,16 @@ from typing import Any
 
 import numpy as np
 
-from .. import _cuda
 from .._array import require_int
 from .._bits import pack_bits
 from ..backend import ArrayType, _device_tables, dispatch
 from ._galois import PRIMITIVE, _Field
 from ._gf2 import matmul_mod2
-from .base import _CODECS, _Code, _Codec, _Decoded, _hard, _numba, _resolve_method
+from .base import _CODECS, _Code, _Codec, _Decoded, _hard, _resolve_method
 from .crc import _remainders
 from .linear import Chase, _decode_chase, _HardWords
+lazy from .. import _cuda
+lazy from . import _numba_loops
 
 __all__ = ["BCHCode", "BerlekampMassey", "ReedSolomonCode"]
 
@@ -432,7 +433,7 @@ def _correct(code: Any, hard: ArrayType) -> tuple[ArrayType, ArrayType]:
         words = np.array(hard, dtype=np.int8, order="C")
         valid = np.empty(rows, dtype=np.bool_)
         exp, log = f._tables
-        _numba().algebraic_correct(
+        _numba_loops.algebraic_correct(
             s, exp, log, code._locator_logs, t, code.first_root, bits, code.binary,
             words, valid,
         )  # fmt: skip

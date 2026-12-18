@@ -19,7 +19,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from types import ModuleType
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -28,21 +27,6 @@ from .._array import as_2d, restore_1d, validate_array, warn_if_double
 from .._value import _Record, _Value
 from ..backend import ArrayType, get_array_module, to_device
 from ..logger import logger
-
-
-def _numba() -> ModuleType:
-    """``coding._numba_loops``, imported (with Numba) on first use."""
-    from . import _numba_loops
-
-    return _numba_loops
-
-
-def _numba_trellis() -> ModuleType:
-    """``coding._numba_trellis``, imported (with Numba) on first use."""
-    from . import _numba_trellis
-
-    return _numba_trellis
-
 
 __all__ = ["DecodeResult", "decode", "encode"]
 

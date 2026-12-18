@@ -30,8 +30,9 @@ import numpy as np
 
 from .._array import require_finite, require_int
 from ..backend import ArrayType, dispatch, to_device
-from .base import _CODECS, _Code, _Codec, _Decoded, _numba_trellis
+from .base import _CODECS, _Code, _Codec, _Decoded
 from .convolutional import _Trellis, _trellis
+lazy from . import _numba_trellis
 
 __all__ = ["TurboCode", "TurboIterations"]
 
@@ -197,7 +198,7 @@ def _encode(code: TurboCode, bits: ArrayType) -> ArrayType:
     _, xp, _ = dispatch(bits)
     host = np.ascontiguousarray(to_device(bits, "cpu"), dtype=np.int8)
     out = np.empty((host.shape[0], code.n), dtype=np.int8)
-    _numba_trellis().turbo_encode(
+    _numba_trellis.turbo_encode(
         host, code.interleaver, _RSC.next, _RSC.outputs, _RSC.tail, out
     )
     return to_device(out, "cpu" if xp is np else "gpu")
@@ -215,7 +216,7 @@ def _decode(code: TurboCode, llrs: ArrayType, method: TurboIterations) -> _Decod
     bits = np.empty((rows, code.k), dtype=np.int8)
     app = np.empty((rows, code.n), dtype=np.float32)
     used = np.empty(rows, dtype=np.int32)
-    _numba_trellis().turbo_decode(
+    _numba_trellis.turbo_decode(
         host, code.interleaver, _RSC.next, _RSC.outputs, _RSC.tail, method.max_iterations,
         method.early_stop, method.method == "exact", scale, bits, app, used,
     )  # fmt: skip

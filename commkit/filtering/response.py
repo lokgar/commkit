@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-import scipy
+lazy import scipy.signal
 
 from .. import _fft
 from .._array import require_finite, require_int

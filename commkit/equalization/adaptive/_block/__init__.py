@@ -10,10 +10,8 @@
 The public names are re-exported by :mod:`commkit.equalization`.
 """
 
-from __future__ import annotations
-
-from ._blind import block_cma, block_rde
-from ._dd import block_lms
+lazy from ._blind import block_cma, block_rde
+lazy from ._dd import block_lms
 
 __all__ = [
     "block_cma",

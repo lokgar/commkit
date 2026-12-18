@@ -13,7 +13,8 @@ import numpy as np
 
 from ...._value import _Record
 from ....backend import ArrayType, to_device
-from .._common import _numba
+lazy from .... import _cuda
+lazy from .. import _numba_loops
 
 
 @dataclass
@@ -286,7 +287,7 @@ class _BlockBps:
             else:
                 phi_blk_np = to_device(phi_f64, "cpu").astype(np.float64)  # (C, B)
                 phi_corr_np = phi_blk_np.copy()
-                _numba().cs_block(
+                _numba_loops.cs_block(
                     phi_blk_np,
                     phi_corr_np,
                     self.cs_buf_y,
@@ -319,8 +320,6 @@ def _select_cuda_kernels(
     most 128 test phases; a square-QAM grid or a table of at most 1024
     points), the decision slicer of a non-square constellation, the BPS
     anchor after training and the cycle-slip block scan."""
-    from .... import _cuda
-
     num_points = int(slicer.constellation.size)
     if bps is not None and bps.P <= 128:
         if slicer.side > 0:

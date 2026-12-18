@@ -4,8 +4,8 @@ The compiled CPU hot loops behind :func:`commkit.equalization.lms` and
 ``rls`` (with and without inline carrier-phase recovery), ``cma`` and ``rde``
 (blind and pilot-aided) and ``cs_block``, the cycle-slip scan of
 ``block_lms``; the cycle-slip recursion is the one of
-:func:`commkit.recovery.correct_cycle_slips`, through its shared steps.  Imported on first use through
-``equalization.adaptive._common._numba()``, so ``import commkit`` does not load
+:func:`commkit.recovery.correct_cycle_slips`, through its shared steps.  Imported
+lazily via PEP 810 in each equalizer module, so ``import commkit`` does not load
 Numba.
 
 The kernels share their steps (window, butterfly, slicer, tap update, the

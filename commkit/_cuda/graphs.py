@@ -33,13 +33,13 @@ import threading
 from collections.abc import Callable, Hashable
 from typing import Any
 
+lazy import cupy as cp
+
 _local = threading.local()
 
 
 def _stream() -> Any:
     """This thread's non-blocking stream on the current device."""
-    import cupy as cp
-
     streams = _local.__dict__.setdefault("streams", {})
     device = cp.cuda.Device().id
     if device not in streams:
@@ -78,8 +78,6 @@ class GraphRunner:
 
     def __enter__(self) -> GraphRunner:
         if self._stream is not None:
-            import cupy as cp
-
             ready = cp.cuda.Event()
             ready.record()  # on the caller's stream
             self._stream.wait_event(ready)
@@ -120,8 +118,6 @@ class GraphRunner:
         if key not in self._warmed:
             self._warmed.add(key)
             return body()
-        import cupy as cp
-
         allocate = cp.cuda.get_allocator()
         held: list[Any] = []
 

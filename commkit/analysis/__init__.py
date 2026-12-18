@@ -26,11 +26,11 @@ metadata (lag lists, segment sizes, tau grids) and the small fits on those
 reductions.
 """
 
-from .allan import AllanDeviation, allan_deviation
-from .drift import FrequencyDrift, frequency_drift, separate_drift_phase_noise
-from .fm_noise import DshFmNoisePsd, dsh_fm_noise_psd, fm_noise_psd
-from .interferometry import dsh_beat, dsh_phase
-from .linewidth import (
+lazy from .allan import AllanDeviation, allan_deviation
+lazy from .drift import FrequencyDrift, frequency_drift, separate_drift_phase_noise
+lazy from .fm_noise import DshFmNoisePsd, dsh_fm_noise_psd, fm_noise_psd
+lazy from .interferometry import dsh_beat, dsh_phase
+lazy from .linewidth import (
     BetaSeparation,
     BetaSeparationEstimate,
     DshFmFit,
@@ -47,7 +47,7 @@ from .linewidth import (
     LinewidthEstimate,
     estimate_linewidth,
 )
-from .trajectory import carrier_phase_trajectory
+lazy from .trajectory import carrier_phase_trajectory
 
 __all__ = [
     "AllanDeviation",

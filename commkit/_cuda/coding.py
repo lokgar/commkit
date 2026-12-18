@@ -7,6 +7,10 @@
 from collections.abc import Callable
 from typing import Any
 
+lazy import cupy as cp
+
+lazy from . import compiler
+
 
 def _ldpc_layered_factory(sum_product: bool = False) -> Callable[..., Any]:
     """Wrapper factory for the layered LDPC decoder (``coding.ldpc``).
@@ -16,10 +20,6 @@ def _ldpc_layered_factory(sum_product: bool = False) -> Callable[..., Any]:
     codewords of ``app`` in place and returns the iterations run and the
     syndrome check per codeword.
     """
-    import cupy as cp
-
-    from . import compiler
-
     kern = compiler.get_raw_kernel(
         "ldpc", f"ldpc_layered<{'true' if sum_product else 'false'}>"
     )
@@ -76,10 +76,6 @@ def _algebraic_correct_factory() -> Callable[..., Any]:
     the hard words in place from their syndromes and returns the success
     per codeword.
     """
-    import cupy as cp
-
-    from . import compiler
-
     kern = compiler.get_raw_kernel("algebraic", "algebraic_correct")
 
     def launch(

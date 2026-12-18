@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +57,9 @@ from .backend import require_device
 from .core import Reference, Signal
 from .logger import logger
 from .mapping.constellation import Constellation
+lazy from . import coding as _coding
+lazy from . import filtering as _filtering
+lazy from .coding.base import _CODECS
 
 __all__ = ["load_npz", "save_npz"]
 
@@ -260,13 +262,22 @@ def _get_constellation(key: str, data: Any, meta: dict[str, Any]) -> Any:
     )
 
 
-@cache
-def _code_types() -> dict[str, type]:
-    """The classes a stored code may name: the coding families and Interleaver."""
-    from .coding import Interleaver
-    from .coding.base import _CODECS
-
-    return {cls.__name__: cls for cls in (*_CODECS, Interleaver)}
+def _code_class(name: str) -> type | None:
+    """Resolve a stored code class by name, loading only its coding module."""
+    for cls in _CODECS:
+        if cls.__name__ == name:
+            return cls
+    if name in _coding.__all__:
+        cls = getattr(_coding, name)
+        if isinstance(cls, type) and (cls in _CODECS or cls is _coding.Interleaver):
+            return cls
+    # _Repeat is private in coding.product and appears in Concatenated.ieee_802_3dj.
+    if name == "_Repeat":
+        _ = _coding.Concatenated
+        for cls in _CODECS:
+            if cls.__name__ == name:
+                return cls
+    return None
 
 
 def _put_code(value: Any, key: str, arrays: dict[str, Any]) -> Any:
@@ -293,7 +304,7 @@ def _put_code(value: Any, key: str, arrays: dict[str, Any]) -> Any:
         _put_constellation(value, key, arrays, meta)
         return {"constellation": key, "family": meta[f"{key}_family"]}
     name = type(value).__name__
-    if _code_types().get(name) is type(value):
+    if _code_class(name) is type(value):
         fields = {
             f: _put_code(v, f"{key}.{f}", arrays)
             for f, v in _init_fields(value).items()
@@ -313,7 +324,7 @@ def _get_code(value: Any, data: Any, path: Path) -> Any:
     if "constellation" in value:
         key = value["constellation"]
         return _get_constellation(key, data, {f"{key}_family": value["family"]})
-    cls = _code_types().get(value["type"])
+    cls = _code_class(value["type"])
     if cls is None:
         raise ValueError(f"Unknown code type {value['type']!r} in {path}.")
     return cls(**{f: _get_code(v, data, path) for f, v in value["fields"].items()})
@@ -419,13 +430,11 @@ def _read_signal(data: Any, path: Path) -> Signal:
         )
     kwargs["constellation"] = _get_constellation("constellation", data, meta)
     if meta["pulse"] is not None:
-        from . import filtering
-
         pulse_fields = dict(meta["pulse"])
         pulse_type = pulse_fields.pop("type")
         if pulse_type not in _PULSE_TYPES:
             raise ValueError(f"Unknown pulse type {pulse_type!r} in {path}.")
-        kwargs["pulse"] = getattr(filtering, pulse_type)(**pulse_fields)
+        kwargs["pulse"] = getattr(_filtering, pulse_type)(**pulse_fields)
 
     # 1.x archives may hold resolved_symbols/resolved_bits caches; they are
     # derived data and not restored.

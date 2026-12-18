@@ -19,7 +19,7 @@ dispersion, a channel) is in :mod:`commkit.equalization`, display and
 estimation smoothers are in :mod:`commkit.smoothing`.
 """
 
-from .linear import (
+lazy from .linear import (
     bessel_sos,
     butterworth_sos,
     chebyshev1_sos,
@@ -30,7 +30,7 @@ from .linear import (
     iir_filter,
     matched_filter,
 )
-from .pulses import (
+lazy from .pulses import (
     RC,
     RRC,
     Gaussian,
@@ -38,7 +38,12 @@ from .pulses import (
     Rect,
     SmoothRect,
 )
-from .response import FilterResponse, filter_response, impulse_response, step_response
+lazy from .response import (
+    FilterResponse,
+    filter_response,
+    impulse_response,
+    step_response,
+)
 
 __all__ = [
     "FilterResponse",
