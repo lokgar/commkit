@@ -7,7 +7,9 @@ change broke a documented workflow. The committed notebooks carry no outputs
 (the executed copy is discarded).
 """
 
+import gc
 import subprocess
+import sys
 from pathlib import Path
 
 import nbformat
@@ -17,11 +19,33 @@ from nbclient import NotebookClient
 EXAMPLES = sorted((Path(__file__).parents[1] / "examples").glob("*.ipynb"))
 
 
+@pytest.fixture
+def _release_cached_gpu_memory() -> None:
+    """Hand the GPU memory this process caches, but no longer uses, to the
+    notebook's kernel, a process of its own.
+
+    CuPy's memory pool keeps every block the suite freed, and its FFT plan
+    cache keeps work areas: after the GPU suite that was 927 MiB of pool, of
+    which 70 MiB was live, on a 4 GB card whose kernel then had 2.1 GB
+    left (the laser notebooks peak at up to 0.75 GB of pool each).  Only
+    cached memory goes; arrays still referenced stay.  Does nothing when
+    the suite never imported CuPy.
+    """
+    cp = sys.modules.get("cupy")
+    if cp is None:
+        return
+    gc.collect()
+    cp.fft.config.get_plan_cache().clear()
+    cp.get_default_memory_pool().free_all_blocks()
+    cp.get_default_pinned_memory_pool().free_all_blocks()
+
+
 def test_examples_exist() -> None:
     assert EXAMPLES, "no notebooks found in examples/"
 
 
 @pytest.mark.cpu_only
+@pytest.mark.usefixtures("_release_cached_gpu_memory")
 @pytest.mark.parametrize("notebook", EXAMPLES, ids=lambda p: p.stem)
 def test_example_runs(
     notebook: Path, backend_device: str, monkeypatch: pytest.MonkeyPatch
