@@ -720,3 +720,101 @@ class TestPhotodetection:
                 apply_photodetection(x, **kw, **bad)
         with pytest.raises(ValueError, match="zeros"):
             apply_photodetection(xp.zeros(64, xp.complex64), **kw)
+
+
+class TestHeterodyneDetection:
+    """One photodiode on the field plus an LO offset by ``f_IF``, then a
+    digital downconversion, against the phase-diversity receiver.
+
+    The diode current carries the beat ``2 R sqrt(P_s P_LO) Re(x̃ e^{jωt})``
+    and shot noise of two-sided density ``q R (P_s + P_LO)``.  Multiplying
+    by ``e^{-jωt}`` leaves ``R sqrt(P_s P_LO) x̃`` (the other half of the beat
+    goes to ``2 f_IF``) in complex noise of the same density, so ``Es/N0 =
+    R P_s T / q · P_LO / (P_s + P_LO)``: that of the balanced phase-diversity
+    receiver, not 3 dB below it.  Both measure two quadratures; the noise
+    of the image band at ``f_LO - f_IF`` plays the part of the hybrid's
+    vacuum ports.  The 3 dB appears when the LO joins the signal through a
+    50/50 coupler and one output is detected: half of both lights is lost,
+    the beat's power falls by 4 and the shot noise by 2, as for a
+    single-ended phase-diversity receiver.
+
+    16-QAM at 8 GBd and 8 samples per symbol, ``f_IF = 16`` GHz: the beat
+    occupies 11.6 to 20.4 GHz, clear of the signal-signal beat (up to
+    8.8 GHz) and of Nyquist (32 GHz).  -45 dBm received, a 13 dBm LO and
+    quantum efficiency 1: ``n_p = P_s T / (hν) = 30.8`` photons per symbol
+    (14.9 dB), counted independently of either noise formula.  The SNR of
+    2^15 symbols has a standard error of 0.04 dB; bound 0.15 dB (the clean
+    record's 42.7 dB floor costs 0.01 dB)."""
+
+    Q = TestCoherentDetection.Q
+    H = TestCoherentDetection.H
+    NU = TestCoherentDetection.NU
+    RS, SPS, F_IF = 8e9, 8, 16e9
+    P_S, P_LO = 1e-3 * 10**-4.5, 1e-3 * 10**1.3
+
+    def _signal(self, xp):
+        return generate(
+            Constellation.qam(16),
+            num_symbols=2**15,
+            symbol_rate=self.RS,
+            sps=self.SPS,
+            pulse=RRC(rolloff=0.1),
+            rng=1,
+            device="gpu" if xp is not np else "cpu",
+        )
+
+    def _heterodyne_snr_db(self, sig, *, coupler: bool, rng: int) -> float:
+        """Es/N0 of one diode on ``x e^{jωt} + LO``, through one output of a
+        50/50 coupler when ``coupler``."""
+        xp = sig.xp
+        x = sig.samples.astype(xp.complex128)
+        ramp = xp.exp(2j * np.pi * self.F_IF / (self.RS * self.SPS) * xp.arange(x.size))
+        lo = np.sqrt(self.P_LO / self.P_S * float(xp.mean(xp.abs(x) ** 2)))
+        field, power = x * ramp + lo, self.P_S + self.P_LO
+        if coupler:
+            field, power = field / np.sqrt(2), power / 2
+        y = apply_photodetection(
+            sig.replace(samples=field.astype(xp.complex64)),
+            received_power_dbm=10 * np.log10(power / 1e-3),
+            responsivity=self.Q / (self.H * self.NU),
+            rng=rng,
+        )
+        z = (y.samples - xp.mean(y.samples)) * xp.conj(ramp)
+        return TestCoherentDetection()._snr_db(
+            y.replace(samples=z.astype(xp.complex64))
+        )
+
+    def _phase_diversity_snr_db(self, sig, *, balanced: bool, rng: int) -> float:
+        out = apply_coherent_detection(
+            sig,
+            received_power_dbm=10 * np.log10(self.P_S / 1e-3),
+            lo_power_dbm=10 * np.log10(self.P_LO / 1e-3),
+            responsivity=self.Q / (self.H * self.NU),
+            balanced=balanced,
+            rng=rng,
+        )
+        return TestCoherentDetection()._snr_db(out)
+
+    def _photons_per_symbol(self) -> float:
+        return self.P_S / self.RS / (self.H * self.NU)
+
+    def test_one_diode_matches_phase_diversity(self, xp):
+        """Lossless combination: both at ``n_p P_LO / (P_s + P_LO)``
+        (14.89 dB)."""
+        sig = self._signal(xp)
+        n_p = self._photons_per_symbol()
+        expected = 10 * np.log10(n_p * self.P_LO / (self.P_S + self.P_LO))
+        heterodyne = self._heterodyne_snr_db(sig, coupler=False, rng=2)
+        balanced = self._phase_diversity_snr_db(sig, balanced=True, rng=2)
+        assert abs(heterodyne - expected) < 0.15, heterodyne
+        assert abs(balanced - expected) < 0.15, balanced
+
+    def test_coupler_port_matches_single_ended(self, xp):
+        """One output of a 50/50 coupler: both at ``n_p / 2`` (11.88 dB),
+        3 dB below the lossless case."""
+        sig = self._signal(xp)
+        expected = 10 * np.log10(self._photons_per_symbol() / 2)
+        heterodyne = self._heterodyne_snr_db(sig, coupler=True, rng=3)
+        single = self._phase_diversity_snr_db(sig, balanced=False, rng=3)
+        assert abs(heterodyne - expected) < 0.15, heterodyne
+        assert abs(single - expected) < 0.15, single
