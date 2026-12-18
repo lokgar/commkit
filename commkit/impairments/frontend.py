@@ -138,12 +138,17 @@ def _delay_quadrature(x: ArrayType, xp: ModuleType, delay: float) -> ArrayType:
     """``I + j·Q(n - delay)``: the Q branch delayed by ``delay`` samples
     through a linear phase on its real spectrum, in the precision of ``x``
     (the phase in float64)."""
+    return (x.real + 1j * _delay_real(x.imag, xp, delay)).astype(x.dtype, copy=False)
+
+
+def _delay_real(x: ArrayType, xp: ModuleType, delay: float) -> ArrayType:
+    """Real ``x(n - delay)`` along the last axis, ``delay`` in samples,
+    through a linear phase on its spectrum (circular), in the precision of
+    ``x`` (the phase in float64)."""
     n = x.shape[-1]
-    q = x.imag
-    spec = _fft.rfft(q, axis=-1)
+    spec = _fft.rfft(x, axis=-1)
     freqs = xp.fft.rfftfreq(n, d=1.0)
-    q_delayed = _fft.irfft(_derotate(spec, 2.0 * math.pi * delay * freqs), n=n, axis=-1)
-    return (x.real + 1j * q_delayed).astype(x.dtype, copy=False)
+    return _fft.irfft(_derotate(spec, 2.0 * math.pi * delay * freqs), n=n, axis=-1)
 
 
 def apply_sampling_clock_offset(samples: S, *, offset_ppm: float) -> S:

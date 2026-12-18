@@ -10,6 +10,7 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 - **`ser` and `ber` count MAP decisions** with the same `noise_var=` or `esn0_db=` (`ber` for a Signal of symbols; with bit arrays a noise level raises). Without it they decide by the nearest point, as before.
 - **`plot_decision_regions(constellation, *, noise_var=None, esn0_db=None)`**: the regions of the nearest-point or MAP decisions, filled by each point's prior for a shaped constellation, with the nearest-point boundaries as reference lines under MAP.
 - Section 4 in notebook 08 (`08-probabilistic-shaping-and-coded-modulation.ipynb`): MAP decision regions and their symbol error rate.
+- **`apply_balanced_photodetection(port_a, port_b, *, received_power_dbm, cmrr_db=None, skew=0.0, ...)`**: two fields on a balanced photodiode pair, the difference of the square laws with the shot noise of both diodes and one amplifier's thermal noise. Common-mode light cancels as far as the diodes match (`cmrr_db`, responsivities `R(1 ± δ)`) and their paths agree (`skew`); dark current, saturation and `sum_channels` as in `apply_photodetection`. A 90° hybrid and two pairs built from fields reproduce `apply_coherent_detection`'s closed form (tested within 0.15 dB, with and without CMRR and LO RIN).
 
 ### Fixed
 

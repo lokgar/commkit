@@ -722,6 +722,15 @@ ROWS: list[Row] = [
         conflict=FS_CONFLICT,
     ),
     Row(
+        "commkit.impairments.noise.apply_balanced_photodetection",
+        TRANSFORM,
+        data=2,
+        call=lambda c, x: _a(
+            x, 0.5 * _arr(x), received_power_dbm=-10.0, sampling_rate=FS, rng=1
+        ),
+        conflict=FS_CONFLICT,
+    ),
+    Row(
         "commkit.impairments.noise.apply_coherent_detection",
         TRANSFORM,
         call=lambda c, x: _a(

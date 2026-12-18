@@ -3,7 +3,8 @@
 - :mod:`~commkit.impairments.noise`: additive noise (:func:`apply_awgn`),
   amplified spontaneous emission at an OSNR (:func:`apply_ase`) and the
   noise of coherent and square-law detection at absolute powers
-  (:func:`apply_coherent_detection`, :func:`apply_photodetection`).
+  (:func:`apply_coherent_detection`, :func:`apply_photodetection`,
+  :func:`apply_balanced_photodetection`).
 - :mod:`~commkit.impairments.source`: laser and oscillator phase noise
   (:func:`generate_phase_noise`, :func:`apply_phase_noise`), intensity
   noise (:func:`apply_intensity_noise`) and the carrier frequency offset
@@ -40,6 +41,7 @@ lazy from .frontend import (
 lazy from .noise import (
     apply_ase,
     apply_awgn,
+    apply_balanced_photodetection,
     apply_coherent_detection,
     apply_photodetection,
 )
@@ -54,6 +56,7 @@ __all__ = [
     "Fiber",
     "apply_ase",
     "apply_awgn",
+    "apply_balanced_photodetection",
     "apply_chromatic_dispersion",
     "apply_coherent_detection",
     "apply_fiber_propagation",

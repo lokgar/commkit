@@ -1,7 +1,8 @@
 """Additive white Gaussian noise: :func:`apply_awgn`, amplified spontaneous
 emission at an OSNR: :func:`apply_ase`, and the noise of coherent and
 square-law detection at absolute optical powers:
-:func:`apply_coherent_detection`, :func:`apply_photodetection`.
+:func:`apply_coherent_detection`, :func:`apply_photodetection` and
+:func:`apply_balanced_photodetection`.
 
 Powers are per sample and per channel, in the squared units of the samples.
 Es/N0 is the channel's: complex samples get noise of variance ``N0`` per
@@ -24,12 +25,15 @@ from .._constants import ELEMENTARY_CHARGE
 from .._random import RNG, as_generator, complex_normal, standard_normal
 from ..backend import ArrayType, _to_host, dispatch
 from ..core._signal_input import S, SignalInput
+from ..core.signal import Signal
 from ..logger import logger
 from ..math import db_to_linear
+from .frontend import _delay_real
 
 __all__ = [
     "apply_ase",
     "apply_awgn",
+    "apply_balanced_photodetection",
     "apply_coherent_detection",
     "apply_photodetection",
 ]
@@ -581,16 +585,10 @@ def apply_photodetection(
     ...                          thermal_noise_density=15e-12, rng=1)
     """
     function_name = "apply_photodetection()"
-    require_finite(responsivity, f"{function_name}: responsivity", low=0.0)
-    for name, value in (
-        ("thermal_noise_density", thermal_noise_density),
-        ("dark_current", dark_current),
-    ):
-        require_finite(value, f"{function_name}: {name}", low=0.0, inclusive=True)
-    if saturation_current is not None:
-        require_finite(
-            saturation_current, f"{function_name}: saturation_current", low=0.0
-        )
+    _validate_diodes(
+        function_name, responsivity, thermal_noise_density, dark_current,
+        saturation_current,
+    )  # fmt: skip
     inp = SignalInput(samples, function_name)
     fs = inp.sampling_rate(sampling_rate)
     x, xp, _ = dispatch(inp.samples)
@@ -602,24 +600,13 @@ def apply_photodetection(
     total = float(xp.sum(xp.mean(intensity, axis=-1, dtype=xp.float64)))
     if total == 0:
         raise ValueError(f"{function_name}: the input is all zeros.")
-    # A Python float: a NumPy scalar here would promote the record to
-    # float64 under NEP 50.
-    power_dbm = require_finite(
-        received_power_dbm, f"{function_name}: received_power_dbm"
-    )
-    p_rx = 1e-3 * 10 ** (power_dbm / 10)
+    p_rx = _received_watts(received_power_dbm, function_name)
     to_amps = responsivity * p_rx / total  # current per unit of |x|²
-    current = intensity * to_amps + dark_current
-    if saturation_current is not None:
-        current = xp.minimum(current, saturation_current)
-    gen = as_generator(rng)
-    var = xp.zeros_like(current) + thermal_noise_density**2 * fs / 2
-    if shot_noise:
-        var = var + ELEMENTARY_CHARGE * fs * xp.maximum(current, 0.0)
-    if shot_noise or thermal_noise_density:
-        current = current + xp.sqrt(var) * standard_normal(
-            gen, current.shape, dtype=real, xp=xp
-        )
+    current = _photocurrent(
+        ((intensity, 1.0),), to_amps, dark_current, saturation_current,
+        thermal_noise_density if shot_noise or thermal_noise_density else None,
+        shot_noise, fs, as_generator(rng), xp,
+    )  # fmt: skip
     y = (current / to_amps).astype(real, copy=False)
     logger.info(
         "Photodetection at %.2f dBm: mean photocurrent %.3g A%s.",
@@ -633,6 +620,259 @@ def apply_photodetection(
     if sum_channels and reference is not None and reference.symbols.ndim > 1:
         reference = None
     return inp.wrap(out, domain="DIG", center_frequency=0.0, reference=reference)
+
+
+def apply_balanced_photodetection(
+    port_a: S,
+    port_b: ArrayType | Signal,
+    *,
+    received_power_dbm: float,
+    responsivity: float = 1.0,
+    cmrr_db: float | None = None,
+    skew: float = 0.0,
+    thermal_noise_density: float = 0.0,
+    dark_current: float = 0.0,
+    saturation_current: float | None = None,
+    shot_noise: bool = True,
+    sum_channels: bool = False,
+    sampling_rate: float | None = None,
+    rng: RNG = None,
+) -> S:
+    r"""Detect two optical fields with a balanced photodiode pair.
+
+    Each field falls on a diode of its own, modelled as in
+    :func:`apply_photodetection`, and one amplifier takes the difference of
+    the two photocurrents: the output is ``|a|² - |b|²`` in the input's
+    power units, plus the noise.  The shot noises of the two diodes add,
+    while light common to both ports cancels: the beat of two fields that
+    a 50/50 coupler combined (``a, b = (s ± l) / √2``) survives as
+    ``2 Re(s l*)``, the power of each and its intensity noise do not.  The
+    pair rejects that common-mode light only as well as its diodes match:
+    ``cmrr_db`` sets their responsivities to ``R (1 ± δ)``,
+    ``δ = 10^(-CMRR/20)``, and ``skew`` delays the second diode's current.
+
+    Parameters
+    ----------
+    port_a : array_like or Signal
+        Optical field on the first diode, ``(N,)`` or ``(C, N)`` (one channel
+        per polarization).
+    port_b : array_like or Signal
+        Optical field on the second diode, the shape of ``port_a``, on its
+        device, in the same units.  Its current is subtracted.
+    received_power_dbm : float
+        Mean optical power the two inputs stand for together, in dBm,
+        summed over both ports and the channels.
+    responsivity : float, default 1.0
+        Mean responsivity ``R`` of the two diodes in A/W, positive.
+    cmrr_db : float, optional
+        Common-mode rejection ratio of the pair in dB, non-negative: the
+        diodes' responsivities are ``R (1 + δ)`` and ``R (1 - δ)``, with
+        ``δ = 10^(-CMRR/20)``.  ``None`` for identical diodes.
+    skew : float, default 0.0
+        Delay of the second diode's current behind the first's in seconds,
+        a path mismatch of the pair (applied through a linear phase, so
+        circular over the record).  It turns into common-mode leak at high
+        frequencies: ``δ(f) ≈ π f · skew``.
+    thermal_noise_density : float, default 0.0
+        Input-referred thermal noise current density ``i_n`` of the
+        amplifier in A/sqrt(Hz) (one-sided), non-negative.
+    dark_current : float, default 0.0
+        Dark current ``I_d`` of each diode in A, non-negative.  Its mean
+        cancels in the difference, its shot noise does not.
+    saturation_current : float, optional
+        Photocurrent at which each diode saturates, in A; ``None`` for none.
+    shot_noise : bool, default True
+        Add the shot noise of both diodes.
+    sum_channels : bool, default False
+        One polarization-insensitive pair for all channels: the output is
+        ``Σ_c (|a_c|² - |b_c|²)``, ``(N,)``.  ``False`` detects each channel
+        on a pair of its own, ``(C, N)``.
+    sampling_rate : float, optional
+        Sampling rate in Hz, the noise bandwidth.  Taken from ``port_a`` if
+        it is a Signal; required for array input.
+    rng : int, numpy.random.Generator or None
+        Random source, as in :func:`apply_awgn`.
+
+    Returns
+    -------
+    ndarray or Signal
+        Real samples in the input's precision.  A Signal ``port_a`` becomes
+        a digital baseband one (``domain="DIG"``, ``center_frequency=0``) and
+        keeps its reference; with ``sum_channels`` a reference of several
+        streams is dropped.
+
+    Raises
+    ------
+    ValueError
+        If the ports differ in shape, ``responsivity`` is not positive, a
+        current, noise density, ``cmrr_db`` or ``skew`` is negative, both
+        ports are all zeros, or the sampling rate is missing or conflicts
+        with the Signal's.
+    TypeError
+        If the ports are on different devices.
+
+    See Also
+    --------
+    apply_photodetection : One diode.
+    apply_coherent_detection : The closed-form noise of a phase-diversity
+        receiver, whose balanced pairs this function models in the field.
+
+    Notes
+    -----
+    With ``k = P_rx / Σ_c (E|a_c|² + E|b_c|²)`` the watts per unit of
+    ``|x|²``, the currents are
+    ``I_a = min(R (1 + δ) k |a|² + I_d, I_sat)`` and
+    ``I_b = min(R (1 - δ) k |b(t - τ)|² + I_d, I_sat)``, and
+
+    .. math::
+
+        y = \frac{I_a - I_b + n_{shot} + n_{th}}{R k},
+        \quad \mathrm{Var}\, n_{shot} = q (I_a + I_b) f_s,
+        \quad \mathrm{Var}\, n_{th} = i_n^2 f_s / 2.
+
+    A common-mode power ``P`` on both diodes leaks as ``2 δ R P``, against
+    the ``R P`` of one diode alone: ``20 log10(1/(2δ))`` below it.  The
+    shot noise is that of the total light, the pair's noise floor whatever
+    the balance: for a 50/50 coupler with a strong ``l``, ``q R P_l f_s``.
+    The Gaussian model holds while a sample carries many photoelectrons.
+
+    Examples
+    --------
+    >>> a, b = (s + lo) / np.sqrt(2), (s - lo) / np.sqrt(2)
+    >>> beat = apply_balanced_photodetection(
+    ...     a, b, received_power_dbm=10.0, sampling_rate=fs, rng=1
+    ... )
+    """
+    function_name = "apply_balanced_photodetection()"
+    _validate_diodes(
+        function_name, responsivity, thermal_noise_density, dark_current,
+        saturation_current,
+    )  # fmt: skip
+    delta = 0.0
+    if cmrr_db is not None:
+        delta = 10 ** (
+            -require_finite(
+                cmrr_db, f"{function_name}: cmrr_db", low=0.0, inclusive=True
+            )
+            / 20
+        )
+    require_finite(skew, f"{function_name}: skew", low=0.0, inclusive=True)
+    inp = SignalInput(port_a, function_name)
+    fs = inp.sampling_rate(sampling_rate)
+    a, xp, _ = dispatch(inp.samples)
+    b, xp_b, _ = dispatch(SignalInput(port_b, function_name).samples)
+    if xp_b is not xp:
+        raise TypeError(f"{function_name}: port_a and port_b are on different devices.")
+    if a.shape != b.shape:
+        raise ValueError(
+            f"{function_name}: port_b has shape {b.shape}, port_a {a.shape}."
+        )
+    a, was_1d = as_2d(a, name="port_a")
+    b, _ = as_2d(b, name="port_b")
+    real = a.real.dtype if xp.iscomplexobj(a) else a.dtype
+    i_a = (xp.abs(a) ** 2).astype(real, copy=False)
+    i_b = (xp.abs(b) ** 2).astype(real, copy=False)
+    if sum_channels:
+        i_a = xp.sum(i_a, axis=0, keepdims=True)
+        i_b = xp.sum(i_b, axis=0, keepdims=True)
+    # Mean |x|² on each port, summed over channels, in one transfer.
+    means = xp.stack(
+        [xp.sum(xp.mean(i, axis=-1, dtype=xp.float64)) for i in (i_a, i_b)]
+    )
+    mean_a, mean_b = (float(m) for m in _to_host(means, np.float64))
+    total = mean_a + mean_b
+    if total == 0:
+        raise ValueError(f"{function_name}: both ports are all zeros.")
+    if skew:
+        i_b = _delay_real(i_b, xp, skew * fs)
+    p_rx = _received_watts(received_power_dbm, function_name)
+    to_amps = responsivity * p_rx / total
+    current = _photocurrent(
+        ((i_a, 1.0 + delta), (i_b, -(1.0 - delta))), to_amps, dark_current,
+        saturation_current,
+        thermal_noise_density if shot_noise or thermal_noise_density else None,
+        shot_noise, fs, as_generator(rng), xp,
+    )  # fmt: skip
+    y = (current / to_amps).astype(real, copy=False)
+    logger.info(
+        "Balanced photodetection at %.2f dBm: mean photocurrents %.3g A and "
+        "%.3g A, CMRR %s.",
+        received_power_dbm,
+        to_amps * (1.0 + delta) * mean_a,
+        to_amps * (1.0 - delta) * mean_b,
+        "ideal" if cmrr_db is None else f"{cmrr_db:.1f} dB",
+    )
+    out = y[0] if (was_1d or sum_channels) else y
+    reference = inp.reference()
+    if sum_channels and reference is not None and reference.symbols.ndim > 1:
+        reference = None
+    return inp.wrap(out, domain="DIG", center_frequency=0.0, reference=reference)
+
+
+def _validate_diodes(
+    function_name: str,
+    responsivity: float,
+    thermal_noise_density: float,
+    dark_current: float,
+    saturation_current: float | None,
+) -> None:
+    """Validate the diode and amplifier parameters of a photodetector."""
+    require_finite(responsivity, f"{function_name}: responsivity", low=0.0)
+    for name, value in (
+        ("thermal_noise_density", thermal_noise_density),
+        ("dark_current", dark_current),
+    ):
+        require_finite(value, f"{function_name}: {name}", low=0.0, inclusive=True)
+    if saturation_current is not None:
+        require_finite(
+            saturation_current, f"{function_name}: saturation_current", low=0.0
+        )
+
+
+def _received_watts(received_power_dbm: float, function_name: str) -> float:
+    """The declared received power in W, a Python float: a NumPy scalar
+    would promote a single-precision record to float64 under NEP 50."""
+    power_dbm = require_finite(
+        received_power_dbm, f"{function_name}: received_power_dbm"
+    )
+    return 1e-3 * 10 ** (power_dbm / 10)
+
+
+def _photocurrent(
+    diodes: tuple[tuple[ArrayType, float], ...],
+    to_amps: float,
+    dark_current: float,
+    saturation_current: float | None,
+    thermal_noise_density: float | None,
+    shot_noise: bool,
+    fs: float,
+    gen: np.random.Generator,
+    xp: Any,
+) -> ArrayType:
+    """Net current of diodes ``(intensity, signed gain)`` into one
+    amplifier, with their shot noise and its thermal noise, in A.
+
+    Each diode's current is ``|gain| · to_amps · intensity + I_d``, limited
+    at the saturation current, and enters the sum with the gain's sign.
+    The independent Gaussian noises are drawn as one, of their summed
+    variance; ``thermal_noise_density=None`` adds no noise at all.
+    """
+    net = var = None
+    for intensity, gain in diodes:
+        current = intensity * (to_amps * abs(gain)) + dark_current
+        if saturation_current is not None:
+            current = xp.minimum(current, saturation_current)
+        if shot_noise:
+            shot = ELEMENTARY_CHARGE * fs * xp.maximum(current, 0.0)
+            var = shot if var is None else var + shot
+        signed = current if gain > 0 else -current
+        net = signed if net is None else net + signed
+    assert net is not None
+    if thermal_noise_density is None:
+        return net
+    thermal = xp.zeros_like(net) + thermal_noise_density**2 * fs / 2
+    var = thermal if var is None else thermal + var
+    return net + xp.sqrt(var) * standard_normal(gen, net.shape, dtype=net.dtype, xp=xp)
 
 
 def _symbol_energy(

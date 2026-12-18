@@ -8,7 +8,9 @@ from commkit.core import Preamble, Signal, SingleCarrierFrame
 from commkit.impairments import (
     apply_ase,
     apply_awgn,
+    apply_balanced_photodetection,
     apply_coherent_detection,
+    apply_intensity_noise,
     apply_photodetection,
 )
 from tests.common.conversions import to_numpy
@@ -501,7 +503,7 @@ class TestDetectionImbalance:
         and 15 dBm LO: the leak κ sqrt(P_LO/P_c) r(t), κ = δ/2,
         δ = 10^(-1), adds white noise of 2 κ² (P_LO/P_c) RIN f_s/2 to the
         shot noise f_s q (P_c + P_LO)/(R P_c P_LO), and Es/N0 = 2 / (sum)
-        at 2 samples per symbol (25.95 dB predicted).  Perfect balance
+        at 2 samples per symbol (25.17 dB predicted).  Perfect balance
         rejects the RIN: the shot limit, 32.9 dB.  Both with the clean record's
         44.5 dB floor added.  Bound 0.15 dB."""
         p_c, p_lo, rin = 1e-5, 10**1.5 * 1e-3, 1e-14
@@ -818,3 +820,232 @@ class TestHeterodyneDetection:
         single = self._phase_diversity_snr_db(sig, balanced=False, rng=3)
         assert abs(heterodyne - expected) < 0.15, heterodyne
         assert abs(single - expected) < 0.15, single
+
+
+class TestBalancedPhotodetection:
+    """Two diodes into one amplifier: the difference of the square laws,
+    the sum of the shot noises."""
+
+    Q = TestCoherentDetection.Q
+    FS = 10e9
+    N = 2**18
+
+    def _fields(self, xp, shape=(4096,), lo=3.0):
+        """A weak random field ``s`` and a strong CW ``l`` through a 50/50
+        coupler: ``a, b = (s ± l) / sqrt(2)``."""
+        rng = np.random.default_rng(1)
+        s = 0.1 * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
+        s = xp.asarray(s.astype(np.complex64))
+        a, b = (s + lo) / np.float32(np.sqrt(2)), (s - lo) / np.float32(np.sqrt(2))
+        return s, a, b
+
+    @pytest.mark.parametrize("cmrr_db", [None, 20.0])
+    def test_difference_of_the_square_laws(self, xp, xpt, cmrr_db):
+        """Noiseless, the output is ``(1 + δ)|a|² - (1 - δ)|b|²`` in the input's
+        power units, whatever ``received_power_dbm`` (it only scales the
+        currents); for identical diodes the beat ``2 Re(s l*)``, the power of
+        both fields cancelled, and the dark currents cancel too."""
+        s, a, b = self._fields(xp)
+        y = apply_balanced_photodetection(
+            a, b, received_power_dbm=-3.0, cmrr_db=cmrr_db, shot_noise=False,
+            dark_current=1e-6, sampling_rate=self.FS,
+        )  # fmt: skip
+        assert y.dtype == xp.float32
+        d = 0.0 if cmrr_db is None else 10 ** (-cmrr_db / 20)
+        expected = (1 + d) * xp.abs(a) ** 2 - (1 - d) * xp.abs(b) ** 2
+        # Each term is ~4.5, the beat ~0.6: float32 cancellation of 1e-6.
+        xpt.assert_allclose(y, expected, atol=2e-5)
+        if cmrr_db is None:
+            xpt.assert_allclose(y, 2 * 3.0 * s.real, atol=2e-5)
+
+    @pytest.mark.parametrize(
+        ("dark", "thermal"), [(0.0, 0.0), (2e-5, 0.0), (0.0, 30e-12)]
+    )
+    def test_shot_noise_of_the_total_light(self, xp, dark, thermal):
+        """Equal CW light on both diodes: the difference current is noise
+        alone, of variance ``q f_s (I_a + I_b) + i_n² f_s / 2``, with
+        ``I_a + I_b = R P_rx + 2 I_d``: the shot noise of all the light,
+        not of the (zero) difference.  ``P_rx = 1`` mW, ``R = 0.8``.  The
+        variance of 2^18 samples has a relative standard error of
+        sqrt(2/N) = 0.28 %; bound 1.5 %."""
+        port = xp.ones(self.N, dtype=xp.complex64)
+        r, p_rx = 0.8, 1e-3
+        y = apply_balanced_photodetection(
+            port, port, received_power_dbm=0.0, responsivity=r, dark_current=dark,
+            thermal_noise_density=thermal, sampling_rate=self.FS, rng=1,
+        )  # fmt: skip
+        # Output in units of |x|², whose total over the ports is 2.
+        current = y * (r * p_rx / 2)
+        expected = self.Q * self.FS * (r * p_rx + 2 * dark) + thermal**2 * self.FS / 2
+        measured = float(xp.var(current.astype(xp.float64)))
+        assert measured == pytest.approx(expected, rel=0.015)
+        assert abs(float(xp.mean(current))) < 5 * np.sqrt(expected / self.N)
+
+    def test_skew_leaks_a_common_tone(self, xp, xpt):
+        """An intensity tone common to both ports, ``P (1 + m cos ωn)`` on
+        a whole number of cycles, cancels for matched paths and leaks as
+        ``P m (cos ωn - cos ω(n - τ f_s))`` through a skew ``τ``: amplitude
+        ``2 P m sin(ω τ f_s / 2)``, here 0.0126 against the 0.2 modulation
+        (-24 dB) at 1 GHz and 10 ps."""
+        n = xp.arange(4000)
+        omega = 2 * np.pi * 400 / 4000  # 1 GHz at 10 GS/s, 400 whole cycles
+        tone = 1 + 0.2 * xp.cos(omega * n)
+        port = xp.sqrt(tone).astype(xp.complex64)
+        kw = {"received_power_dbm": 0.0, "shot_noise": False, "sampling_rate": self.FS}
+        matched = apply_balanced_photodetection(port, port, **kw)
+        xpt.assert_allclose(matched, xp.zeros(4000), atol=1e-6)
+        skewed = apply_balanced_photodetection(port, port, skew=10e-12, **kw)
+        delay = 10e-12 * self.FS
+        expected = 0.2 * (xp.cos(omega * n) - xp.cos(omega * (n - delay)))
+        xpt.assert_allclose(skewed, expected, atol=1e-5)
+        amplitude = (
+            2 * float(xp.abs(xp.fft.rfft(skewed.astype(xp.float64))[400])) / 4000
+        )
+        assert amplitude == pytest.approx(0.4 * np.sin(omega * delay / 2), rel=1e-4)
+
+    def test_saturation_is_per_diode(self, xp, xpt):
+        """A diode at its saturation current gives ``I_sat`` whatever the
+        light, so the difference no longer cancels a common strong field:
+        ``(I_sat - R k |b|²) / (R k)``."""
+        a = xp.full(64, 2.0, dtype=xp.complex64)
+        b = xp.full(64, 1.0, dtype=xp.complex64)
+        # 5 mW over a total |x|² of 5: k = 1e-3 W per unit, R = 1.
+        y = apply_balanced_photodetection(
+            a, b, received_power_dbm=10 * np.log10(5.0), saturation_current=3e-3,
+            shot_noise=False, sampling_rate=self.FS,
+        )  # fmt: skip
+        xpt.assert_allclose(y, xp.full(64, 3.0 - 1.0), rtol=1e-6)
+
+    def test_channels_and_signal(self, xp, xpt):
+        """``(C, N)`` ports are detected pair by pair or, with
+        ``sum_channels``, on one pair; a Signal ``port_a`` lends its rate and
+        becomes digital baseband with its reference."""
+        _, a, b = self._fields(xp, shape=(2, 4096))
+        kw = {"received_power_dbm": 0.0, "shot_noise": False, "sampling_rate": self.FS}
+        pairs = apply_balanced_photodetection(a, b, **kw)
+        assert pairs.shape == (2, 4096)
+        one = apply_balanced_photodetection(a, b, sum_channels=True, **kw)
+        xpt.assert_allclose(one, pairs.sum(axis=0), atol=5e-5)
+        sig = generate(
+            Constellation.qam(4), num_symbols=512, symbol_rate=1e9, sps=4,
+            device="gpu" if xp is not np else "cpu",
+        )  # fmt: skip
+        out = apply_balanced_photodetection(
+            sig, sig.samples * 0.5, received_power_dbm=0.0, shot_noise=False
+        )
+        assert out.domain == "DIG" and out.sampling_rate == sig.sampling_rate
+        assert out.reference is sig.reference
+        xpt.assert_allclose(out.samples, 0.75 * xp.abs(sig.samples) ** 2, atol=1e-6)
+
+    def test_validation(self, xp):
+        a = xp.ones(64, dtype=xp.complex64)
+        kw = {"received_power_dbm": 0.0, "sampling_rate": self.FS}
+        with pytest.raises(ValueError, match="shape"):
+            apply_balanced_photodetection(a, a[:32], **kw)
+        with pytest.raises(ValueError, match="cmrr_db"):
+            apply_balanced_photodetection(a, a, cmrr_db=-1.0, **kw)
+        with pytest.raises(ValueError, match="skew"):
+            apply_balanced_photodetection(a, a, skew=-1e-12, **kw)
+        with pytest.raises(ValueError, match="all zeros"):
+            apply_balanced_photodetection(0 * a, 0 * a, **kw)
+        with pytest.raises(ValueError, match="sampling"):
+            apply_balanced_photodetection(a, a, received_power_dbm=0.0)
+        if xp is not np:
+            with pytest.raises(TypeError, match="devices"):
+                apply_balanced_photodetection(a, np.ones(64, np.complex64), **kw)
+
+
+class TestFieldLevelCoherentReceiver:
+    """A 90° hybrid and two balanced pairs built from fields reproduce the
+    closed-form noise of :func:`apply_coherent_detection`.
+
+    The hybrid sends ``(s ± l)/2`` and ``(s ± j l)/2`` to the diodes, so the
+    pairs give ``Re(s l*)`` and ``Im(s l*)``: ``s · sqrt(P_LO)`` for a real
+    CW LO.  Each pair receives half of all the light, ``(P_c + P_LO)/2``.
+    16-QAM at 32 GBd and 2 samples per symbol, -20 dBm received, a 15 dBm
+    LO, ``R = 1``, the setting of :class:`TestDetectionImbalance`, whose
+    expectations (and the clean record's 44.5 dB floor) these reuse.
+    2^15 symbols: SNR standard error 0.04 dB, bound 0.15 dB."""
+
+    Q = TestCoherentDetection.Q
+    FS = 2 * TestCoherentDetection.RS
+    P_C, P_LO = 1e-5, 10**1.5 * 1e-3
+
+    def _field_level_snr_db(self, sig, *, cmrr_db=None, rin_db_hz=None, thermal=0.0):
+        xp = sig.xp
+        x = sig.samples
+        s = x * np.float32(np.sqrt(self.P_C / float(xp.mean(xp.abs(x) ** 2))))
+        lo = xp.full(x.shape, np.sqrt(self.P_LO), dtype=xp.complex64)
+        if rin_db_hz is not None:
+            lo = apply_intensity_noise(
+                lo, rin_db_hz=rin_db_hz, sampling_rate=self.FS, rng=7
+            )
+        kw = {
+            "received_power_dbm": 10 * np.log10((self.P_C + self.P_LO) / 2 / 1e-3),
+            "cmrr_db": cmrr_db, "thermal_noise_density": thermal,
+            "sampling_rate": self.FS,
+        }  # fmt: skip
+        i = apply_balanced_photodetection((s + lo) / 2, (s - lo) / 2, rng=3, **kw)
+        q = apply_balanced_photodetection(
+            (s + 1j * lo) / 2, (s - 1j * lo) / 2, rng=4, **kw
+        )
+        # AC coupled as the closed form's receiver: the common-mode DC that
+        # leaks, δ (P_c + P_LO) / 2, comes off (not the measured mean, which
+        # would take the record's own DC, ~0.004 of 2^15 symbols, with it).
+        dc = (
+            0.0
+            if cmrr_db is None
+            else 10 ** (-cmrr_db / 20) * (self.P_C + self.P_LO) / 2
+        )
+        z = (i - dc) + 1j * (q - dc)
+        z = z / np.float32(
+            np.sqrt(self.P_LO * self.P_C / float(xp.mean(xp.abs(x) ** 2)))
+        )
+        return TestCoherentDetection()._snr_db(
+            sig.replace(samples=z.astype(xp.complex64))
+        )
+
+    def _closed_form_snr_db(self, sig, **kw):
+        out = apply_coherent_detection(
+            sig, received_power_dbm=-20.0, lo_power_dbm=15.0, rng=2, **kw
+        )
+        return TestCoherentDetection()._snr_db(out)
+
+    def _expected(self, sig, white):
+        floor = 10 ** (-TestCoherentDetection()._snr_db(sig) / 10)
+        return -10 * np.log10(white / 2 + floor)
+
+    def test_shot_and_thermal_noise(self, xp):
+        """Ideal pairs and a 15 pA/sqrt(Hz) amplifier: ``1/SNR = f_s (q (P_c +
+        P_LO) + i_n²) / (P_c P_LO)`` per sample, 32.43 dB with the floor
+        (measured 32.41 dB from the fields, 32.46 dB closed form)."""
+        sig = TestCoherentDetection()._rx(xp)
+        i_n = 15e-12
+        white = (
+            self.FS
+            * (self.Q * (self.P_C + self.P_LO) + i_n**2)
+            / (self.P_C * self.P_LO)
+        )
+        expected = self._expected(sig, white)
+        field = self._field_level_snr_db(sig, thermal=i_n)
+        closed = self._closed_form_snr_db(sig, thermal_noise_density=i_n)
+        assert abs(field - expected) < 0.15, field
+        assert abs(closed - expected) < 0.15, closed
+
+    def test_rin_through_finite_cmrr(self, xp):
+        """A 20 dB CMRR and -140 dB/Hz of LO RIN: the leak ``2 κ² (P_LO/P_c)
+        RIN f_s/2``, ``κ = δ/2``, as in the closed form (25.12 dB with the
+        floor, measured 25.12 dB).  The fields also carry what the closed
+        form leaves out, the RIN on the beat itself, ``s · r/2``:
+        ``RIN f_s / 8`` more, 25.06 dB (measured 24.99 dB)."""
+        sig = TestCoherentDetection()._rx(xp)
+        rin = 1e-14
+        shot = self.FS * self.Q * (self.P_C + self.P_LO) / (self.P_C * self.P_LO)
+        leak = 2 * 0.05**2 * (self.P_LO / self.P_C) * rin * self.FS / 2
+        beat = rin * self.FS / 8
+        field = self._field_level_snr_db(sig, cmrr_db=20.0, rin_db_hz=-140.0)
+        closed = self._closed_form_snr_db(sig, cmrr_db=20.0, lo_rin_db_hz=-140.0)
+        assert abs(field - self._expected(sig, shot + leak + beat)) < 0.15, field
+        assert abs(closed - self._expected(sig, shot + leak)) < 0.15, closed
+        # Without the leak the fields would sit at the shot limit, 32.6 dB.
+        assert field < self._expected(sig, shot) - 5.0
