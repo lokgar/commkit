@@ -10,6 +10,9 @@
 - Linear block equalization: :func:`estimate_channel` (a
   :class:`ChannelEstimate` from a known reference), :func:`correct_channel`
   (its ZF / MMSE inverse) and :func:`apply_taps` (frozen taps).
+- Sequence detection: :func:`mlse`, the maximum-likelihood sequence through
+  a known ISI channel (Viterbi), and :func:`prediction_error_filter`, which
+  whitens a coloured noise for it.
 - Gain: :func:`estimate_gain` (data-aided against a reference or blind M2M4
   against a constellation, a :class:`GainEstimate`) and :func:`correct_gain`,
   which puts symbols on the reference's or constellation's scale before LLRs.
@@ -82,6 +85,7 @@ lazy from .polarization import (
     correct_polarization,
     estimate_polarization,
 )
+lazy from .sequence import mlse, prediction_error_filter
 
 __all__ = [
     "ChannelEstimate",
@@ -119,6 +123,8 @@ __all__ = [
     "estimate_iq_imbalance",
     "estimate_polarization",
     "lms",
+    "mlse",
+    "prediction_error_filter",
     "rde",
     "rls",
 ]

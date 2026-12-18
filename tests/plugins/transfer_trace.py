@@ -83,6 +83,7 @@ _DOCUMENTED: dict[str, str] = {
     + " (pilot mask)",
     "equalization/adaptive/_sequential/_setup.py::_unpack_result": _RECURSION,
     "equalization/polarization.py::_jones_at_grid_points": _HOST_VALUE + " (taps)",
+    "equalization/sequence.py::mlse": _RECURSION + " (Viterbi over the ISI states)",
     "equalization/adaptive/_sequential/_setup.py::_assemble_sequential": _RECURSION,
     "equalization/adaptive/_sequential/_setup.py::_prepare_sequential": _RECURSION,
     "io.py::save_npz": "explicit device move (samples to the host to store them)",

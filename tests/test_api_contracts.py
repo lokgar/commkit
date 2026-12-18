@@ -476,6 +476,13 @@ ROWS: list[Row] = [
         data=2,
         call=lambda c, x: _a(x, x, nfft=128),
     ),
+    Row(
+        "commkit.equalization.sequence.mlse",
+        TRANSFORM,
+        call=lambda c, x: _a(x, channel_taps=[1.0, 0.3], constellation=C16),
+        symbols=True,
+    ),
+    Row("commkit.equalization.sequence.prediction_error_filter", DESIGN),
     Row("commkit.equalization.gain.GainEstimate", VALUE),
     Row(
         "commkit.equalization.gain.estimate_gain",
