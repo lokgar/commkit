@@ -824,6 +824,84 @@ class TestAvalanchePhotodiode:
         xpt.assert_array_equal(unity, apply_photodetection(x, **kw))
 
 
+class TestPreamplifiedDetection:
+    """An optical amplifier before the photodiode: apply_ase, then
+    apply_photodetection on both polarizations (no polarizer), shot and
+    thermal noise left out to isolate the beat noises.
+
+    ASE white over ``f_s`` has complex variance ``σ² = P f_s / (2 B_ref
+    OSNR)`` per polarization (``apply_ase``), so a detected sample
+    ``|s + n_x|² + |n_y|²`` has mean ``P + 2σ²``, the signal-ASE beat
+    ``2 Re(s n_x*)`` of variance ``2 P σ²`` and the ASE-ASE beat of
+    variance ``σ⁴`` per polarization.
+    """
+
+    RS, B_REF = 10e9, 12.5e9
+
+    def _field(self, xp, x):
+        return Signal(samples=xp.asarray(x), sampling_rate=self.RS, symbol_rate=self.RS,
+                      domain="OPT", center_frequency=193.4e12)  # fmt: skip
+
+    def _detect(self, field, osnr_db, rng):
+        noisy = apply_ase(field, osnr_db=osnr_db, rng=rng)
+        return apply_photodetection(
+            noisy, received_power_dbm=0.0, shot_noise=False, sum_channels=True
+        ).samples
+
+    @pytest.mark.parametrize("polarizations", [2, 1])
+    def test_beat_noise_of_a_constant_field(self, xp, polarizations):
+        """A constant field of power 1 at OSNR 10 dB: ``σ² = 0.04``; mean
+        1.08 and variance 0.0832 with the orthogonal polarization's ASE,
+        1.04 and 0.0816 without it (the signal-ASE beat, 0.08, is the
+        same).  4·10^5 samples: the variance within 2 % (a relative standard
+        error of about sqrt(2/N) = 0.2 %; measured 0.5 %), the mean within
+        5·10^-3 (its standard error 4.5·10^-4)."""
+        n, sigma2 = 400_000, 1.0 * self.RS / (2 * self.B_REF * 10.0)
+        x = np.zeros((polarizations, n), np.complex64)
+        x[0] = 1.0
+        y = self._detect(self._field(xp, x), 10.0, rng=1)
+        mean = 1.0 + polarizations * sigma2
+        var = 2 * sigma2 + polarizations * sigma2**2
+        assert float(xp.mean(y)) == pytest.approx(mean, abs=5e-3)
+        assert float(xp.var(y)) == pytest.approx(var, rel=0.02)
+
+    def test_ook_error_rate_is_chi_square(self, xp):
+        """On-off keying (ones at twice the mean power) at OSNR 6 dB, one
+        sample per bit: a one is a noncentral chi-square of 4 degrees of
+        freedom in units of ``σ²/2``, a zero a central one.  At the threshold
+        that minimizes their tails, 0.787, the exact BER is 3.76e-3, measured
+        within 10 % over 10^6 bits (3700 errors, a standard error of 1.6 %;
+        measured -2.4 %).  The Gaussian Q-factor model predicts 5.8e-3 and
+        puts its threshold at 0.560, where the measured BER is 3.4 times the
+        exact one: the ASE-ASE beat on the zeros has an exponential tail."""
+        from scipy import stats
+        from scipy.optimize import minimize_scalar
+
+        sigma2 = 1.0 * self.RS / (2 * self.B_REF * 10**0.6)
+        h = sigma2 / 2  # the variance of one real dimension
+
+        def exact(threshold):
+            one = stats.ncx2.cdf(threshold / h, 4, 2.0 / h)
+            return 0.5 * (one + stats.chi2.sf(threshold / h, 4))
+
+        best = minimize_scalar(exact, bounds=(1e-6, 2.0), method="bounded")
+        i_1, i_0 = 2.0 + 2 * sigma2, 2 * sigma2
+        s_1 = np.sqrt(4 * sigma2 + 2 * sigma2**2)
+        s_0 = np.sqrt(2 * sigma2**2)
+        gauss_ber = stats.norm.sf((i_1 - i_0) / (s_1 + s_0))
+        assert gauss_ber == pytest.approx(5.8e-3, rel=0.01)
+        rng = np.random.default_rng(4)
+        bits = rng.integers(0, 2, 1_000_000)
+        x = np.zeros((2, bits.size), np.complex64)
+        x[0] = np.sqrt(2.0 * bits)
+        y = to_numpy(self._detect(self._field(xp, x), 6.0, rng=5))
+        ber = np.mean((y > best.x) != bits)
+        assert best.fun == pytest.approx(3.76e-3, rel=0.01)
+        assert ber == pytest.approx(best.fun, rel=0.1)
+        gauss_threshold = (s_0 * i_1 + s_1 * i_0) / (s_0 + s_1)
+        assert np.mean((y > gauss_threshold) != bits) > 2.5 * best.fun
+
+
 class TestHeterodyneDetection:
     """One photodiode on the field plus an LO offset by ``f_IF``, then a
     digital downconversion, against the phase-diversity receiver.
