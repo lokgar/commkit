@@ -1104,7 +1104,7 @@ def test_rows_resolve():
     for r in ROWS:
         try:
             _ = r.obj
-        except (ImportError, AttributeError):
+        except ImportError, AttributeError:
             stale.append(r.target)
     assert not stale, f"Registry rows for objects that no longer exist: {stale}"
 
@@ -1391,7 +1391,7 @@ def _numeric_field_cases() -> list[Any]:
             base = {r: 1 if kinds[r] == "int" else 0.5 for r in required}
             try:
                 cls(**base)
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 continue
             cases += [
                 pytest.param(cls, f, kinds[f], base, id=f"{cls.__name__}.{f}")

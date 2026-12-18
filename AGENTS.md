@@ -8,7 +8,7 @@ These rules describe the code as it is. New code follows them; a change that bre
 
 ## 1. What CommKit is
 
-A Python 3.12+ library for digital-communications research (simulation, receiver DSP, channel coding, metrics, plotting and experimental captures) on NumPy (CPU) and CuPy (GPU). Not differentiable: JAX blocks belong in *commax*, which depends on commkit, never the reverse.
+A Python 3.15+ library for digital-communications research (simulation, receiver DSP, channel coding, metrics, plotting and experimental captures) on NumPy (CPU) and CuPy (GPU). Not differentiable: JAX blocks belong in *commax*, which depends on commkit, never the reverse.
 
 - **Plain functions + inline value objects:** data is a `Signal` or array; modulations, pulses and embedded sub-algorithms are small frozen dataclasses written inline (`lms(rx, num_taps=21, step_size=1e-3, cpr=BPS(test_phases=64))`).
 - **Pure Python:** no config files, registries, global switches or multi-step setup.
@@ -20,7 +20,7 @@ A Python 3.12+ library for digital-communications research (simulation, receiver
 
 ## 2. Commands
 
-Always use `uv` (Python 3.12+).
+Always use `uv` (Python 3.15+).
 
 ```bash
 uv sync --all-extras                     # env incl. GPU packages
@@ -115,7 +115,7 @@ Dependencies point downward only:
 - **No unnecessary wrappers or single-use helpers:** write direct NumPy/CuPy/SciPy code rather than wrapping trivial expressions or single call sites in pass-through functions. Extract a helper only to eliminate real duplication, enforce a shared invariant (`SignalInput`, `require_int`, `_dispersion`), or isolate a compiled kernel.
 - **No speculative abstractions or dead shims:** never add base classes, factories, registries or flags "for future use" when one concrete path exists. Delete dead code, unused aliases and obsolete compatibility shims outright rather than commenting them out.
 - **Flat, pure, explicit flow:** validate inputs early with guard clauses and keep nesting shallow. Never mutate caller inputs (`samples`, `Signal`, arrays); avoid mutable module globals outside explicit, thread-safe caches for compiled kernels and device tables.
-- **Modern Python 3.12+ & comments:** use built-in generics (`list[...]`, `X | Y`), follow `ruff` (`E/F/I/UP/B/G`, 88-char lines), and comment *why* (sign conventions, numerical stability, edge cases), never *what* obvious lines do.
+- **Modern Python 3.15+ & comments:** use built-in generics (`list[...]`, `X | Y`), follow `ruff` (`E/F/I/UP/B/G/TID255`, 88-char lines), and comment *why* (sign conventions, numerical stability, edge cases), never *what* obvious lines do.
 
 ### Typing, docstrings, errors & logging
 

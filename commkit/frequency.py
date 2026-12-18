@@ -229,7 +229,7 @@ class PilotSlope(_Value):
         sps: int = 1,
         include_preamble: bool = True,
         snr_weighted: bool = True,
-    ) -> "PilotSlope":
+    ) -> PilotSlope:
         """The pilots of a ``SingleCarrierFrame``.
 
         Parameters
@@ -341,7 +341,7 @@ class FrequencyOffsetEstimate(_Record):
     weights: ArrayType
     sampling_rate: float
 
-    def combined(self) -> "FrequencyOffsetEstimate":
+    def combined(self) -> FrequencyOffsetEstimate:
         """One estimate for all channels: the weighted mean over channels.
 
         For channels that share one laser (polarization diversity).  The
@@ -447,7 +447,7 @@ class BlockwiseFrequencyEstimate(FrequencyOffsetEstimate):
     block_values: ArrayType
     num_samples: int
 
-    def combined(self) -> "BlockwiseFrequencyEstimate":
+    def combined(self) -> BlockwiseFrequencyEstimate:
         """One estimate for all channels: the weighted mean over channels,
         of the value and of each block (``(B,)``).
         """

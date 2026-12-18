@@ -11,7 +11,7 @@ carry its precision, not the rate's digits.  Here, in the private layer,
 because ``coding`` sits below ``metrics``.
 """
 
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -67,7 +67,7 @@ class ErrorRate(float):
     unit: str
     label: str
 
-    def __new__(cls, errors: int, total: int, unit: str, label: str) -> "ErrorRate":
+    def __new__(cls, errors: int, total: int, unit: str, label: str) -> ErrorRate:
         out = super().__new__(cls, errors / total)
         out.errors, out.total, out.unit, out.label = (
             int(errors),
@@ -122,10 +122,10 @@ class ErrorRates(np.ndarray):
         unit: str,
         label: str,
         names: tuple[str, ...] | None = None,
-    ) -> "ErrorRates":
+    ) -> ErrorRates:
         e = np.array(errors, dtype=np.int64).reshape(-1)
         t = np.broadcast_to(np.asarray(total, dtype=np.int64), e.shape).copy()
-        out = (e / t).view(cls)
+        out = cast(ErrorRates, (e / t).view(cls))
         e.flags.writeable = t.flags.writeable = False
         out.errors, out.total, out.unit, out.label = e, t, unit, label
         out.names = (

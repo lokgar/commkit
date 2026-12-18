@@ -170,9 +170,9 @@ def _mb_pmf_cached(energies: bytes, nu: float) -> np.ndarray:
     e = np.frombuffer(energies, dtype=np.float64)
     log_p = -nu * e
     p: np.ndarray = np.exp(log_p - log_p.max())
-    p = p / p.sum()
-    p.setflags(write=False)
-    return p
+    p_norm: np.ndarray = p / p.sum()
+    p_norm.setflags(write=False)
+    return p_norm
 
 
 def _mb_pmf(energies: np.ndarray, nu: float) -> np.ndarray:

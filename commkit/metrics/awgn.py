@@ -142,7 +142,8 @@ def _interval_probabilities(levels: np.ndarray, sigma: np.ndarray) -> np.ndarray
 
 
 def _n0(geom: _Geometry, esn0: np.ndarray) -> np.ndarray:
-    return geom.c.power() / 10 ** (esn0 / 10)
+    res: np.ndarray = geom.c.power() / 10 ** (esn0 / 10)
+    return res
 
 
 def _exact_rates(geom: _Geometry, esn0: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

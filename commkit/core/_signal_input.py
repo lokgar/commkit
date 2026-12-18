@@ -453,7 +453,7 @@ def _same_value(a: Any, b: Any) -> bool:
         return type(a) is type(b) and bool(a == b)
     try:
         return bool(np.isclose(float(a), float(b), rtol=_PROPERTY_RTOL, atol=0.0))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return bool(a == b)
 
 

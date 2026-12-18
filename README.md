@@ -5,7 +5,7 @@
 <p align="center">Digital communications research kit for Python with CUDA acceleration.</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/python-3.12%2B-blue" alt="Python 3.12+">
+  <img src="https://img.shields.io/badge/python-3.15%2B-blue" alt="Python 3.15+">
   <img src="https://img.shields.io/badge/backend-NumPy%20%7C%20CuPy-orange" alt="Backends">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
   <img src="https://img.shields.io/badge/CUDA-13.x-76B900?logo=nvidia" alt="CUDA">
@@ -29,20 +29,32 @@ import commkit as ck
 from commkit import RRC, Constellation
 from commkit.recovery import BPS, CycleSlip
 
-tx = ck.generate(Constellation.qam(16), num_symbols=2**16, symbol_rate=32e9,
-                 sps=2, pulse=RRC(rolloff=0.1), rng=1, device="gpu")
+tx = ck.generate(
+    Constellation.qam(16),
+    num_symbols=2**16,
+    symbol_rate=32e9,
+    sps=2,
+    pulse=RRC(rolloff=0.1),
+    rng=1,
+    device="gpu",
+)
 rx = ck.impairments.apply_phase_noise(tx, linewidth=100e3, rng=2)
-rx = ck.impairments.apply_awgn(rx, esn0_db=18, rng=3)   # on the GPU, like tx
-rx = ck.filtering.matched_filter(rx)                     # pulse from rx
+rx = ck.impairments.apply_awgn(rx, esn0_db=18, rng=3)  # on the GPU, like tx
+rx = ck.filtering.matched_filter(rx)  # pulse from rx
 
 cpr = BPS(test_phases=64, cycle_slip=CycleSlip(history=100))
 res = ck.equalization.lms(
-    rx, num_taps=21, step_size=1e-3,
-    training_symbols=rx.reference.symbols[..., :2000], cpr=cpr,
+    rx,
+    num_taps=21,
+    step_size=1e-3,
+    training_symbols=rx.reference.symbols[..., :2000],
+    cpr=cpr,
 )
-y = res.signal                    # 1-SPS Signal, reference aligned
-print(f"EVM {ck.metrics.evm(y, num_skip_symbols=2000):.1f} %, "
-      f"BER {ck.metrics.ber(y, num_skip_symbols=2000):.1e}")
+y = res.signal  # 1-SPS Signal, reference aligned
+print(
+    f"EVM {ck.metrics.evm(y, num_skip_symbols=2000):.1f} %, "
+    f"BER {ck.metrics.ber(y, num_skip_symbols=2000):.1e}"
+)
 # EVM 12.7 %, BER 2.0e-04 (on the CPU; the GPU draws other noise)
 
 # The next record continues from the converged taps and CPR state.
@@ -64,12 +76,23 @@ print(response.frequencies, response.response, response.group_delay)
 
 ck.plotting.apply_default_theme()  # dark=False for dark text on white
 _, ax = ck.plotting.plot_filter_response(
-    short, sampling_rate=1e6, quantity="magnitude", label="21 taps",
-    relative=True, annotations=True,
+    short,
+    sampling_rate=1e6,
+    quantity="magnitude",
+    label="21 taps",
+    relative=True,
+    annotations=True,
 )
 ck.plotting.plot_filter_response(
-    long, sampling_rate=1e6, quantity="magnitude", ax=ax,
-    label="101 taps", legend=True, relative=True, annotations=True, show=True,
+    long,
+    sampling_rate=1e6,
+    quantity="magnitude",
+    ax=ax,
+    label="101 taps",
+    legend=True,
+    relative=True,
+    annotations=True,
+    show=True,
 )
 ```
 
@@ -135,7 +158,7 @@ Importing `commkit` has no side effects: it configures no logging, Matplotlib or
 
 ## Installation
 
-**Requires Python 3.12+.**
+**Requires Python 3.15+.**
 
 ```bash
 pip install commkit                 # CPU

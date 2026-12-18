@@ -83,7 +83,7 @@ class PilotInterpolation(_Value):
     @classmethod
     def from_frame(
         cls, frame: Any, *, include_preamble: bool = True, **options: Any
-    ) -> "PilotInterpolation":
+    ) -> PilotInterpolation:
         """The pilots of a ``SingleCarrierFrame``, for its symbols at one
         sample per symbol.
 

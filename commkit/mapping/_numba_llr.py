@@ -160,7 +160,7 @@ def llr_kernel(
     n = x_re.shape[0]
     M = c_re.shape[0]
     k = idx.shape[1]
-    for t in numba.prange((n + _LLR_TASK - 1) // _LLR_TASK):  # type: ignore[attr-defined,no-untyped-call]
+    for t in numba.prange((n + _LLR_TASK - 1) // _LLR_TASK):
         metric = np.empty(M, dtype=np.float32)
         e = np.empty(M, dtype=np.float32)
         for i in range(t * _LLR_TASK, min(n, (t + 1) * _LLR_TASK)):
@@ -210,7 +210,7 @@ def llr_separable_kernel(
 ) -> None:
     """LLRs from the metrics of the levels of each axis."""
     n = x_re.shape[0]
-    for t in numba.prange((n + _LLR_TASK - 1) // _LLR_TASK):  # type: ignore[attr-defined,no-untyped-call]
+    for t in numba.prange((n + _LLR_TASK - 1) // _LLR_TASK):
         m_re = np.empty(lev_re.shape[0], dtype=np.float32)
         e_re = np.empty(lev_re.shape[0], dtype=np.float32)
         m_im = np.empty(lev_im.shape[0], dtype=np.float32)
@@ -291,7 +291,7 @@ def llr_separable_maxlog_kernel(
 ) -> None:
     """Closed-form max-log LLRs of a uniform separable constellation."""
     n = x_re.shape[0]
-    for t in numba.prange((n + _LLR_TASK - 1) // _LLR_TASK):  # type: ignore[attr-defined,no-untyped-call]
+    for t in numba.prange((n + _LLR_TASK - 1) // _LLR_TASK):
         for i in range(t * _LLR_TASK, min(n, (t + 1) * _LLR_TASK)):
             axis_maxlog(x_re[i], lev_re, lab_re, lo_re, hi_re, pos_re, inv_s2, out, i)
             axis_maxlog(x_im[i], lev_im, lab_im, lo_im, hi_im, pos_im, inv_s2, out, i)

@@ -149,7 +149,7 @@ class Constellation:
     # -- factories -----------------------------------------------------------
 
     @classmethod
-    def qam(cls, order: int) -> "Constellation":
+    def qam(cls, order: int) -> Constellation:
         """Gray-labeled M-QAM at unit average power.
 
         Square QAM for even ``k = log2(M)``, rectangular 8-QAM, and cross QAM
@@ -158,12 +158,12 @@ class Constellation:
         return _named("qam", order, False)
 
     @classmethod
-    def psk(cls, order: int) -> "Constellation":
+    def psk(cls, order: int) -> Constellation:
         """Gray-labeled M-PSK on the unit circle."""
         return _named("psk", order, False)
 
     @classmethod
-    def pam(cls, order: int, *, unipolar: bool = False) -> "Constellation":
+    def pam(cls, order: int, *, unipolar: bool = False) -> Constellation:
         """Gray-labeled M-PAM (real) at unit average power.
 
         ``unipolar=True`` gives non-negative levels, which is M-ASK as used in
@@ -179,7 +179,7 @@ class Constellation:
 
     def shaped(
         self, *, nu: float | None = None, entropy: float | None = None
-    ) -> "Constellation":
+    ) -> Constellation:
         r"""Return a copy with a Maxwell-Boltzmann prior, rescaled to unit power.
 
         ``P(s) ∝ exp(-nu |s'|^2)``, where ``s'`` are the points scaled to a

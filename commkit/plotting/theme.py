@@ -61,7 +61,7 @@ def _pick_font_family() -> str | None:
                 if path not in known:
                     try:
                         fm.fontManager.addfont(path)
-                    except (OSError, RuntimeError, ValueError):
+                    except OSError, RuntimeError, ValueError:
                         continue  # an unreadable or non-font file in a font directory
         for family in _FONT_CANDIDATES:
             if _family_installed(family):

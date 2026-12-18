@@ -24,7 +24,7 @@ jobs:
           enable-cache: true
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install 3.15
 
       - name: Sync environment
         run: uv sync
@@ -53,7 +53,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
 
       - name: Every committed notebook is stripped
-        run: uvx nbstripout@0.9.1 --verify --extra-keys "metadata.kernelspec metadata.language_info.version" $(git ls-files '*.ipynb')
+        run: uvx nbstripout@0.9.2 --verify --extra-keys "metadata.kernelspec metadata.language_info.version" $(git ls-files '*.ipynb')
 
   test:
     name: Test (Python ${{ matrix.python-version }} | ${{ matrix.resolution }})
@@ -61,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13", "3.14"]
+        python-version: ["3.15"]
         resolution: ["locked", "lowest-direct"]
     
     steps:
@@ -103,7 +103,7 @@ jobs:
           enable-cache: true
 
       - name: Set up Python
-        run: uv python install 3.12
+        run: uv python install 3.15
 
       - name: Sync environment
         run: uv sync
