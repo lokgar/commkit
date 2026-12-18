@@ -37,9 +37,9 @@ from .._array import (
 )
 from .._bits import pack_bits, unpack_bits
 from ..backend import ArrayType, _device_tables, dispatch
-from ._demap import _llr, _llr_separable, _llr_separable_gpu
+from ._demap import _llr, _llr_separable, _llr_separable_gpu, _log_prior
 from ._lattice import Axis, find_separable_axes, find_square_grid
-from .gray import _gray_points, _nearest_index
+from .gray import _biased_nearest_index, _gray_points, _nearest_index
 from .shaping import (
     _constellation_power,
     _entropy_bits,
@@ -308,17 +308,89 @@ class Constellation:
         (points,) = _device_tables(self, "map", xp, lambda: (self._points_by_label,))
         return points[label]
 
-    def demap(self, symbols: ArrayType) -> ArrayType:
-        """Hard decisions: bits of the nearest point, on the symbols' device.
+    def demap(self, symbols: ArrayType, *, noise_var: float | None = None) -> ArrayType:
+        """Hard decisions: bits of the most probable point, on the symbols' device.
 
-        ``symbols`` is ``(..., N)``; returns ``int8`` bits, ``(..., N * k)``.  Symbols are compared with ``points`` as they are, so
-        they must be on the constellation's scale.
+        ``symbols`` is ``(..., N)``; returns ``int8`` bits, ``(..., N * k)``.
+        Symbols are compared with ``points`` as they are, so they must be on
+        the constellation's scale.  Without ``noise_var`` the decision is
+        the nearest point (maximum likelihood).  With it, the maximum a
+        posteriori point under ``pmf``: the minimum of ``|r - s|² - σ² log
+        P(s)`` for complex symbols and of ``|r - s|² - 2σ² log P(s)`` for
+        real ones (the noise conventions of :meth:`llr`), the nearest point
+        again for a uniform constellation.
         """
         symbols, xp, _ = dispatch(symbols)
-        idx = self._nearest(symbols.reshape(-1))
+        if noise_var is not None:
+            require_finite(noise_var, "Constellation.demap(): noise_var", low=0.0)
+        idx = self._decide(symbols.reshape(-1), noise_var)
         (labels,) = _device_tables(self, "labels", xp, lambda: (self.bit_labels,))
         bits = labels[idx]
         return bits.reshape(*symbols.shape[:-1], -1)
+
+    def _decide(self, symbols: ArrayType, noise_var: float | None) -> ArrayType:
+        """Index of the decided point for each symbol: the nearest one, or
+        the MAP one under ``pmf`` with a (validated) ``noise_var``.
+
+        The hard decision behind :meth:`demap` and ``metrics.ser``; int64,
+        ``(N,)`` for ``(N,)`` symbols, on their device.
+        """
+        if noise_var is None or self.pmf is None:
+            return self._nearest(symbols)
+        return self._most_probable(symbols, noise_var)
+
+    def _most_probable(self, symbols: ArrayType, noise_var: float) -> ArrayType:
+        """Index of the MAP point for each symbol (see :meth:`demap`).
+
+        int64, ``(N,)`` for ``(N,)`` symbols, on their device.  Computed in
+        the symbols' precision.
+        """
+        x, xp, _ = dispatch(symbols)
+        real = np.float64 if x.dtype in (np.complex128, np.float64) else np.float32
+        s2 = noise_var if x.dtype.kind == "c" else 2.0 * noise_var
+        axes, grid = self._axes, self._square_grid
+        if axes is not None and grid is not None and x.dtype.kind == "c":
+            # The prior factors per axis and so does the metric: each axis
+            # decides among its own levels, O(N sqrt(M)) instead of O(N M).
+            re_lev, re_logp, im_lev, im_logp = _device_tables(
+                self,
+                f"map_axes_{real.__name__}",
+                xp,
+                lambda: tuple(
+                    a
+                    for axis in axes
+                    for a in (
+                        axis.levels.astype(real),
+                        _log_prior(axis.pmf, axis.levels.size).astype(real),
+                    )
+                ),
+            )
+            i = _biased_nearest_index(x.real, re_lev, s2 * re_logp)
+            q = _biased_nearest_index(x.imag, im_lev, s2 * im_logp)
+            _, _, side, lut = grid
+            (lut_dev,) = _device_tables(self, "grid", xp, lambda: (lut,))
+            return lut_dev[i * side + q]
+        (log_prior,) = _device_tables(
+            self,
+            f"log_prior_{real.__name__}",
+            xp,
+            lambda: (_log_prior(self.pmf, self.order).astype(real),),
+        )
+        return _biased_nearest_index(x, self._points_for(x, xp), s2 * log_prior)
+
+    def _points_for(self, x: ArrayType, xp: Any) -> ArrayType:
+        """``points`` on ``x``'s device, in its precision: as stored for
+        double input, in the storage dtype otherwise (cached)."""
+        if x.dtype in (np.complex128, np.float64):
+            (points,) = _device_tables(self, "points_f64", xp, lambda: (self.points,))
+        else:
+            (points,) = _device_tables(
+                self,
+                "points",
+                xp,
+                lambda: (self.points.astype(self._storage_dtype()),),
+            )
+        return points
 
     def llr(
         self, symbols: ArrayType, *, noise_var: float, method: str = "maxlog"
@@ -354,18 +426,7 @@ class Constellation:
         x, xp, _ = dispatch(symbols)
         grid = self._square_grid
         if grid is None:
-            if x.dtype in (np.complex128, np.float64):
-                (points,) = _device_tables(
-                    self, "points_f64", xp, lambda: (self.points,)
-                )
-            else:
-                (points,) = _device_tables(
-                    self,
-                    "points",
-                    xp,
-                    lambda: (self.points.astype(self._storage_dtype()),),
-                )
-            return _nearest_index(x, points)
+            return _nearest_index(x, self._points_for(x, xp))
         # Square lattice: the nearest point is found per axis, O(N) with no
         # (N, M) distance matrix.
         lev_min, step, side, lut = grid

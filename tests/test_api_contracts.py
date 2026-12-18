@@ -876,6 +876,7 @@ ROWS: list[Row] = [
     Row("commkit.plotting.coding.plot_llr_distribution", PLOT, data=2),
     Row("commkit.plotting.coding.plot_parity_check", PLOT),
     Row("commkit.plotting.constellation.plot_constellation", PLOT),
+    Row("commkit.plotting.constellation.plot_decision_regions", PLOT),
     Row("commkit.plotting.constellation.plot_ideal_constellation", PLOT),
     Row("commkit.plotting.equalizer.plot_equalizer_result", PLOT),
     Row("commkit.plotting.equalizer.plot_channel_correction", PLOT),

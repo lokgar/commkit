@@ -2,19 +2,23 @@
 
 :func:`plot_constellation` draws the density of received samples (a smoothed
 2-D histogram); :func:`plot_ideal_constellation` draws the points of a
-:class:`Constellation` with their bit labels.
+:class:`Constellation` with their bit labels; :func:`plot_decision_regions`
+draws the regions of its hard decisions, nearest-point or MAP.
 """
 
 from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.colors import ListedColormap
 
+from .._array import require_int
+from .._bits import pack_bits
 from ..backend import ArrayType, _to_host, dispatch, to_device
 from ..core._signal_input import SignalInput, require_value
 from ..core.signal import Signal
 from ..logger import logger
-from ..mapping import Constellation
+from ..mapping import Constellation, demap_symbols
 from ..math import _blind_gain, _data_aided_gain, rms
 from ..smoothing import smooth_density_2d
 from .theme import (
@@ -25,10 +29,11 @@ from .theme import (
     _foreground,
     _line_width,
     _marker_area,
+    _reference_line,
     _square_figsize,
 )
 
-__all__ = ["plot_constellation", "plot_ideal_constellation"]
+__all__ = ["plot_constellation", "plot_decision_regions", "plot_ideal_constellation"]
 
 
 def plot_ideal_constellation(
@@ -101,7 +106,7 @@ def plot_ideal_constellation(
             linewidths=_line_width(0.25),
             zorder=10,
         )
-        plt.colorbar(sc, ax=ax, label="P(sₘ)")
+        plt.colorbar(sc, ax=ax, label="$P(s_m)$")
     else:
         ax.scatter(real, imag, s=_marker_area(10 / 6), zorder=10)
         for point, bits in zip(const, constellation.bit_labels, strict=True):
@@ -146,6 +151,157 @@ def plot_ideal_constellation(
         )
         ax.add_artist(circle)
 
+    return _finish((fig, ax), show, xlim=xlim, ylim=ylim)
+
+
+def plot_decision_regions(
+    constellation: Any,
+    *,
+    noise_var: float | None = None,
+    esn0_db: float | None = None,
+    resolution: int = 500,
+    ax: Any | None = None,
+    title: str | None = None,
+    size: float | None = None,
+    xlim: tuple[float, float] | None = None,
+    ylim: tuple[float, float] | None = None,
+    show: bool = False,
+) -> tuple[Any, Any] | None:
+    """Plot the decision regions of a constellation's hard decisions.
+
+    Every point of a grid over the plane is decided by
+    :func:`~commkit.mapping.demap_symbols`: by the nearest point without a
+    noise level, by the maximum a posteriori point under the
+    constellation's ``pmf`` with ``noise_var`` or ``esn0_db``.  The regions'
+    boundaries are drawn over the points.  For a shaped constellation each
+    region is filled by its point's probability, and with a noise level the
+    nearest-point boundaries are drawn as reference lines: the MAP regions
+    of the probable points are wider by an amount that grows with the
+    noise.  A real constellation's regions are intervals of the in-phase
+    axis.
+
+    Parameters
+    ----------
+    constellation : Constellation
+        The constellation, e.g. ``Constellation.qam(64).shaped(entropy=5)``.
+    noise_var : float, optional
+        Noise variance on the constellation's scale, as for
+        :func:`~commkit.mapping.demap_symbols`: draws the MAP regions.
+    esn0_db : float, optional
+        Es/N0 in dB, instead of ``noise_var``: draws the MAP regions.
+    resolution : int, default 500
+        Grid points per axis.
+    ax : matplotlib.axes.Axes, optional
+        Axes to draw on; ``None`` creates a figure.
+    title : str, optional
+        Title of the figure; defaults to the constellation and the rule.
+    size : float, optional
+        Side of the square figure in inches; defaults to the theme's square
+        panel size.
+    xlim, ylim : tuple of float, optional
+        Axis limits; ``None`` shows the points with a margin of half the
+        largest coordinate's distance to the next point.
+    show : bool, default False
+        Call ``plt.show()`` and return ``None``.
+
+    Returns
+    -------
+    (fig, ax) or None
+        The figure and its axes; ``None`` with ``show=True``, which shows
+        the figure instead.
+
+    Raises
+    ------
+    ValueError
+        With both ``noise_var`` and ``esn0_db``, or a ``resolution`` below 2.
+    """
+    function_name = "plot_decision_regions()"
+    require_value(constellation, "constellation", function_name, kind=Constellation)
+    resolution = require_int(resolution, f"{function_name}: resolution", low=2)
+    rule = noise_var is not None or esn0_db is not None
+    if noise_var is not None and esn0_db is not None:
+        raise ValueError(f"{function_name}: give one of noise_var and esn0_db.")
+    logger.debug("Plotting decision regions of %r.", constellation)
+
+    if ax is None:
+        figsize = (size, size) if size is not None else _square_figsize()
+        fig, ax = plt.subplots(figsize=figsize)
+    else:
+        fig = ax.figure
+
+    points = np.asarray(constellation.points).astype(np.complex128)
+    coords = np.concatenate([points.real, points.imag])
+    spread = np.ptp(coords) / max(np.sqrt(constellation.order) - 1, 1)
+    limit = float(np.max(np.abs(coords))) + spread / 2
+    axis = np.linspace(-limit, limit, resolution)
+    grid = axis[np.newaxis, :] + 1j * axis[:, np.newaxis]  # rows: Q, columns: I
+    samples = grid.astype(np.complex64)
+    if not constellation.is_complex:
+        samples = samples.real
+
+    def regions(**noise: Any) -> np.ndarray:
+        """Packed label of the decided point at every grid point."""
+        bits = demap_symbols(samples.ravel(), constellation=constellation, **noise)
+        labels = pack_bits(bits.reshape(-1, constellation.bits_per_symbol))
+        return np.asarray(labels).reshape(grid.shape)
+
+    decided = regions(noise_var=noise_var, esn0_db=esn0_db)
+    pmf = constellation.pmf
+    if pmf is not None:
+        prior_by_label = np.empty(constellation.order)
+        prior_by_label[pack_bits(constellation.bit_labels)] = pmf
+        # The colormap's middle only: its ends are the theme's foreground and
+        # background, which would hide the boundaries and points drawn on
+        # the most and least probable regions.
+        cmap = plt.get_cmap(plt.rcParams["image.cmap"])
+        middle = ListedColormap(cmap(np.linspace(0.15, 0.85, 256)))
+        mesh = ax.pcolormesh(axis, axis, prior_by_label[decided], cmap=middle, zorder=0)
+        plt.colorbar(mesh, ax=ax, label="$P(s_m)$")
+
+    def boundaries(labels: np.ndarray, **line: Any) -> None:
+        # One contour per region: the regions are convex cells, so each
+        # boundary is a clean line, drawn once from each side.
+        for label in np.unique(labels):
+            ax.contour(
+                axis, axis, (labels == label).astype(float), levels=[0.5], **line
+            )
+
+    boundaries(decided, colors=[_foreground()], linewidths=_line_width(0.75))
+    if rule and pmf is not None:
+        reference = _reference_line()
+        boundaries(
+            regions(),
+            colors=[reference["color"]],
+            linestyles=[reference["linestyle"]],
+            linewidths=reference["linewidth"],
+        )
+        ax.plot([], [], color=_foreground(), linewidth=_line_width(0.75), label="MAP")
+        ax.plot([], [], **reference, label="nearest point")
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.14), ncols=2)
+    ax.scatter(
+        points.real,
+        points.imag,
+        s=_marker_area(10 / 6),
+        color=_foreground(),
+        edgecolors=_background(),
+        linewidths=_line_width(0.5),
+        zorder=10,
+    )
+
+    if title is None:
+        if esn0_db is not None:
+            title = f"MAP regions, Es/N0 = {esn0_db:g} dB"
+        elif noise_var is not None:
+            title = f"MAP regions, σ² = {noise_var:g}"
+        else:
+            title = "Nearest-point regions"
+    ax.set_title(title)
+    ax.set_xlabel("In-Phase (I)")
+    ax.set_ylabel("Quadrature (Q)")
+    ax.grid(False)
+    ax.set_xlim(-limit, limit)
+    ax.set_ylim(-limit, limit)
+    ax.set_aspect("equal")
     return _finish((fig, ax), show, xlim=xlim, ylim=ylim)
 
 

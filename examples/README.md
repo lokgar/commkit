@@ -28,7 +28,7 @@ The notebooks run on the GPU when CuPy works and on the CPU otherwise. They are 
 | --- | --- | --- |
 | 06 | [AWGN and performance metrics](06-awgn-and-performance-metrics.ipynb) | Es/N0 at any oversampling, Es/N0, SNR and noise variance for real and complex samples, SNR and EVM, BER against theory, LLRs and their consistency, GMI and MI against capacity |
 | 07 | [Channel coding](07-channel-coding.ipynb) | `encode` / `decode`, coded `generate`, post-FEC BER and FER, hard and soft decoding, error-rate curves and the decoding outcome, Reed-Solomon, LDPC, NGMI as a threshold, EXIT charts, polar, convolutional and turbo codes against Eb/N0, block length |
-| 08 | [Probabilistic shaping and coded modulation](08-probabilistic-shaping-and-coded-modulation.ipynb) | the CCDM, shaped `generate`, probabilistic amplitude shaping with LDPC, the shaping gain at the decoder |
+| 08 | [Probabilistic shaping and coded modulation](08-probabilistic-shaping-and-coded-modulation.ipynb) | the CCDM, shaped `generate`, probabilistic amplitude shaping with LDPC, the shaping gain at the decoder, MAP decision regions |
 | 09 | [Laser phase noise](09-laser-phase-noise.ipynb) | the Wiener model, the Lorentzian line, `Δν·T`, a shared LO, flicker noise and the FM-noise PSD |
 | 10 | [Front-end impairments](10-front-end-impairments.ipynb) | IQ imbalance in the constellation and the eye, and its correction, IQ skew across the band, DC offsets, electrical bandwidth, carrier frequency offset, ADC quantization and loading, sampling jitter and ENOB |
 

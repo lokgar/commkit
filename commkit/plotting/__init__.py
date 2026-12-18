@@ -39,7 +39,11 @@ lazy from .coding import (
     plot_llr_distribution,
     plot_parity_check,
 )
-lazy from .constellation import plot_constellation, plot_ideal_constellation
+lazy from .constellation import (
+    plot_constellation,
+    plot_decision_regions,
+    plot_ideal_constellation,
+)
 lazy from .equalizer import plot_channel_correction, plot_equalizer_result
 lazy from .eye import plot_eye_diagram
 lazy from .filter_response import plot_filter_response
@@ -59,6 +63,7 @@ __all__ = [
     "plot_carrier_phase_trajectory",
     "plot_channel_correction",
     "plot_constellation",
+    "plot_decision_regions",
     "plot_equalizer_result",
     "plot_error_rate",
     "plot_exit_chart",

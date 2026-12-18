@@ -191,14 +191,39 @@ def _nearest_index(
     """
     x, xp, _ = dispatch(x)
     constellation = xp.asarray(constellation)
+    if (
+        xp is not np
+        and x.dtype in (np.complex64, np.float32)
+        and constellation.size <= 1024
+    ):
+        return _nearest_index_kernel(x, constellation, xp)
+    return _biased_nearest_index(x, constellation, None, chunk)
+
+
+def _biased_nearest_index(
+    x: ArrayType, points: ArrayType, bias: ArrayType | None, chunk: int = 4096
+) -> ArrayType:
+    """Index of the point minimising ``|x - c|² - bias``, ``(N,)`` int64.
+
+    The chunked search behind every decision that has no compiled path:
+    with ``bias = σ² log P(c)`` the minimum is the most probable point
+    given ``x`` (a ``-inf`` bias, from a zero prior, never wins), and
+    without a bias the nearest point (by ``|x - c|``, as it always was).
+    ``x`` is flat, ``(N,)``; ``points`` and ``bias`` are ``(M,)`` on its
+    device, in its precision.  Chunking over ``N`` bounds the ``(chunk,
+    M)`` metric's memory; on the GPU the chunks hold ``_GPU_CHUNK_ELEMENTS``
+    metrics, so a long record is not hundreds of small launches.  Ties go
+    to the lower index.
+    """
+    x, xp, _ = dispatch(x)
     if xp is not np:
-        if x.dtype in (np.complex64, np.float32) and constellation.size <= 1024:
-            return _nearest_index_kernel(x, constellation, xp)
-        chunk = max(chunk, _GPU_CHUNK_ELEMENTS // constellation.size)
+        chunk = max(chunk, _GPU_CHUNK_ELEMENTS // points.size)
     indices = xp.empty(len(x), dtype=xp.int64)
     for n0 in range(0, len(x), chunk):
         n1 = min(n0 + chunk, len(x))
-        d = xp.abs(x[n0:n1, xp.newaxis] - constellation[xp.newaxis, :])
+        d = xp.abs(x[n0:n1, xp.newaxis] - points[xp.newaxis, :])
+        if bias is not None:
+            d = d**2 - bias[xp.newaxis, :]
         indices[n0:n1] = xp.argmin(d, axis=1)
     return indices
 

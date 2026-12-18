@@ -20,7 +20,8 @@ from ..backend import ArrayType, dispatch, to_device
 from ..core._signal_input import SignalInput
 from ..core.signal import Reference, Signal
 from ..logger import logger
-from ..mapping import Constellation
+from ..mapping import Constellation, demap_symbols
+from ..mapping._demap import _noise_variance
 from ._common import (
     _decoded,
     _paired,
@@ -60,6 +61,8 @@ def ber(
     *,
     constellation: Constellation | None = None,
     num_skip_symbols: int = 0,
+    noise_var: float | None = None,
+    esn0_db: float | None = None,
 ) -> ErrorRate | ErrorRates:
     """Bit error rate.
 
@@ -68,8 +71,10 @@ def ber(
     bits : array_like, Signal or DecodeResult
         Received bits (0 and 1), ``(N_bits,)`` or ``(C, N_bits)``.  A Signal holds
         received *symbols* at one sample per symbol: they are hard-decided
-        against the constellation and compared with ``reference.bits``, the
-        bits on the air (the pre-FEC BER of a coded payload).  A
+        against the constellation, as by
+        :func:`~commkit.mapping.demap_symbols`, and compared with
+        ``reference.bits``, the bits on the air (the pre-FEC BER of a coded
+        payload).  A
         :class:`~commkit.coding.DecodeResult` gives the post-FEC BER: its
         bits against the reference's ``info_bits``.
     reference : array_like, Signal or Reference, optional
@@ -83,6 +88,13 @@ def ber(
     num_skip_symbols : int, default 0
         Leading symbols left out, ``k = constellation.bits_per_symbol`` bits
         each.
+    noise_var : float, optional
+        For a Signal: the variance of the noise in its symbols on the
+        constellation's scale, which makes the decisions MAP under the
+        constellation's ``pmf`` (as for
+        :func:`~commkit.mapping.demap_symbols`).
+    esn0_db : float, optional
+        For a Signal: Es/N0 in dB, instead of ``noise_var``.
 
     Returns
     -------
@@ -98,7 +110,9 @@ def ber(
     ------
     ValueError
         On a missing reference or constellation, a shape mismatch, an empty
-        selection, or a frame Signal or one not at one sample per symbol.
+        selection, a noise level for bits rather than a Signal, both
+        ``noise_var`` and ``esn0_db``, or a frame Signal or one not at one
+        sample per symbol.
     """
     name = "ber()"
     post = _decoded(bits, reference, name)
@@ -110,11 +124,17 @@ def ber(
         bits, reference, _ = post
     inp = SignalInput(bits, name)
     received = inp.symbols()
+    if (noise_var is not None or esn0_db is not None) and inp.signal is None:
+        raise ValueError(
+            f"{name}: noise_var and esn0_db decide symbols, so they need a Signal."
+        )
     if inp.signal is not None or num_skip_symbols:
         c = inp.constellation(constellation, required=True)
         k = c.bits_per_symbol
         if inp.signal is not None:
-            received = c.demap(received)
+            received = demap_symbols(
+                received, constellation=c, noise_var=noise_var, esn0_db=esn0_db
+            )
     rx, xp, _ = dispatch(received)
     rx, tx = _paired(rx, _reference(inp, reference, "bits", name), xp, name)
     if num_skip_symbols:
@@ -217,13 +237,18 @@ def ser(
     *,
     constellation: Constellation | None = None,
     num_skip_symbols: int = 0,
+    noise_var: float | None = None,
+    esn0_db: float | None = None,
 ) -> ErrorRate | ErrorRates:
-    """Symbol error rate of minimum-distance hard decisions.
+    """Symbol error rate of hard decisions, nearest-point or MAP.
 
-    The received and the reference symbols are both decided against the
-    constellation, so rounding in the reference does not count, but a
-    reference that is not on the constellation raises.  SER does not depend
-    on the bit labeling.
+    The received symbols are decided as by
+    :func:`~commkit.mapping.demap_symbols`: by the nearest point, or with
+    ``noise_var`` or ``esn0_db`` by the maximum a posteriori point under the
+    constellation's ``pmf``, which gives a shaped constellation its lowest
+    SER.  The reference symbols are decided by the nearest point, so
+    rounding in the reference does not count, but a reference that is not
+    on the constellation raises.  SER does not depend on the bit labeling.
 
     Parameters
     ----------
@@ -238,6 +263,11 @@ def ser(
         arrays.
     num_skip_symbols : int, default 0
         Leading symbols left out (for example equalizer training).
+    noise_var : float, optional
+        Variance of the noise in ``symbols`` on the constellation's scale,
+        as for :func:`~commkit.mapping.demap_symbols`: MAP decisions.
+    esn0_db : float, optional
+        Es/N0 in dB, instead of ``noise_var``: MAP decisions.
 
     Returns
     -------
@@ -251,7 +281,8 @@ def ser(
     ValueError
         On a missing reference or constellation, reference symbols that are
         not points of the constellation, a shape mismatch, an empty
-        selection, or a frame Signal or one not at one sample per symbol.
+        selection, both ``noise_var`` and ``esn0_db``, or a frame Signal or
+        one not at one sample per symbol.
     """
     name = "ser()"
     inp = SignalInput(symbols, name)
@@ -261,7 +292,10 @@ def ser(
     rx = _skip(rx, num_skip_symbols, name)
     tx = _skip(tx, num_skip_symbols, name)
 
-    dec_rx = c._nearest(rx.reshape(-1)).reshape(rx.shape)
+    nv = None
+    if noise_var is not None or esn0_db is not None:
+        nv = _noise_variance(noise_var, esn0_db, c, not xp.iscomplexobj(rx), name)
+    dec_rx = c._decide(rx.reshape(-1), nv).reshape(rx.shape)
     dec_tx = c._nearest(tx.reshape(-1)).reshape(tx.shape)
     _require_points(tx, c, xp, name, dec_tx)
     errors = to_device(xp.sum(dec_rx != dec_tx, axis=-1), "cpu")  # logged too

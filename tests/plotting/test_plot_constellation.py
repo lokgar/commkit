@@ -10,7 +10,11 @@ import pytest
 
 from commkit.core import Reference, Signal
 from commkit.mapping import Constellation
-from commkit.plotting import plot_constellation, plot_ideal_constellation
+from commkit.plotting import (
+    plot_constellation,
+    plot_decision_regions,
+    plot_ideal_constellation,
+)
 
 
 class TestPlotConstellation:
@@ -249,3 +253,58 @@ def test_constellation_has_no_grid(xp: Any) -> None:
         assert ax.get_ygridlines()[0].get_visible() is False
         _, ax = plot_ideal_constellation(Constellation.qam(16))
         assert ax.get_xgridlines()[0].get_visible() is False
+
+
+class TestPlotDecisionRegions:
+    """plot_decision_regions: nearest-point and MAP regions."""
+
+    def test_map_regions_sit_where_the_prior_moves_them(self) -> None:
+        """Along a row of the filled grid of shaped 16-QAM at σ² = 0.3, the
+        region of the more probable inner level ends at ``(a + b)/2 +
+        σ² log(P(a)/P(b)) / (2(b - a))`` (the MAP boundary), not at the
+        midpoint where the nearest-point region ends; within two grid
+        steps."""
+        from matplotlib.collections import QuadMesh
+
+        c = Constellation.qam(16).shaped(entropy=3.5)
+        axis = c._axes[0]
+        nv = 0.3
+        _, ax = plot_decision_regions(c, noise_var=nv, resolution=2001)
+        (mesh,) = [m for m in ax.collections if isinstance(m, QuadMesh)]
+        image = np.asarray(mesh.get_array()).reshape(2001, 2001)
+        x = np.linspace(*ax.get_xlim(), 2001)
+        row = image[np.argmin(np.abs(x - axis.levels[2]))]  # rows: Q
+        edges = (x[1:] + x[:-1])[np.flatnonzero(np.diff(row))] / 2
+        a, b, p = axis.levels[2], axis.levels[3], axis.pmf
+        theory = (a + b) / 2 + nv * np.log(p[2] / p[3]) / (2 * (b - a))
+        step = x[1] - x[0]
+        assert np.min(np.abs(edges - theory)) < 2 * step
+        assert np.min(np.abs(edges - (a + b) / 2)) > 20 * step
+        assert len(ax.get_legend().get_texts()) == 2
+
+    def test_uniform_constellation_has_no_fill(self) -> None:
+        """Without a prior the MAP regions are the nearest-point ones: no
+        fill, no reference boundaries, no legend."""
+        from matplotlib.collections import QuadMesh
+
+        _, ax = plot_decision_regions(Constellation.qam(16), esn0_db=8.0)
+        assert not [m for m in ax.collections if isinstance(m, QuadMesh)]
+        assert ax.get_legend() is None
+        assert ax.get_title() == "MAP regions, Es/N0 = 8 dB"
+
+    def test_real_and_psk_constellations(self) -> None:
+        fig, _ = plot_decision_regions(
+            Constellation.pam(4).shaped(entropy=1.6), esn0_db=6.0, resolution=64
+        )
+        assert fig is not None
+        _, ax = plot_decision_regions(Constellation.psk(8), resolution=64)
+        assert ax.get_title() == "Nearest-point regions"
+
+    def test_validation(self) -> None:
+        c = Constellation.qam(16).shaped(entropy=3.5)
+        with pytest.raises(TypeError, match="Constellation"):
+            plot_decision_regions("qam")
+        with pytest.raises(ValueError, match="one of noise_var and esn0_db"):
+            plot_decision_regions(c, noise_var=0.1, esn0_db=10.0)
+        with pytest.raises(ValueError, match="resolution"):
+            plot_decision_regions(c, resolution=1)

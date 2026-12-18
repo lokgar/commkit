@@ -7,9 +7,10 @@ import numpy as np
 import pytest
 
 from commkit import generate, metrics, multirate
+from commkit.backend import to_device
 from commkit.coding import LinearBlockCode, decode
 from commkit.impairments import apply_awgn
-from commkit.mapping import Constellation, map_bits
+from commkit.mapping import Constellation, demap_symbols, map_bits
 from tests.common import scoring, theory
 from tests.common.coding import coded_awgn
 
@@ -156,6 +157,53 @@ class TestSymbolErrorRate:
         """SER raises ValueError on shape mismatch."""
         with pytest.raises(ValueError, match="shape mismatch"):
             metrics.ser(xp.zeros(10), xp.zeros(11), constellation=Constellation.qam(4))
+
+
+class TestMapDecisions:
+    """ser and ber with a noise level decide as demap_symbols does: MAP
+    under the constellation's prior."""
+
+    SHAPED = Constellation.qam(64).shaped(entropy=5.0)
+
+    def _rx(self, xp: Any, constellation: Constellation = SHAPED) -> Any:
+        sig = generate(
+            constellation,
+            num_symbols=20000,
+            symbol_rate=1e9,
+            rng=1,
+            device="gpu" if xp is not np else "cpu",
+        )
+        return apply_awgn(sig, esn0_db=8.0, rng=2)
+
+    def test_counts_the_map_decisions(self, xp: Any) -> None:
+        """The SER and BER counted from the MAP bits of ``demap_symbols``
+        against the labels on the air, independently of the metrics' own
+        decisions; MAP below the nearest point (at 8 dB on PS-64-QAM by
+        about 7 % of the symbol errors, far beyond the paired difference's
+        binomial error)."""
+        rx = self._rx(xp)
+        k = self.SHAPED.bits_per_symbol
+        sent = to_device(rx.reference.bits, "cpu").reshape(-1, k)
+        bits = to_device(demap_symbols(rx, esn0_db=8.0), "cpu").reshape(-1, k)
+        assert metrics.ser(rx, esn0_db=8.0) == pytest.approx(
+            np.mean(np.any(bits != sent, axis=1))
+        )
+        assert metrics.ber(rx, esn0_db=8.0) == pytest.approx(np.mean(bits != sent))
+        nv = self.SHAPED.power() / 10**0.8
+        assert metrics.ser(rx, noise_var=nv) == metrics.ser(rx, esn0_db=8.0)
+        assert metrics.ser(rx, esn0_db=8.0) < 0.97 * metrics.ser(rx)
+
+    def test_uniform_prior_changes_nothing(self, xp: Any) -> None:
+        rx = self._rx(xp, Constellation.qam(16))
+        assert metrics.ser(rx, esn0_db=8.0).errors == metrics.ser(rx).errors
+        assert metrics.ber(rx, esn0_db=8.0).errors == metrics.ber(rx).errors
+
+    def test_validation(self, xp: Any) -> None:
+        rx = self._rx(xp)
+        with pytest.raises(ValueError, match="one of noise_var and esn0_db"):
+            metrics.ser(rx, noise_var=0.1, esn0_db=8.0)
+        with pytest.raises(ValueError, match="need a Signal"):
+            metrics.ber(rx.reference.bits, rx.reference.bits, esn0_db=8.0)
 
 
 class TestFrameErrorRate:
