@@ -58,7 +58,8 @@ def mlse(
     samples : array_like or Signal
         Received symbols at one sample per symbol, ``(N,)``, or ``(C, N)``
         detected channel by channel; real or complex.  A Signal must be at
-        one sample per symbol.
+        one sample per symbol and not a frame (take its payload with
+        :func:`~commkit.core.extract_payload`).
     channel_taps : array_like
         Channel response ``h_0 ... h_L`` at the symbol rate, causal (``h_0``
         acts on the current symbol), on the constellation's scale: ``(L + 1,)``
@@ -80,7 +81,7 @@ def mlse(
     ValueError
         If ``channel_taps`` is empty, not finite or of the wrong shape, the
         trellis would exceed ``2^16`` states or the constellation 256
-        points, or a Signal is not at one sample per symbol.
+        points, or a Signal is a frame or not at one sample per symbol.
 
     See Also
     --------
@@ -109,10 +110,7 @@ def mlse(
     name = "mlse()"
     inp = SignalInput(samples, name)
     c = inp.constellation(constellation, required=True)
-    sps = inp.sps(required=False)
-    if inp.signal is not None and sps is not None and sps != 1:
-        raise ValueError(f"{name}: needs one sample per symbol, got sps={sps}.")
-    x, xp, _ = dispatch(inp.samples)
+    x, xp, _ = dispatch(inp.symbols())
     x, was_1d = as_2d(x, name="samples")
     num_ch, n_sym = x.shape
     taps = np.atleast_2d(
