@@ -4,6 +4,30 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+Python 3.15 migration, PEP 810 explicit lazy imports across every package facade and optional backend, removal of the CuPy `resample_poly` precision workaround, and Python 3.13–3.15 language cleanups.
+
+### Changes that may need code updates
+
+- **Python 3.15+ required (`requires-python = ">=3.15"`).** Support for Python 3.12–3.14 is dropped and CI now targets Python 3.15.
+- **Minimum dependency floors raised** to current Python 3.15 releases: `numpy>=2.5.5`, `scipy>=1.18.1`, `matplotlib>=3.11.2`, `numba>=0.68.1`, and optional `cupy-cuda13x[ctk]>=14.3.0` (`jupyter>=1.1.1` for `[notebook]`; `mypy>=2.5.0`, `ruff>=0.17.8`, `pytest>=9.2.0`, `nbstripout>=0.9.2` in dev).
+
+### Added
+
+- **`copy.replace()` support** (`__replace__`) on `Signal` and `SingleCarrierFrame`, preserving field validation and payload block/length conflict resolution.
+
+### Performance
+
+- **PEP 810 explicit lazy imports across packages, kernels and backends:** subpackages, re-exports, Numba kernels, CUDA kernel factories, optional backends (`cupy`, `scipy.*`), and codec deserialization (`io.load_npz`) load on demand rather than at package import time. `bench_import_commkit` dropped from 167.9 ms median (257 modules) to **11.88 ms** (0.071x, 35 modules; in-process `import commkit` 0.15 ms and tested subpackages 0.34–0.40 ms with zero heavy dependencies loaded).
+
+### Fixed
+
+- **CuPy `resample_poly` float64 promotion workaround removed:** `commkit/multirate.py` now calls `cupyx.scipy.signal.resample_poly` directly on GPU input, relying on upstream `cupy-cuda13x>=14.3.0` preserving `float32`/`complex64`.
+
+### Development
+
+- Replaced PEP 562 `__getattr__`/`__dir__` facades across all 18 package `__init__.py` modules, eliminated all nine `_numba()` / `_numba_trellis()` getters, replaced `_KERNEL_FACTORIES` and linewidth method dicts with targeted `match` dispatch, updated `io.load_npz` to import only the stored code's module lazily, and enabled Ruff rule `TID255`.
+- Removed all 47 `from __future__ import annotations` directives under PEP 649/749 deferred annotation evaluation, converted 20 immutable lookup tables to `frozendict` (and `_HANDOVER` to `frozenset`), and simplified syndrome pattern unpacking in `coding/linear.py` via PEP 798.
+
 ## [3.14.1] - 2026-12-08
 
 Pilot-aided and pilot-only equalization across every adaptive equalizer, CUDA-graph pilot staging on the GPU, and a cleaner internal `equalization` layout.
