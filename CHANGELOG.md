@@ -4,6 +4,8 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+## [3.15.0] - 2026-12-18
+
 Python 3.15 migration, PEP 810 explicit lazy imports across every package facade and optional backend, removal of the CuPy `resample_poly` precision workaround, and Python 3.13–3.15 language cleanups.
 
 ### Changes that may need code updates
@@ -965,7 +967,8 @@ See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.1.0) 
 
 First release. See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.0.0).
 
-[Unreleased]: https://github.com/lokgar/commkit/compare/v3.14.1...HEAD
+[Unreleased]: https://github.com/lokgar/commkit/compare/v3.15.0...HEAD
+[3.15.0]: https://github.com/lokgar/commkit/compare/v3.14.1...v3.15.0
 [3.14.1]: https://github.com/lokgar/commkit/compare/v3.14.0...v3.14.1
 [3.14.0]: https://github.com/lokgar/commkit/compare/v3.13.0...v3.14.0
 [3.13.0]: https://github.com/lokgar/commkit/compare/v3.12.0...v3.13.0
