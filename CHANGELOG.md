@@ -4,6 +4,24 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+### Added
+
+- **MAP hard decisions:** `demap_symbols(..., noise_var=|esn0_db=)` and `Constellation.demap(..., noise_var=)` decide the maximum a posteriori point under the constellation's `pmf`, minimising `|r - s|² - σ² log P(s)` (`2σ²` for real symbols, the noise conventions of `compute_llr`). Without a noise level the decision is the nearest point, as before. Square QAM with a separable prior decides per axis (O(N√M)); other constellations search every point with the prior as a bias. On PS-64-QAM (H = 5) MAP makes 6 to 7 % fewer symbol errors than the nearest point from 6 to 16 dB.
+- **`ser` and `ber` count MAP decisions** with the same `noise_var=` or `esn0_db=` (`ber` for a Signal of symbols; with bit arrays a noise level raises). Without it they decide by the nearest point, as before.
+- **`plot_decision_regions(constellation, *, noise_var=None, esn0_db=None)`**: the regions of the nearest-point or MAP decisions, filled by each point's prior for a shaped constellation, with the nearest-point boundaries as reference lines under MAP.
+- Section 4 in notebook 08 (`08-probabilistic-shaping-and-coded-modulation.ipynb`): MAP decision regions and their symbol error rate.
+
+### Fixed
+
+- **`apply_photodetection` stays in the input's precision for a NumPy-scalar `received_power_dbm`** (`np.float64`, e.g. from `10 * np.log10(...)`): under NEP 50 it promoted the whole float32 record to float64 and cast the result back. The power is now validated as a finite number, so a NaN power raises.
+- **`plot_ideal_constellation` colorbar label** of a shaped constellation is mathtext `$P(s_m)$`: the subscript `ₘ` has no glyph in the default theme's font and rendered as a box.
+
+### Development
+
+- **Receiver-chain negative controls hold on every realisation.** Without carrier recovery the coded SISO and dual-polarisation chains passed or failed depending on the phase-noise path and the residual frequency offset (SER 0.04 to 0.76 over 16 seeds: the seed in the test broke the chain on the CPU but not on the Quadro T1000). The coded chain's laser is now 1 MHz, where the trained LMS's own phase tracking slips on every seed, and the dual-polarisation chain runs at 2 MHz over 80 000 symbols, where a phase-blind receiver's SER is at least 0.074 on every one of 100 000 simulated phase paths. Without BPS both assert failure of the positive test's own criteria instead of a catastrophic threshold.
+- `tests/test_examples.py` releases the test process's cached CuPy memory (pool and FFT plans) before each notebook, whose kernel is a process of its own: after the GPU suite on a 4 GB card the pool held 927 MiB of which 70 MiB was live, and the card's free memory rises from 2.1 to 2.8 GB.
+- Heterodyne detection on one diode tested against the phase-diversity receiver: the same Es/N0 for lossless combination, 3 dB lower through one port of a 50/50 coupler, as the single-ended receiver.
+
 ## [3.15.0] - 2026-12-18
 
 Python 3.15 migration, PEP 810 explicit lazy imports across every package facade and optional backend, removal of the CuPy `resample_poly` precision workaround, and Python 3.13–3.15 language cleanups.
