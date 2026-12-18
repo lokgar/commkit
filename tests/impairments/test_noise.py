@@ -717,11 +717,111 @@ class TestPhotodetection:
             {"dark_current": -1.0},
             {"thermal_noise_density": -1.0},
             {"saturation_current": 0.0},
+            {"avalanche_gain": 0.5},
+            {"ionization_ratio": -0.1},
+            {"ionization_ratio": 1.5},
         ):
             with pytest.raises(ValueError):
                 apply_photodetection(x, **kw, **bad)
         with pytest.raises(ValueError, match="zeros"):
             apply_photodetection(xp.zeros(64, xp.complex64), **kw)
+
+
+class TestAvalanchePhotodiode:
+    """apply_photodetection with avalanche gain: McIntyre excess noise
+    against the amplifier's thermal noise (Agrawal sec. 4.4).
+
+    R = 0.9 A/W, InGaAs-like ``k = 0.5``, ``i_n`` = 20 pA/sqrt(Hz) at 10 GS/s.
+    """
+
+    Q = TestCoherentDetection.Q
+    FS, R, K, I_N = 10e9, 0.9, 0.5, 20e-12
+
+    def _excess(self, m):
+        return self.K * m + (1 - self.K) * (2 - 1 / m)
+
+    def _detect(self, x, p_dbm, m, rng):
+        return apply_photodetection(
+            x, received_power_dbm=p_dbm, responsivity=self.R, avalanche_gain=m,
+            ionization_ratio=self.K, thermal_noise_density=self.I_N,
+            sampling_rate=self.FS, rng=rng,
+        )  # fmt: skip
+
+    def test_snr_and_optimum_gain(self, xp):
+        """A constant -24 dBm: the electrical SNR
+        ``(RP)² / (q F R P f_s + i_n² f_s / (2 M²))`` peaks at the root of
+        ``k M³ + (1 - k) M = i_n² / (q R P)``, M = 11.14, at 23.80 dB against
+        8.06 dB for a PIN diode.  Measured within 0.05 dB of it at 1, M/4,
+        the optimum and 4 M (the variance of 4·10^5 samples has a relative
+        standard error of sqrt(2/N): 0.01 dB; measured 0.02 dB), the optimum
+        the best of the three gains, and the mean the input's (the output is
+        referred back to the optical input).  Without the excess noise the
+        SNR would grow with the gain to the shot-noise limit, 4 M beating
+        the optimum."""
+        from scipy.optimize import brentq
+
+        p_dbm = -24.0
+        rp = self.R * 1e-3 * 10 ** (p_dbm / 10)
+        m_opt = brentq(
+            lambda m: self.K * m**3 + (1 - self.K) * m - self.I_N**2 / (self.Q * rp),
+            1.0, 1e3,
+        )  # fmt: skip
+        x = xp.ones(400_000, dtype=xp.complex64)
+        snr = {}
+        for m in (1.0, m_opt / 4, m_opt, 4 * m_opt):
+            y = self._detect(x, p_dbm, m, rng=1)
+            noise = self.Q * self._excess(m) * rp * self.FS
+            noise += self.I_N**2 * self.FS / (2 * m**2)
+            theory = 10 * np.log10(rp**2 / noise)
+            snr[m] = 10 * np.log10(float(xp.mean(y)) ** 2 / float(xp.var(y)))
+            assert abs(snr[m] - theory) < 0.05, (m, snr[m], theory)
+            assert float(xp.mean(y)) == pytest.approx(1.0, abs=2e-3)
+        assert m_opt == pytest.approx(11.14, abs=0.01)
+        assert max(snr, key=snr.__getitem__) == m_opt
+
+    def test_ook_sensitivity(self, xp):
+        """On-off keying (ones at twice the mean power) at the threshold
+        that equalizes the two error tails: BER = Q(Q),
+        ``Q = I_1 / (σ_1 + σ_0)``.  At BER 1e-3 (Q = 3.09) a PIN diode needs
+        -23.13 dBm and the APD -35.29 dBm at its best gain, M = 33.8: 12.2 dB
+        better.  Both measured within 15 % of 1e-3 over 10^6 bits (about
+        1000 errors, a standard error of 3 %; measured 1.065e-3 and
+        1.064e-3); the PIN diode at the APD's power fails (BER > 0.3)."""
+        rng = np.random.default_rng(3)
+        bits = rng.integers(0, 2, 1_000_000)
+        x = xp.asarray(np.sqrt(2.0 * bits).astype(np.complex64))
+        cases = ((-23.13, 1.0, 1e-3), (-35.29, 33.79, 1e-3), (-35.29, 1.0, None))
+        for p_dbm, m, expected in cases:
+            mean = 1e-3 * 10 ** (p_dbm / 10)
+            i_1 = 2 * self.R * mean
+            s_0 = self.I_N * np.sqrt(self.FS / 2) / m
+            s_1 = np.sqrt(self.Q * self._excess(m) * i_1 * self.FS + s_0**2)
+            threshold = s_0 * i_1 / (s_0 + s_1) / (self.R * mean)
+            y = to_numpy(self._detect(x, p_dbm, m, rng=2))
+            ber = np.mean((y > threshold) != bits)
+            if expected is None:
+                assert ber > 0.3, ber
+            else:
+                assert ber == pytest.approx(expected, rel=0.15), (p_dbm, ber)
+
+    def test_gain_multiplies_the_primary_current(self, xp, xpt):
+        """The dark current is multiplied with the photocurrent, so the
+        output's mean stays ``|x|² + I_d / (R k)`` whatever the gain, while
+        the saturation limits the multiplied current: at M = 10 a limit of
+        half ``M R P`` clips the output to 0.5 of the input; the excess
+        noise factor has no effect at unit gain."""
+        x = xp.ones(1024, dtype=xp.complex64)
+        kw = {"received_power_dbm": -20.0, "responsivity": 1.0,
+              "sampling_rate": self.FS, "shot_noise": False}  # fmt: skip
+        dark = apply_photodetection(x, avalanche_gain=10.0, dark_current=1e-6, **kw)
+        xpt.assert_allclose(dark, xp.full(1024, 1.1, dtype=xp.float32), rtol=1e-6)
+        clipped = apply_photodetection(
+            x, avalanche_gain=10.0, saturation_current=5e-5, **kw
+        )
+        xpt.assert_allclose(clipped, xp.full(1024, 0.5, dtype=xp.float32), rtol=1e-6)
+        kw.update(shot_noise=True, rng=4)
+        unity = apply_photodetection(x, ionization_ratio=0.9, **kw)
+        xpt.assert_array_equal(unity, apply_photodetection(x, **kw))
 
 
 class TestHeterodyneDetection:

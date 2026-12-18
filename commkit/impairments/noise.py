@@ -501,6 +501,8 @@ def apply_photodetection(
     *,
     received_power_dbm: float,
     responsivity: float = 1.0,
+    avalanche_gain: float = 1.0,
+    ionization_ratio: float = 0.0,
     thermal_noise_density: float = 0.0,
     dark_current: float = 0.0,
     saturation_current: float | None = None,
@@ -520,6 +522,16 @@ def apply_photodetection(
     the input's units by the same scale, so the output's mean is the input's
     mean power plus the dark current's equivalent.
 
+    An avalanche photodiode (``avalanche_gain`` ``M > 1``) multiplies the
+    primary current, ``M (R P + I_d)``, and its shot noise by ``M² F``,
+    with McIntyre's excess noise factor
+    ``F = k M + (1 - k)(2 - 1/M)`` for the ``ionization_ratio`` ``k``; the
+    thermal noise of the amplifier after it is not multiplied.  The output
+    is referred back to the optical input (divided by ``M R k``), so the
+    gain does not rescale the signal: it lowers the thermal noise relative
+    to it by ``M²`` at the cost of the excess shot noise, which makes an
+    optimum gain (see Notes).
+
     Parameters
     ----------
     samples : array_like or Signal
@@ -528,15 +540,27 @@ def apply_photodetection(
         Mean optical power the input stands for, in dBm, summed over the
         channels.
     responsivity : float, default 1.0
-        Photodiode responsivity ``R`` in A/W, positive.
+        Photodiode responsivity ``R`` in A/W, positive (the unity-gain
+        responsivity of an avalanche photodiode).
+    avalanche_gain : float, default 1.0
+        Mean avalanche multiplication ``M``, at least 1; 1 is a PIN
+        photodiode.
+    ionization_ratio : float, default 0.0
+        Ratio ``k`` of the hole to the electron ionization coefficient (for
+        electron-initiated multiplication), in ``[0, 1]``: about 0.02 for
+        silicon, 0.5 to 0.7 for InGaAs/InP and 1 for germanium.  0, the
+        default, is the least excess noise (``F → 2``); it has no effect at
+        ``M = 1``.
     thermal_noise_density : float, default 0.0
         Input-referred thermal noise current density ``i_n`` in
         A/sqrt(Hz) (one-sided), non-negative.
     dark_current : float, default 0.0
-        Dark current ``I_d`` in A, non-negative.
+        Dark current ``I_d`` in A, non-negative; multiplied with the
+        photocurrent in an avalanche photodiode (the bulk dark current).
     saturation_current : float, optional
-        Photocurrent at which the diode or its amplifier saturates, in A;
-        ``None`` for none.  A hard limit, before the noise.
+        Photocurrent at which the diode or its amplifier saturates, in A,
+        after the avalanche gain; ``None`` for none.  A hard limit, before
+        the noise.
     shot_noise : bool, default True
         Add shot noise.
     sum_channels : bool, default False
@@ -561,9 +585,10 @@ def apply_photodetection(
     Raises
     ------
     ValueError
-        If ``responsivity`` is not positive, a current or noise density is
-        negative, the input is all zeros, or the sampling rate is missing
-        or conflicts with the Signal's.
+        If ``responsivity`` is not positive, ``avalanche_gain`` is below 1,
+        ``ionization_ratio`` is outside ``[0, 1]``, a current or noise
+        density is negative, the input is all zeros, or the sampling rate
+        is missing or conflicts with the Signal's.
 
     Notes
     -----
@@ -576,8 +601,15 @@ def apply_photodetection(
 
     .. math::
 
-        y = \frac{\min(R P(t) + I_d, I_{sat}) + n_{shot} + n_{th}}{R k},
-        \quad k = P_{rx} / \textstyle\sum_c E|x_c|^2.
+        y = \frac{\min(M (R P(t) + I_d), I_{sat}) + n_{shot} + n_{th}}{M R k},
+        \quad k = P_{rx} / \textstyle\sum_c E|x_c|^2,
+
+    with shot noise of variance ``q M F · min(M (R P + I_d), I_sat) f_s``.
+    For a constant power the electrical SNR,
+    ``(R P)² / (q F (R P + I_d) f_s + i_n² f_s / (2 M²))``, peaks at the gain
+    that solves ``k M³ + (1 - k) M = i_n² / (q (R P + I_d))``, which falls
+    as the power grows: the avalanche gain pays where thermal noise
+    dominates (Agrawal, *Fiber-Optic Communication Systems*, sec. 4.4).
 
     Examples
     --------
@@ -589,6 +621,17 @@ def apply_photodetection(
         function_name, responsivity, thermal_noise_density, dark_current,
         saturation_current,
     )  # fmt: skip
+    gain = require_finite(
+        avalanche_gain, f"{function_name}: avalanche_gain", low=1.0, inclusive=True
+    )
+    k_a = require_finite(
+        ionization_ratio, f"{function_name}: ionization_ratio", low=0.0, inclusive=True
+    )
+    if k_a > 1:
+        raise ValueError(
+            f"{function_name}: ionization_ratio must be at most 1, got {k_a:g}."
+        )
+    excess = k_a * gain + (1 - k_a) * (2 - 1 / gain)
     inp = SignalInput(samples, function_name)
     fs = inp.sampling_rate(sampling_rate)
     x, xp, _ = dispatch(inp.samples)
@@ -605,14 +648,18 @@ def apply_photodetection(
     current = _photocurrent(
         ((intensity, 1.0),), to_amps, dark_current, saturation_current,
         thermal_noise_density if shot_noise or thermal_noise_density else None,
-        shot_noise, fs, as_generator(rng), xp,
+        shot_noise, fs, as_generator(rng), xp, avalanche_gain=gain,
+        excess_noise_factor=excess,
     )  # fmt: skip
-    y = (current / to_amps).astype(real, copy=False)
+    y = (current / (gain * to_amps)).astype(real, copy=False)
     logger.info(
         "Photodetection at %.2f dBm: mean photocurrent %.3g A%s.",
         received_power_dbm,
-        responsivity * p_rx
-        + dark_current * (1 if sum_channels else intensity.shape[0]),
+        gain
+        * (
+            responsivity * p_rx
+            + dark_current * (1 if sum_channels else intensity.shape[0])
+        ),
         "" if not sum_channels else " (one diode)",
     )
     out = y[0] if (was_1d or sum_channels) else y
@@ -848,22 +895,30 @@ def _photocurrent(
     fs: float,
     gen: np.random.Generator,
     xp: Any,
+    avalanche_gain: float = 1.0,
+    excess_noise_factor: float = 1.0,
 ) -> ArrayType:
     """Net current of diodes ``(intensity, signed gain)`` into one
     amplifier, with their shot noise and its thermal noise, in A.
 
-    Each diode's current is ``|gain| · to_amps · intensity + I_d``, limited
-    at the saturation current, and enters the sum with the gain's sign.
-    The independent Gaussian noises are drawn as one, of their summed
-    variance; ``thermal_noise_density=None`` adds no noise at all.
+    Each diode's current is ``M (|gain| · to_amps · intensity + I_d)``,
+    limited at the saturation current, and enters the sum with the gain's
+    sign (``|gain|`` scales a responsivity, ``M`` is the avalanche gain).
+    The shot noise of a current ``I`` has variance ``q M F I f_s``, ``F``
+    the excess noise factor.  The independent Gaussian noises are drawn as
+    one, of their summed variance; ``thermal_noise_density=None`` adds no
+    noise at all.
     """
     net = var = None
+    shot_scale = ELEMENTARY_CHARGE * fs * avalanche_gain * excess_noise_factor
     for intensity, gain in diodes:
         current = intensity * (to_amps * abs(gain)) + dark_current
+        if avalanche_gain != 1:
+            current = current * avalanche_gain
         if saturation_current is not None:
             current = xp.minimum(current, saturation_current)
         if shot_noise:
-            shot = ELEMENTARY_CHARGE * fs * xp.maximum(current, 0.0)
+            shot = shot_scale * xp.maximum(current, 0.0)
             var = shot if var is None else var + shot
         signed = current if gain > 0 else -current
         net = signed if net is None else net + signed
