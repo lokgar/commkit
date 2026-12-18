@@ -722,6 +722,12 @@ ROWS: list[Row] = [
         conflict=FS_CONFLICT,
     ),
     Row(
+        "commkit.impairments.frontend.apply_intensity_modulation",
+        TRANSFORM,
+        call=lambda c, x: _a(x, extinction_ratio_db=20.0, chirp=0.5),
+        real=True,
+    ),
+    Row(
         "commkit.impairments.noise.apply_balanced_photodetection",
         TRANSFORM,
         data=2,

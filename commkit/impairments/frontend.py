@@ -1,4 +1,8 @@
-"""Transceiver front-end impairments: IQ imbalance and the ADC.
+"""Transceiver front-end impairments: the modulator, IQ imbalance and the ADC.
+
+:func:`apply_intensity_modulation` turns a drive voltage into the field of
+a Mach-Zehnder intensity modulator, with its sine transfer, finite
+extinction ratio and chirp.
 
 :func:`apply_iq_imbalance` mixes I and Q widely linearly, as a mismatched
 IQ modulator or receiver; its blind measurement and compensation are in
@@ -27,6 +31,7 @@ from ..logger import logger
 from ..math import _derotate, db_to_linear
 
 __all__ = [
+    "apply_intensity_modulation",
     "apply_iq_imbalance",
     "apply_quantization",
     "apply_sampling_clock_offset",
@@ -149,6 +154,108 @@ def _delay_real(x: ArrayType, xp: ModuleType, delay: float) -> ArrayType:
     spec = _fft.rfft(x, axis=-1)
     freqs = xp.fft.rfftfreq(n, d=1.0)
     return _fft.irfft(_derotate(spec, 2.0 * math.pi * delay * freqs), n=n, axis=-1)
+
+
+def apply_intensity_modulation(
+    drive: S,
+    *,
+    normalized_bias: float = 0.5,
+    extinction_ratio_db: float | None = None,
+    chirp: float = 0.0,
+) -> S:
+    r"""Modulate a laser's intensity with a Mach-Zehnder modulator.
+
+    The drive voltage, in units of the half-wave voltage ``V_π``, sets the
+    phase difference ``Δφ = π (b + v(t))`` between the two arms, and the
+    field leaving the modulator is their sum,
+
+    .. math::
+
+        E = \frac{1 + η}{2} e^{j φ_1} + \frac{1 - η}{2} e^{j φ_2},
+        \quad φ_{1,2} = \frac{\pm 1 - α}{2} Δφ,
+
+    of unit peak power: ``|E|² = cos²(Δφ/2)`` for an ideal modulator,
+    full transmission at ``Δφ = 0`` and none at ``π``.  The intensity is a
+    sine of the drive, not a copy of it: a drive swing of ``±V_π/2`` about
+    quadrature spans the full range, and the outer levels of a multilevel
+    drive are compressed.  ``η = 10^(-ER/20)`` sets the finite extinction
+    ratio (unequal arms leave ``|E|² = η²`` at the null), and ``α`` the
+    chirp: a phase common to both arms that follows the drive, ``-α Δφ/2``.
+    At quadrature, ``α`` is the transient chirp of the field,
+    ``dφ/dt = (α/2) d ln P/dt``; ``α = 0`` (push-pull) gives a real field.
+
+    Parameters
+    ----------
+    drive : array_like or Signal
+        Real drive voltage in units of ``V_π``, ``(N,)`` or ``(C, N)``.
+    normalized_bias : float, default 0.5
+        Bias ``b`` in units of ``V_π``: 0.5 is quadrature, the middle of the
+        transfer, 0 full transmission.
+    extinction_ratio_db : float, optional
+        Ratio of the peak to the null intensity in dB, positive; ``None``
+        for an infinite one.
+    chirp : float, default 0.0
+        Chirp parameter ``α``.  With positive ``α`` and positive dispersion
+        (standard single-mode fiber at 1550 nm), the power-fading notches of
+        a direct-detection link move to lower frequencies.
+
+    Returns
+    -------
+    ndarray or Signal
+        Complex field in the drive's precision, same shape and device, of
+        peak power 1.  A Signal keeps its properties: declare it optical
+        (``replace(domain="OPT", center_frequency=...)``) for the fiber.
+
+    Raises
+    ------
+    TypeError
+        If the drive is complex.
+    ValueError
+        If ``extinction_ratio_db`` is not positive, or a parameter is not
+        finite.
+
+    Notes
+    -----
+    Small-signal, a modulation ``P(1 + m cos Ωt)`` with chirp ``α`` through
+    dispersion ``D`` over ``L`` is detected as
+
+    .. math::
+
+        m \sqrt{1 + α^2} \cos(θ + \arctan α), \quad
+        θ = π D λ^2 L f^2 / c,
+
+    with notches at ``f_k² = c / (2 D λ² L) (1 + 2k - (2/π) arctan α)``.
+
+    Examples
+    --------
+    >>> field = apply_intensity_modulation(
+    ...     0.25 * drive, extinction_ratio_db=20.0, chirp=-0.7
+    ... )
+    """
+    name = "apply_intensity_modulation()"
+    bias = require_finite(normalized_bias, f"{name}: normalized_bias")
+    alpha = require_finite(chirp, f"{name}: chirp")
+    eta = 0.0
+    if extinction_ratio_db is not None:
+        er = require_finite(
+            extinction_ratio_db, f"{name}: extinction_ratio_db", low=0.0
+        )
+        eta = 10 ** (-er / 20)
+    inp = SignalInput(drive, name)
+    v, xp, _ = dispatch(inp.samples)
+    if xp.iscomplexobj(v):
+        raise TypeError(f"{name}: the drive must be real, got {v.dtype}.")
+    if v.dtype.kind != "f":
+        v = v.astype(xp.float64)
+    # Python-float coefficients keep the drive's precision (NEP 50).
+    dphi = math.pi * (v + bias)
+    if eta == 0.0 and alpha == 0.0:
+        field = xp.cos(dphi / 2).astype(xp.result_type(v.dtype, xp.complex64))
+    else:
+        field = ((1 + eta) / 2) * xp.exp(1j * (((1 - alpha) / 2) * dphi)) + (
+            (1 - eta) / 2
+        ) * xp.exp(1j * (((-1 - alpha) / 2) * dphi))
+    return inp.wrap(field)
 
 
 def apply_sampling_clock_offset(samples: S, *, offset_ppm: float) -> S:

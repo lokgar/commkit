@@ -1,7 +1,8 @@
-"""Transceiver front-end impairments: IQ imbalance (application), the ADC clock, jitter and quantization."""
+"""Transceiver front-end impairments: the intensity modulator, IQ imbalance (application), the ADC clock, jitter and quantization."""
 
 import math
 
+import numpy as np
 import pytest
 
 import commkit as ck
@@ -9,6 +10,8 @@ from commkit import RRC, Constellation
 from commkit.core import Signal
 from commkit.equalization import Lowdin, correct_iq_imbalance
 from commkit.impairments import (
+    apply_chromatic_dispersion,
+    apply_intensity_modulation,
     apply_iq_imbalance,
     apply_quantization,
     apply_sampling_clock_offset,
@@ -419,3 +422,89 @@ class TestSignalInputFrontend:
 
         assert isinstance(out_sig, Signal)
         xpt.assert_allclose(out_sig.samples, out_arr)
+
+
+class TestIntensityModulation:
+    """The Mach-Zehnder modulator: sine transfer, extinction ratio, chirp."""
+
+    def test_sine_transfer(self, xp, xpt):
+        """Ideal and push-pull: the real field ``cos(π (b + v)/2)``, peak
+        power 1 at ``Δφ = 0``, none at ``π``, half at quadrature."""
+        v = xp.linspace(-1.0, 1.0, 201, dtype=xp.float32)
+        field = apply_intensity_modulation(v)
+        assert field.dtype == xp.complex64
+        xpt.assert_allclose(field, xp.cos(np.pi * (v + 0.5) / 2), atol=1e-6)
+        at = apply_intensity_modulation(xp.asarray([-0.5, 0.0, 0.5], dtype=xp.float32))
+        xpt.assert_allclose(xp.abs(at) ** 2, xp.asarray([1.0, 0.5, 0.0]), atol=1e-6)
+
+    @pytest.mark.parametrize("chirp", [0.0, -0.7])
+    def test_extinction_ratio(self, xp, chirp):
+        """Unequal arms leave ``η² = 10^(-ER/10)`` at the null and keep the
+        peak at 1: the ratio is the declared one, whatever the chirp."""
+        v = xp.asarray([-0.5, 0.5], dtype=xp.float64)
+        power = (
+            xp.abs(apply_intensity_modulation(v, extinction_ratio_db=13.0, chirp=chirp))
+            ** 2
+        )
+        assert float(power[0]) == pytest.approx(1.0, abs=1e-12)
+        assert 10 * np.log10(float(power[0] / power[1])) == pytest.approx(
+            13.0, abs=1e-9
+        )
+
+    @pytest.mark.parametrize("chirp", [-0.7, 1.0])
+    def test_chirp_is_the_transient_chirp_at_quadrature(self, xp, chirp):
+        """About quadrature the phase follows the log-intensity,
+        ``dφ = (α/2) d ln P`` (central difference, step 1e-4 V_π)."""
+        v = xp.asarray([-1e-4, 1e-4], dtype=xp.float64)
+        field = apply_intensity_modulation(v, chirp=chirp)
+        dphi = float(xp.angle(field[1] / field[0]))
+        dlnp = float(xp.log(xp.abs(field[1]) ** 2 / xp.abs(field[0]) ** 2))
+        assert dphi / dlnp == pytest.approx(chirp / 2, rel=1e-6)
+
+    @pytest.mark.parametrize("chirp", [0.0, -0.7, 1.0])
+    def test_power_fading_through_dispersion(self, xp, chirp):
+        """A small tone at quadrature through 50 km of 17 ps/(nm km) at
+        1550 nm, detected as ``|E|²``: relative to back-to-back the tone's
+        amplitude is ``sqrt(1 + α²) cos(θ + arctan α)`` (``cos θ - α sin θ``),
+        ``θ = π D λ² L f² / c``, notched first at 8.6 GHz for ``α = 0``,
+        lower for ``α > 0`` and higher for ``α < 0``.  One tone per record
+        on a whole number of cycles, 0.5 to 20 GHz; a 1 % depth keeps the
+        large-signal terms, of order ``m² = 1e-4``, below the 5e-4 bound
+        (measured within 4e-5).  A modulator of the opposite chirp sign
+        misses by up to 2.0 (``α = 1``)."""
+        fs, n = 64e9, 6400
+        d, length, lam = 17e-6, 50e3, 1550e-9  # s/m², m, m
+        t = xp.arange(n)
+        measured, expected = [], []
+        for f in np.arange(0.5e9, 20.5e9, 0.5e9):
+            tone = xp.cos(2 * np.pi * f / fs * t)
+            field = apply_intensity_modulation(
+                (0.01 / np.pi * tone).astype(xp.float64), chirp=chirp
+            )
+            far = apply_chromatic_dispersion(
+                field, dispersion_ps_nm_km=17.0, fiber_length_km=50.0,
+                center_wavelength_nm=1550.0, sampling_rate=fs,
+            )  # fmt: skip
+            k = round(f / fs * n)
+            near_bin = xp.fft.fft(xp.abs(field) ** 2)[k]
+            far_bin = xp.fft.fft(xp.abs(far) ** 2)[k]
+            measured.append(complex(far_bin / near_bin))
+            theta = np.pi * d * lam**2 * length * f**2 / 299792458.0
+            expected.append(np.cos(theta) - chirp * np.sin(theta))
+        measured = np.asarray(measured)
+        np.testing.assert_allclose(measured.real, expected, atol=5e-4)
+        np.testing.assert_allclose(measured.imag, 0.0, atol=5e-4)
+
+    def test_signal_and_validation(self, xp):
+        sig = Signal(
+            samples=xp.zeros(64, dtype=xp.float32), sampling_rate=10e9, symbol_rate=5e9
+        )
+        out = apply_intensity_modulation(sig)
+        assert isinstance(out, Signal) and out.sampling_rate == 10e9
+        assert out.samples.dtype == xp.complex64
+        with pytest.raises(TypeError, match="real"):
+            apply_intensity_modulation(xp.zeros(8, dtype=xp.complex64))
+        with pytest.raises(ValueError, match="extinction_ratio_db"):
+            apply_intensity_modulation(xp.zeros(8), extinction_ratio_db=0.0)
+        with pytest.raises(ValueError, match="chirp"):
+            apply_intensity_modulation(xp.zeros(8), chirp=float("nan"))

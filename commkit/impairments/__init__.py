@@ -33,6 +33,7 @@ lazy from .fiber_channel import (
     apply_polarization_mixing,
 )
 lazy from .frontend import (
+    apply_intensity_modulation,
     apply_iq_imbalance,
     apply_quantization,
     apply_sampling_clock_offset,
@@ -61,6 +62,7 @@ __all__ = [
     "apply_coherent_detection",
     "apply_fiber_propagation",
     "apply_frequency_offset",
+    "apply_intensity_modulation",
     "apply_intensity_noise",
     "apply_iq_imbalance",
     "apply_quantization",
