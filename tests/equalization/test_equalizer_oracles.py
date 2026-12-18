@@ -115,6 +115,59 @@ def test_rls_matches_oracle(num_ch, leakage):
     _assert_matches(res, ref, num_ch)
 
 
+def _assert_feedback_matches(result, ref, num_ch: int):
+    b = np.asarray(result.feedback_weights)
+    if num_ch == 1:
+        b = b[None, None, :]
+    np.testing.assert_allclose(b, ref["b"], rtol=RTOL, atol=ATOL)
+
+
+@pytest.mark.parametrize("num_ch", [1, 2])
+@pytest.mark.parametrize("n_train", [N_SYM, 100])
+def test_lms_dfe_matches_oracle(num_ch, n_train):
+    """Three decision-feedback taps on a symbol-spaced equalizer, trained then
+    decision-directed, against a textbook DFE with its own feedback filter."""
+    samples, syms = _isi_input(16, num_ch)
+    training = syms[..., :n_train] if num_ch == 2 else syms[0, :n_train]
+    kw = {"num_taps": NUM_TAPS, "sps": SPS, "step_size": 1e-2}
+    res = lms(
+        samples,
+        training,
+        num_feedback_taps=3,
+        constellation=Constellation.qam(16),
+        **kw,
+    )
+    ref = lms_reference(
+        samples, training, Constellation.qam(16).points, num_feedback_taps=3, **kw
+    )
+    _assert_matches(res, ref, num_ch)
+    _assert_feedback_matches(res, ref, num_ch)
+    assert np.max(np.abs(ref["b"])) > 1e-2  # the feedback taps did adapt
+
+
+@pytest.mark.parametrize("num_ch", [1, 2])
+def test_rls_dfe_matches_oracle(num_ch):
+    samples, syms = _isi_input(16, num_ch)
+    training = syms[..., :100] if num_ch == 2 else syms[0, :100]
+    kw = {
+        "num_taps": NUM_TAPS, "sps": SPS, "forgetting_factor": 0.99,
+        "regularization": 0.01,
+    }  # fmt: skip
+    res = rls(
+        samples,
+        training,
+        num_feedback_taps=2,
+        constellation=Constellation.qam(16),
+        **kw,
+    )
+    ref = rls_reference(
+        samples, training, Constellation.qam(16).points, num_feedback_taps=2, **kw
+    )
+    _assert_matches(res, ref, num_ch)
+    _assert_feedback_matches(res, ref, num_ch)
+    assert np.max(np.abs(ref["b"])) > 1e-2
+
+
 @pytest.mark.parametrize("num_ch", [1, 2])
 @pytest.mark.parametrize("order", [4, 16, None], ids=["qpsk", "16qam", "none"])
 def test_cma_matches_oracle(num_ch, order):

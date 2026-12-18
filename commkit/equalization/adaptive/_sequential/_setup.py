@@ -71,14 +71,19 @@ def _unpack_result(
     phase_trajectory: Any = None,
     state: EqualizerState | None = None,
     tail_trim: int = 0,
+    num_feedback: int = 0,
 ) -> EqualizerResult:
     """Convert the Numba kernels' host outputs into an ``EqualizerResult``.
 
-    The outputs are moved to ``xp``, the array module of the input.
+    The outputs are moved to ``xp``, the array module of the input.  The
+    last ``num_feedback`` taps of ``W_final`` are the decision-feedback
+    weights, returned apart from the feedforward ones.
     """
     y_hat = xp.asarray(y_out.T)  # (N_sym, C) -> (C, N_sym)
     errors = xp.asarray(e_out.T)
-    W = xp.asarray(W_final)
+    num_ff = W_final.shape[-1] - num_feedback
+    W = xp.asarray(W_final[..., :num_ff])
+    B = xp.asarray(W_final[..., num_ff:]) if num_feedback else None
 
     if n_sym is not None:
         y_hat = y_hat[..., :n_sym]
@@ -87,10 +92,12 @@ def _unpack_result(
     if was_1d:
         y_hat, errors = restore_1d(was_1d, y_hat, errors)
         W = W[0, 0]
+        B = None if B is None else B[0, 0]
 
     w_history = None
     if store_weights:
-        w_history = xp.asarray(w_hist if n_sym is None else w_hist[:n_sym])
+        hist = w_hist[..., :num_ff]
+        w_history = xp.asarray(hist if n_sym is None else hist[:n_sym])
         if was_1d:
             w_history = w_history[:, 0, 0, :]
 
@@ -104,6 +111,7 @@ def _unpack_result(
         phase_trajectory=phase_trajectory,
         state=state,
         tail_trim=tail_trim,
+        feedback_weights=B,
     )
 
 
@@ -134,6 +142,7 @@ class _Sequential:
     pref: np.ndarray  # (C, n_sym) complex64 with pilots, (C, 0) without
     pmask: np.ndarray  # (n_sym,) uint8 with pilots, (0,) without
     pilots_only: bool
+    feedback: np.ndarray  # (C, F) complex64 decision history, updated in place
 
     def pilot_segment(self, start: int) -> tuple[bool, np.ndarray, np.ndarray, bool]:
         """Pilot kernel arguments sliced from ``start`` (C-contiguous)."""
@@ -190,8 +199,13 @@ def _prepare_sequential(
     pilot_mask: np.ndarray | None = None,
     pilot_gain_db: float = 0.0,
     pilots_only: bool = False,
+    num_feedback_taps: int = 0,
 ) -> _Sequential:
     """Validate, move to the host, normalize, pad and allocate.
+
+    ``num_feedback_taps`` appends that many decision-feedback taps to each
+    filter, ``W`` ``(C, C, num_taps + F)``, starting at zero with an empty
+    (zero) decision history, or the state's.
 
     A cold start pads the record per ``pad_mode`` around ``center_tap``; a
     ``state`` prepends its pending input instead and reuses its weights and
@@ -218,6 +232,7 @@ def _prepare_sequential(
         cpr=cpr,
         initial_taps=initial_taps,
         center_tap=center_tap,
+        num_feedback_taps=num_feedback_taps,
     )
 
     if state is None:
@@ -283,11 +298,21 @@ def _prepare_sequential(
         W = _validate_w_init(w_arr, num_ch, num_taps).copy()
     else:
         W = _init_butterfly_weights(num_ch, num_taps, center_tap=center_tap)
+    if state is None and num_feedback_taps:
+        W = np.concatenate(
+            [W, np.zeros((num_ch, num_ch, num_feedback_taps), dtype=np.complex64)],
+            axis=-1,
+        )
+    if state is not None and state.decision_history is not None:
+        feedback = state.decision_history.copy()
+    else:
+        feedback = np.zeros((num_ch, num_feedback_taps), dtype=np.complex64)
 
     y_out = np.empty((n_sym, num_ch), dtype=np.complex64)
     e_out = np.empty((n_sym, num_ch), dtype=np.complex64)
     w_hist = np.empty(
-        (n_sym if store_weights else 1, num_ch, num_ch, num_taps), dtype=np.complex64
+        (n_sym if store_weights else 1, num_ch, num_ch, W.shape[-1]),
+        dtype=np.complex64,
     )
     use_pilots = pilot_ref is not None and pilot_mask is not None
     if use_pilots:
@@ -321,6 +346,7 @@ def _prepare_sequential(
         pref=pref,
         pmask=pmask,
         pilots_only=bool(pilots_only) if use_pilots else False,
+        feedback=feedback,
     )
 
 
@@ -518,6 +544,7 @@ class _Snapshot:
     weights: np.ndarray
     carrier: _CarrierArrays | None = None
     inverse_correlation: np.ndarray | None = None
+    decision_history: np.ndarray | None = None
 
 
 def _assemble_sequential(
@@ -555,6 +582,8 @@ def _assemble_sequential(
         overlap=max(0, n_out - resume),
         inverse_correlation=snapshot.inverse_correlation,
         carrier=snapshot.carrier,
+        num_feedback_taps=run.feedback.shape[1],
+        decision_history=snapshot.decision_history,
     )
     return _unpack_result(
         run.y_out,
@@ -570,4 +599,5 @@ def _assemble_sequential(
         phase_trajectory=phase_trajectory,
         state=state,
         tail_trim=tail_trim,
+        num_feedback=run.feedback.shape[1],
     )

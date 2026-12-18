@@ -30,7 +30,7 @@ def _signal(num_ch: int, n_sym: int, sps: int, seed: int = 3):
 
 def _cold_like(state: EqualizerState) -> EqualizerState:
     """A state that starts cold (identity taps, zero left padding, cold CPR
-    and P) but with ``state``'s normalization, so an uninterrupted run
+    and P, no past decisions) but with ``state``'s normalization, so an uninterrupted run
     normalizes exactly like the first chunk did."""
     w = np.zeros_like(state.weights)
     for c in range(state.num_channels):
@@ -42,6 +42,9 @@ def _cold_like(state: EqualizerState) -> EqualizerState:
         overlap=0,
         carrier=None,
         inverse_correlation=None,
+        decision_history=None
+        if state.decision_history is None
+        else np.zeros_like(state.decision_history),
     )
 
 
@@ -58,7 +61,9 @@ CASES = [
     ("lms", {}),
     ("lms", {"cpr": PLL(cycle_slip=CycleSlip())}),
     ("lms", {"cpr": BPS(test_phases=16, block_size=8, joint_channels=True)}),
+    ("lms", {"num_feedback_taps": 2}),
     ("rls", {}),
+    ("rls", {"num_feedback_taps": 3}),
     ("rls", {"cpr": BPS(test_phases=16, block_size=8, cycle_slip=CycleSlip())}),
     ("cma", {}),
     ("rde", {}),

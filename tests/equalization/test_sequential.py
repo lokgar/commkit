@@ -733,3 +733,105 @@ class TestKnownSymbolScale:
         res = getattr(equalization, name)(xp.asarray(s), **kw)
         y = to_numpy(res.y_hat)[-500:]
         assert np.max(np.abs(y - s[-500:])) < 1e-3
+
+
+class TestDecisionFeedback:
+    """``num_feedback_taps`` on lms and rls: a decision-feedback equalizer.
+
+    PAM-4 at one sample per symbol through Proakis channel B,
+    ``[0.407, 0.815, 0.407]`` (unit energy), whose spectral null near half
+    the symbol rate a linear equalizer can only invert by enhancing the
+    noise, at an SNR of 26 dB (real noise).  The output SINR (data-aided
+    gain, unbiased) of the last half of 30 000 symbols is compared with the
+    exact Wiener solution of each structure, 15 feedforward taps centred on
+    symbol ``n`` and 2 feedback taps on ``s[n-1]``, ``s[n-2]`` (correct past
+    decisions): 8.15 dB linear and 20.32 dB decision-feedback.  No linear
+    equalizer of any length beats the infinite-length MMSE bound,
+    ``1/∫ 1/(1 + SNR |H|²) df - 1`` = 8.47 dB.  RLS reaches both Wiener
+    values (measured 8.14 and 20.29 dB; SINR standard error about 0.03 dB
+    over 15 000 symbols, error propagation negligible at a symbol error
+    rate below 1e-3); bound 0.3 dB.  Continuation through ``state`` is
+    tested bit for bit with the other equalizers in ``test_state.py``."""
+
+    H = np.array([0.407, 0.815, 0.407]) / np.linalg.norm([0.407, 0.815, 0.407])
+    SNR_DB, N, T, CENTER, F = 26.0, 30000, 15, 7, 2
+
+    def _channel(self, xp):
+        pam = Constellation.pam(4)
+        rng = np.random.default_rng(3)
+        sym = pam.points.real[rng.integers(0, 4, self.N)]
+        x = np.convolve(sym, self.H)[: self.N]
+        x = x + rng.standard_normal(self.N) * 10 ** (-self.SNR_DB / 20)
+        return xp.asarray(x.astype(np.float32)), sym, pam
+
+    def _wiener_sinr_db(self, num_feedback):
+        """Unbiased SINR of the MMSE filter on ``[x[n-7..n+7], s[n-1..n-F]]``."""
+
+        def h(k):
+            return self.H[k] if 0 <= k < len(self.H) else 0.0
+
+        lags = range(-self.CENTER, self.T - self.CENTER)
+        dim = self.T + num_feedback
+        r, p = np.zeros((dim, dim)), np.zeros(dim)
+        for i, a in enumerate(lags):
+            for j, b in enumerate(lags):
+                r[i, j] = sum(h(k) * h(k + b - a) for k in range(-4, 8))
+            r[i, i] += 10 ** (-self.SNR_DB / 10)
+            p[i] = h(a)
+            for f in range(num_feedback):
+                r[i, self.T + f] = r[self.T + f, i] = h(a + 1 + f)
+        for f in range(num_feedback):
+            r[self.T + f, self.T + f] = 1.0
+        mmse = 1 - p @ np.linalg.solve(r, p)
+        return 10 * np.log10(1 / mmse - 1)
+
+    def _sinr_db(self, result, sym):
+        y = to_numpy(result.y_hat).real
+        ys, ss = y[len(y) // 2 :], sym[len(y) // 2 : len(y)]
+        g = np.mean(ys * ss) / np.mean(ss**2)
+        return 10 * np.log10(g**2 / np.var(ys - g * ss))
+
+    def _run(self, xp, equalizer, num_feedback, **kw):
+        x, sym, pam = self._channel(xp)
+        result = equalizer(
+            x, xp.asarray(sym[:10000].astype(np.complex64)), num_taps=self.T, sps=1,
+            center_tap=self.CENTER, constellation=pam, num_feedback_taps=num_feedback,
+            **kw,
+        )  # fmt: skip
+        return result, sym
+
+    @pytest.mark.allow_warnings  # the linear equalizer's decisions lack power
+    def test_rls_reaches_the_wiener_solutions(self, xp):
+        f = np.linspace(-0.5, 0.5, 100001)
+        h2 = np.abs(np.polyval(self.H[::-1], np.exp(-2j * np.pi * f))) ** 2
+        snr = 10 ** (self.SNR_DB / 10)
+        bound = 10 * np.log10(1 / np.trapezoid(1 / (1 + snr * h2), f) - 1)
+        linear, sym = self._run(xp, equalization.rls, 0, forgetting_factor=0.9995)
+        dfe, _ = self._run(xp, equalization.rls, self.F, forgetting_factor=0.9995)
+        sinr_linear, sinr_dfe = self._sinr_db(linear, sym), self._sinr_db(dfe, sym)
+        assert abs(sinr_linear - self._wiener_sinr_db(0)) < 0.3, sinr_linear
+        assert sinr_linear < bound + 0.1
+        assert abs(sinr_dfe - self._wiener_sinr_db(self.F)) < 0.3, sinr_dfe
+        assert dfe.feedback_weights.shape == (self.F,)
+        assert linear.feedback_weights is None
+
+    def test_lms_beats_every_linear_equalizer(self, xp):
+        """LMS converges slowly along the channel's null (its time constant is
+        ``1/(μ λ_min)``), measured 14.0 dB here: still 5.5 dB above what any
+        linear equalizer reaches."""
+        dfe, sym = self._run(xp, equalization.lms, self.F, step_size=1e-3)
+        assert self._sinr_db(dfe, sym) > 8.47 + 3.0
+
+    def test_validation(self, xp):
+        x, sym, pam = self._channel(xp)
+        kw = {"num_taps": 5, "sps": 1, "constellation": pam}
+        with pytest.raises(ValueError, match="num_feedback_taps"):
+            equalization.lms(x, num_feedback_taps=-1, **kw)
+        with pytest.raises(TypeError, match="num_feedback_taps"):
+            equalization.rls(x, num_feedback_taps=True, **kw)
+        with pytest.raises(ValueError, match="cpr"):
+            equalization.lms(x, num_feedback_taps=2, cpr=BPS(), **kw)
+        trained = xp.asarray(sym[:2000].astype(np.complex64))
+        state = equalization.lms(x[:2000], trained, num_feedback_taps=2, **kw).state
+        with pytest.raises(ValueError, match="num_feedback_taps"):
+            equalization.lms(x, num_feedback_taps=1, state=state, **kw)

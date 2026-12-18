@@ -24,7 +24,8 @@ distances: those run in separate fast-math functions (``*_fm``,
 compile with ``fastmath``.
 
 Conventions: ``x_padded`` ``(C, N_pad)`` complex64, ``W`` ``(C, C, T)``
-complex64 (updated in place), ``y_out`` / ``e_out`` ``(N_sym, C)`` complex64,
+complex64 (updated in place; ``(C, C, T + F)`` with ``F`` decision-feedback
+taps for LMS and RLS), ``y_out`` / ``e_out`` ``(N_sym, C)`` complex64,
 ``w_hist_out`` ``(N_sym or 1, C, C, T)``; dot products accumulate in float64,
 RLS keeps ``P``, its gain and the regressor in complex128.
 """
@@ -48,11 +49,23 @@ _step = numba.njit(inline="always", nogil=True)
 
 
 @_step
-def _load_window(x_padded, start, X):
-    """``X[c, t] = x_padded[c, start + t]`` for the ``(C, T)`` window."""
+def _load_window(x_padded, start, X, num_taps):
+    """``X[c, t] = x_padded[c, start + t]`` for the first ``num_taps`` columns
+    of the window (a decision-feedback equalizer keeps its past decisions in
+    the columns after them)."""
     for c in range(X.shape[0]):
-        for t in range(X.shape[1]):
+        for t in range(num_taps):
             X[c, t] = x_padded[c, start + t]
+
+
+@_step
+def _push_decisions(X, num_taps, d):
+    """Shift each channel's decision history ``X[c, num_taps:]`` by one, the
+    newest decision ``d[c]`` first."""
+    for c in range(X.shape[0]):
+        for f in range(X.shape[1] - 1, num_taps, -1):
+            X[c, f] = X[c, f - 1]
+        X[c, num_taps] = d[c]
 
 
 @_step
@@ -283,20 +296,32 @@ def lms_loop(
     pilot_ref,
     pilot_mask,
     pilots_only,
+    feedback,
 ):
     """Decision-directed or pilot-aided LMS; ``training`` ``(C, N_sym)`` until ``n_train``.
 
     With ``use_pilots``, symbols where ``pilot_mask`` ``(N_sym,)`` is set use
     ``pilot_ref`` ``(C, N_sym)`` as the reference.  With ``pilots_only``, data
     symbols (neither training nor pilot) have zero error and leave ``W`` frozen.
+
+    ``feedback`` ``(C, F)`` complex64 holds each channel's last ``F``
+    decisions (newest first), updated in place: a decision-feedback
+    equalizer whose last ``F`` columns of ``W`` ``(C, C, T + F)`` weight them
+    as part of the regressor, so the butterfly and the update are those of
+    the feedforward taps.  ``F = 0`` is the linear equalizer.
     """
     C = W.shape[0]
-    num_taps = W.shape[2]
-    X_wins = np.empty((C, num_taps), dtype=np.complex64)
+    num_fb = feedback.shape[1]
+    num_taps = W.shape[2] - num_fb
+    X_wins = np.empty((C, W.shape[2]), dtype=np.complex64)
+    for c in range(C):
+        for f in range(num_fb):
+            X_wins[c, num_taps + f] = feedback[c, f]
     y = np.empty(C, dtype=np.complex64)
     e = np.empty(C, dtype=np.complex64)
+    d = np.empty(C, dtype=np.complex64)
     for idx in range(y_out.shape[0]):
-        _load_window(x_padded, idx * stride, X_wins)
+        _load_window(x_padded, idx * stride, X_wins, num_taps)
         _butterfly(W, X_wins, y)
         is_train = idx < n_train
         is_pilot = (not is_train) and use_pilots and (pilot_mask[idx] != 0)
@@ -304,19 +329,24 @@ def lms_loop(
         for i in range(C):
             y_out[idx, i] = y[i]
             if is_train:
-                e[i] = training[i, idx] - y[i]
+                d[i] = training[i, idx]
             elif is_pilot:
-                e[i] = pilot_ref[i, idx] - y[i]
-            elif pilots_only:
-                e[i] = np.complex64(0.0)
+                d[i] = pilot_ref[i, idx]
+            elif pilots_only and num_fb == 0:
+                d[i] = y[i]  # no decision needed: zero error, frozen taps
             else:
-                d_i = _slice(y[i], constellation, sq_lev_min, sq_d_grid, sq_side)
-                e[i] = d_i - y[i]
+                d[i] = _slice(y[i], constellation, sq_lev_min, sq_d_grid, sq_side)
+            e[i] = np.complex64(0.0) if not adapt else d[i] - y[i]
             e_out[idx, i] = e[i]
         if adapt:
             _update_taps(W, e, X_wins, step_size)
         if store_weights:
             _store_weights(W, w_hist_out, idx)
+        if num_fb:
+            _push_decisions(X_wins, num_taps, d)
+    for c in range(C):
+        for f in range(num_fb):
+            feedback[c, f] = X_wins[c, num_taps + f]
 
 
 @_fast
@@ -342,16 +372,20 @@ def rls_loop(
     pilot_ref,
     pilot_mask,
     pilots_only,
+    feedback,
 ):
     """Decision-directed or pilot-aided RLS.
 
     ``P`` ``(C·T, C·T)`` complex128 is updated in place, and the taps are
     frozen from symbol ``n_update_halt`` on (and on data symbols when
     ``pilots_only`` is set, leaving both ``W`` and ``P`` untouched).
+    ``feedback`` is the decision history of :func:`lms_loop`, and ``P`` spans
+    the regressor with it, ``(C·(T + F), C·(T + F))``.
     """
     C = W.shape[0]
-    num_taps = W.shape[2]
-    N = C * num_taps
+    num_fb = feedback.shape[1]
+    num_taps = W.shape[2] - num_fb
+    N = C * W.shape[2]
     x_bar = np.empty(N, dtype=np.complex128)
     Px = np.empty(N, dtype=np.complex128)
     xH_P = np.empty(N, dtype=np.complex128)
@@ -360,9 +394,13 @@ def rls_loop(
     e = np.empty(C, dtype=np.complex64)
     lam_f64 = np.float64(lam)
     leak_term = np.float32(1.0) - np.float32(leakage)
-    X = x_bar.reshape((C, num_taps))  # the regressor as a (C, T) window
+    X = x_bar.reshape((C, W.shape[2]))  # the regressor as a (C, T + F) window
+    for c in range(C):
+        for f in range(num_fb):
+            X[c, num_taps + f] = feedback[c, f]
+    d = np.empty(C, dtype=np.complex64)
     for idx in range(y_out.shape[0]):
-        _load_window(x_padded, idx * stride, X)
+        _load_window(x_padded, idx * stride, X, num_taps)
         _butterfly(W, X, y)
         is_train = idx < n_train
         is_pilot = (not is_train) and use_pilots and (pilot_mask[idx] != 0)
@@ -370,14 +408,14 @@ def rls_loop(
         for i in range(C):
             y_out[idx, i] = y[i]
             if is_train:
-                e[i] = training[i, idx] - y[i]
+                d[i] = training[i, idx]
             elif is_pilot:
-                e[i] = pilot_ref[i, idx] - y[i]
-            elif pilots_only:
-                e[i] = np.complex64(0.0)
+                d[i] = pilot_ref[i, idx]
+            elif pilots_only and num_fb == 0:
+                d[i] = y[i]  # no decision needed: zero error, frozen taps
             else:
-                d_i = _slice(y[i], constellation, sq_lev_min, sq_d_grid, sq_side)
-                e[i] = d_i - y[i]
+                d[i] = _slice(y[i], constellation, sq_lev_min, sq_d_grid, sq_side)
+            e[i] = np.complex64(0.0) if not adapt else d[i] - y[i]
             e_out[idx, i] = e[i]
         if adapt:
             _rls_update(
@@ -386,6 +424,11 @@ def rls_loop(
             )  # fmt: skip
         if store_weights:
             _store_weights(W, w_hist_out, idx)
+        if num_fb:
+            _push_decisions(X, num_taps, d)
+    for c in range(C):
+        for f in range(num_fb):
+            feedback[c, f] = X[c, num_taps + f]
 
 
 @_strict
@@ -481,10 +524,10 @@ def cpr_loop(
         sample_idx = idx * stride
 
         if rls:
-            _load_window(x_padded, sample_idx, X_rls)
+            _load_window(x_padded, sample_idx, X_rls, X_rls.shape[1])
             _butterfly_fm(W, X_rls, y_raw)
         else:
-            _load_window(x_padded, sample_idx, X_wins)
+            _load_window(x_padded, sample_idx, X_wins, X_wins.shape[1])
             _butterfly_fm(W, X_wins, y_raw)
 
         # -- CPR: Phase estimation ----------------------------------
@@ -699,7 +742,7 @@ def cma_loop(
     y = np.empty(C, dtype=np.complex64)
     e = np.empty(C, dtype=np.complex64)
     for idx in range(y_out.shape[0]):
-        _load_window(x_padded, idx * stride, X_wins)
+        _load_window(x_padded, idx * stride, X_wins, X_wins.shape[1])
         _butterfly(W, X_wins, y)
         is_pilot = use_pilots and (pilot_mask[idx] != 0)
         adapt = is_pilot or (not pilots_only)
@@ -737,7 +780,7 @@ def rde_loop(
     y = np.empty(C, dtype=np.complex64)
     e = np.empty(C, dtype=np.complex64)
     for idx in range(y_out.shape[0]):
-        _load_window(x_padded, idx * stride, X_wins)
+        _load_window(x_padded, idx * stride, X_wins, X_wins.shape[1])
         _butterfly(W, X_wins, y)
         is_pilot = use_pilots and (pilot_mask[idx] != 0)
         adapt = is_pilot or (not pilots_only)

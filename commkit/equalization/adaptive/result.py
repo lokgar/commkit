@@ -51,7 +51,8 @@ class EqualizerState(_Record):
     cpr : PLL, BPS or None
         Its inline carrier phase recovery.
     weights : numpy.ndarray
-        ``(C, C, num_taps)`` complex64 butterfly weights.
+        ``(C, C, num_taps)`` complex64 butterfly weights, followed by the
+        feedback weights, ``(C, C, num_taps + num_feedback_taps)``.
     input_norm_factor : float or numpy.ndarray
         Per-channel RMS the input was divided by (``(C,)`` for MIMO).
     pending : numpy.ndarray
@@ -65,6 +66,12 @@ class EqualizerState(_Record):
         RLS only: ``(C·T, C·T)`` complex128 inverse correlation matrix.
     carrier : object
         The inline CPR's arrays, in the private layout of each engine.
+    num_feedback_taps : int
+        Decision-feedback taps of :func:`lms` and :func:`rls` (0 for a
+        linear equalizer).
+    decision_history : numpy.ndarray or None
+        ``(C, num_feedback_taps)`` complex64 last decisions, newest first;
+        ``None`` without feedback taps.
     """
 
     equalizer: str
@@ -79,6 +86,8 @@ class EqualizerState(_Record):
     overlap: int
     inverse_correlation: np.ndarray | None = None
     carrier: Any = None  # inline CPR arrays (private layout per engine)
+    num_feedback_taps: int = 0
+    decision_history: np.ndarray | None = None
 
     @property
     def num_channels(self) -> int:
@@ -101,6 +110,7 @@ def _check_state(
     cpr: Any = None,
     initial_taps: Any = None,
     center_tap: int | None = None,
+    num_feedback_taps: int = 0,
 ) -> None:
     """Raise unless ``state`` continues this exact equalizer configuration.
 
@@ -130,6 +140,7 @@ def _check_state(
         "sps": sps,
         "block_size": block_size,
         "number of channels": num_ch,
+        "num_feedback_taps": num_feedback_taps,
     }
     handover = (state.equalizer, equalizer) in _HANDOVER
     actual = {
@@ -138,6 +149,7 @@ def _check_state(
         "sps": state.sps,
         "block_size": state.block_size,
         "number of channels": state.num_channels,
+        "num_feedback_taps": state.num_feedback_taps,
     }
     for key, value in expected.items():
         if actual[key] != value:
@@ -165,7 +177,8 @@ class EqualizerResult(_Record):
         ``(N_sym,)`` SISO or ``(C, N_sym)`` MIMO.
     weights : ndarray
         Final tap weights, ``(num_taps,)`` SISO or ``(C, C, num_taps)`` for
-        the MIMO butterfly.
+        the MIMO butterfly: the feedforward filter only, for a
+        decision-feedback equalizer.
     error : ndarray
         Error signal, ``(N_sym,)`` or ``(C, N_sym)``.
     weights_history : ndarray or None
@@ -175,7 +188,8 @@ class EqualizerResult(_Record):
         :func:`rde`) row ``n`` holds the taps after the update at symbol
         ``n``, so symbol ``n`` was produced by row ``n - 1`` (symbol 0 by the
         initial taps); for :func:`block_lms`, by the taps at the start of its
-        block, which row ``n`` holds.
+        block, which row ``n`` holds.  The feedforward taps only, for a decision-feedback
+        equalizer.
     num_train_symbols : int
         Training symbols consumed in the data-aided phase (LMS/RLS); skip
         them before steady-state metrics such as EVM, SNR and BER.
@@ -222,6 +236,13 @@ class EqualizerResult(_Record):
         CPR stage.
     state : EqualizerState or None
         Continuation state; pass as ``state=`` to the next call.
+    feedback_weights : ndarray or None
+        Final decision-feedback weights of :func:`lms` or :func:`rls` with
+        ``num_feedback_taps=F``, ``(F,)`` SISO or ``(C, C, F)``: output ``i``
+        adds ``sum_j sum_f conj(B[i, j, f]) * d_j[n - 1 - f]`` over the
+        decisions ``d_j`` (training, pilot or decided symbols).  ``None``
+        for a linear equalizer.  ``apply_taps`` applies ``weights`` alone,
+        so it reproduces only the feedforward part of such an equalizer.
     signal : Signal or None
         For Signal input, the output as a 1-SPS Signal (``sampling_rate =
         symbol_rate``) whose reference is cut to the output symbols.  It
@@ -243,6 +264,7 @@ class EqualizerResult(_Record):
     phase_trajectory: ArrayType | None = None
     state: EqualizerState | None = None
     signal: Signal | None = None
+    feedback_weights: ArrayType | None = None
 
 
 def _log_equalizer_exit(result: EqualizerResult, name: str) -> EqualizerResult:

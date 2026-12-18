@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 
+from ...._array import require_int
 from ....backend import ArrayType
 from ....core._signal_input import SignalInput
 from ....core.signal import Signal
@@ -114,6 +115,7 @@ def lms(
     training_symbols: ArrayType | None = None,
     *,
     num_taps: int = 21,
+    num_feedback_taps: int = 0,
     sps: int | None = None,
     step_size: float = 0.01,
     constellation: Any = None,
@@ -160,6 +162,17 @@ def lms(
     num_taps : int, default 21
         Taps per FIR filter.  For fractionally spaced equalization
         (``sps > 1``) use at least ``4 * sps``.
+    num_feedback_taps : int, default 0
+        Decision-feedback taps per filter: each output also weights the last
+        ``num_feedback_taps`` decisions of every channel (training, pilot or
+        decided symbols), adapted with the feedforward taps as part of one
+        regressor, ``feedback_weights`` of the result.  A decision-feedback
+        equalizer cancels the post-cursor ISI from the decisions, without
+        the noise enhancement of a linear filter that inverts a spectral
+        null (strong bandwidth limitation, dispersion after a square law),
+        at the cost of error propagation after a wrong decision.  Use with
+        ``sps=1`` or after a feedforward stage that resolves the timing;
+        0 is the linear equalizer.  Not combined with ``cpr``.
     sps : int, optional
         Samples per symbol at the input, an integer: 2 (T/2-spaced) for a
         first stage, 1 for a symbol-spaced stage after frequency and phase
@@ -354,6 +367,12 @@ def lms(
     )
     use_pilots = pilot_ref is not None
     inline = _inline_cpr(cpr, constellation, "lms()")
+    num_fb = require_int(num_feedback_taps, "lms(): num_feedback_taps", low=0)
+    if num_fb and cpr is not None:
+        raise ValueError(
+            "lms(): num_feedback_taps does not combine with an inline cpr; "
+            "recover the carrier phase before a decision-feedback stage."
+        )
 
     n_train_log = training_symbols.shape[-1] if training_symbols is not None else 0
     logger.info(
@@ -382,9 +401,12 @@ def lms(
         pilot_mask=pilot_mask,
         pilot_gain_db=pilot_gain_db,
         pilots_only=pilots_only,
+        num_feedback_taps=num_fb,
     )
-    need_decisions = (not pilots_only and run.n_train < run.n_sym) or isinstance(
-        cpr, BPS
+    need_decisions = (
+        (not pilots_only and run.n_train < run.n_sym)
+        or isinstance(cpr, BPS)
+        or (num_fb > 0 and run.n_train < run.n_sym)
     )
     constellation_np = _dd_constellation(
         constellation, "lms()", decisions=need_decisions
@@ -415,11 +437,15 @@ def lms(
                 w_hist,
                 *slicer,
                 *run.pilot_segment(start),
+                run.feedback,
             )
 
         def snapshot() -> _Snapshot:
             """Weights for a later call to resume from."""
-            return _Snapshot(weights=run.W.copy())
+            return _Snapshot(
+                weights=run.W.copy(),
+                decision_history=run.feedback.copy() if num_fb else None,
+            )
 
     else:
         segment, snapshot, phase_out = _cpr_segment(
@@ -468,6 +494,7 @@ def rls(
     training_symbols: ArrayType | None = None,
     *,
     num_taps: int = 21,
+    num_feedback_taps: int = 0,
     sps: int | None = None,
     forgetting_factor: float = 0.99,
     regularization: float = 0.01,
@@ -503,6 +530,17 @@ def rls(
         scale of the unit-power ``constellation`` (used as given).
     num_taps : int, default 21
         Taps per FIR filter.
+    num_feedback_taps : int, default 0
+        Decision-feedback taps per filter: each output also weights the last
+        ``num_feedback_taps`` decisions of every channel (training, pilot or
+        decided symbols), adapted with the feedforward taps as part of one
+        regressor, ``feedback_weights`` of the result.  A decision-feedback
+        equalizer cancels the post-cursor ISI from the decisions, without
+        the noise enhancement of a linear filter that inverts a spectral
+        null (strong bandwidth limitation, dispersion after a square law),
+        at the cost of error propagation after a wrong decision.  Use with
+        ``sps=1`` or after a feedforward stage that resolves the timing;
+        0 is the linear equalizer.  Not combined with ``cpr``.
     sps : int, optional
         Samples per symbol at the input; 1 is the well-conditioned case (see
         Warnings).  Taken from the Signal; required for array input.  A value
@@ -642,6 +680,12 @@ def rls(
     )
     use_pilots = pilot_ref is not None
     inline = _inline_cpr(cpr, constellation, "rls()")
+    num_fb = require_int(num_feedback_taps, "rls(): num_feedback_taps", low=0)
+    if num_fb and cpr is not None:
+        raise ValueError(
+            "rls(): num_feedback_taps does not combine with an inline cpr; "
+            "recover the carrier phase before a decision-feedback stage."
+        )
 
     n_train_log = training_symbols.shape[-1] if training_symbols is not None else 0
     tail_trim = num_taps // 2
@@ -675,12 +719,15 @@ def rls(
         pilot_mask=pilot_mask,
         pilot_gain_db=pilot_gain_db,
         pilots_only=pilots_only,
+        num_feedback_taps=num_fb,
     )
     # Early-halt boundary: freeze W and P once the sliding window reaches the
     # right zero-padding (last num_taps//2 symbols have contaminated windows).
     n_update_halt = max(0, run.n_sym - num_taps // 2)
-    need_decisions = (not pilots_only and run.n_train < run.n_sym) or isinstance(
-        cpr, BPS
+    need_decisions = (
+        (not pilots_only and run.n_train < run.n_sym)
+        or isinstance(cpr, BPS)
+        or (num_fb > 0 and run.n_train < run.n_sym)
     )
     constellation_np = _dd_constellation(
         constellation, "rls()", decisions=need_decisions
@@ -692,7 +739,7 @@ def rls(
     if state is not None and state.inverse_correlation is not None:
         P = state.inverse_correlation.copy()
     else:
-        P = np.eye(run.num_ch * num_taps, dtype=np.complex128) / np.float64(
+        P = np.eye(run.num_ch * (num_taps + num_fb), dtype=np.complex128) / np.float64(
             regularization
         )
     lam, leak = np.float32(forgetting_factor), np.float32(leakage)
@@ -722,11 +769,16 @@ def rls(
                 w_hist,
                 *slicer,
                 *run.pilot_segment(start),
+                run.feedback,
             )
 
         def snapshot() -> _Snapshot:
             """Weights and ``P`` for a later call to resume from."""
-            return _Snapshot(weights=run.W.copy(), inverse_correlation=P.copy())
+            return _Snapshot(
+                weights=run.W.copy(),
+                inverse_correlation=P.copy(),
+                decision_history=run.feedback.copy() if num_fb else None,
+            )
 
     else:
         segment, snapshot, phase_out = _cpr_segment(

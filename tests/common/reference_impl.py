@@ -79,28 +79,41 @@ def lms_reference(
     num_taps: int,
     sps: int,
     step_size: float,
+    num_feedback_taps: int = 0,
 ) -> dict[str, np.ndarray]:
-    """Data-aided then decision-directed butterfly LMS.
+    """Data-aided then decision-directed butterfly LMS, with an optional
+    decision-feedback filter.
 
-    ``e = d - y`` and ``W[i] <- W[i] + mu * conj(e_i) * X``.
-    Returns ``y``, ``e`` of shape ``(C, n_sym)`` and final ``w`` ``(C, C, T)``.
+    ``e = d - y`` and ``W[i] <- W[i] + mu * conj(e_i) * X``.  With ``F``
+    feedback taps, ``y_i`` also adds ``sum_j sum_f conj(B[i,j,f]) d_j[n-1-f]``
+    (decisions before the record are 0) and ``B[i] <- B[i] + mu * conj(e_i)
+    * D`` over the same past decisions ``D`` ``(C, F)``.
+    Returns ``y``, ``e`` of shape ``(C, n_sym)``, final ``w`` ``(C, C, T)``
+    and ``b`` ``(C, C, F)``.
     """
     x, n_sym, _ = prepare_input(samples, sps, num_taps)
     num_ch = x.shape[0]
     d_train = None if training is None else prepare_training(training, num_ch)
     n_train = 0 if d_train is None else min(d_train.shape[-1], n_sym)
     w = identity_taps(num_ch, num_taps)
+    b = np.zeros((num_ch, num_ch, num_feedback_taps), dtype=np.complex128)
+    past = np.zeros((num_ch, num_feedback_taps), dtype=np.complex128)
     y_out = np.zeros((num_ch, n_sym), dtype=np.complex128)
     e_out = np.zeros_like(y_out)
     for n in range(n_sym):
         win = _window(x, n, sps, num_taps)
-        y = _filter(w, win)
+        y = _filter(w, win) + _filter(b, past)
+        decided = np.empty(num_ch, dtype=np.complex128)
         for i in range(num_ch):
             d = d_train[i, n] if n < n_train else _nearest(y[i], constellation)
             e = d - y[i]
             w[i] = w[i] + step_size * np.conj(e) * win
-            y_out[i, n], e_out[i, n] = y[i], e
-    return {"y": y_out, "e": e_out, "w": w}
+            b[i] = b[i] + step_size * np.conj(e) * past
+            y_out[i, n], e_out[i, n], decided[i] = y[i], e, d
+        past = np.concatenate([decided[:, None], past[:, :-1]], axis=1)[
+            :, :num_feedback_taps
+        ]
+    return {"y": y_out, "e": e_out, "w": w, "b": b}
 
 
 def rls_reference(
@@ -113,8 +126,13 @@ def rls_reference(
     forgetting_factor: float,
     regularization: float,
     leakage: float = 0.0,
+    num_feedback_taps: int = 0,
 ) -> dict[str, np.ndarray]:
     """Exponentially weighted (leaky) RLS on the stacked butterfly regressor.
+
+    With ``F`` feedback taps the regressor is the windows of all channels
+    followed by the last ``F`` decisions of all channels (an ordering other
+    than the kernel's, which RLS is invariant to).
 
     ``k = P x / (lam + x^H P x)``, ``W_i <- (1 - gamma) W_i + k conj(e_i)``,
     ``P <- (P - k x^H P) / lam`` with ``P(0) = I / regularization``.  Updates stop
@@ -126,29 +144,38 @@ def rls_reference(
     d_train = None if training is None else prepare_training(training, num_ch)
     n_train = 0 if d_train is None else min(d_train.shape[-1], n_sym)
     n_halt = max(0, n_sym - num_taps // 2)
-    dim = num_ch * num_taps
-    w = identity_taps(num_ch, num_taps).reshape(num_ch, dim)
+    num_fb = num_feedback_taps
+    dim_ff = num_ch * num_taps
+    dim = dim_ff + num_ch * num_fb
+    w = np.zeros((num_ch, dim), dtype=np.complex128)
+    w[:, :dim_ff] = identity_taps(num_ch, num_taps).reshape(num_ch, dim_ff)
     p = np.eye(dim, dtype=np.complex128) / regularization
     lam = forgetting_factor
+    past = np.zeros((num_ch, num_fb), dtype=np.complex128)
     y_out = np.zeros((num_ch, n_sym), dtype=np.complex128)
     e_out = np.zeros_like(y_out)
     for n in range(n_sym):
-        xr = _window(x, n, sps, num_taps).reshape(dim)
+        xr = np.concatenate(
+            [_window(x, n, sps, num_taps).reshape(dim_ff), past.ravel()]
+        )
         y = np.conj(w) @ xr
         e = np.empty(num_ch, dtype=np.complex128)
+        decided = np.empty(num_ch, dtype=np.complex128)
         for i in range(num_ch):
             d = d_train[i, n] if n < n_train else _nearest(y[i], constellation)
-            e[i] = d - y[i]
+            e[i], decided[i] = d - y[i], d
         px = p @ xr
         k = px / (lam + np.real(np.conj(xr) @ px))
         if n < n_halt:
             w = (1.0 - leakage) * w + np.outer(np.conj(e), k)
             p = (p - np.outer(k, np.conj(xr) @ p)) / lam
         y_out[:, n], e_out[:, n] = y, e
+        past = np.concatenate([decided[:, None], past[:, :-1]], axis=1)[:, :num_fb]
     return {
         "y": y_out[:, :n_halt],
         "e": e_out[:, :n_halt],
-        "w": w.reshape(num_ch, num_ch, num_taps),
+        "w": w[:, :dim_ff].reshape(num_ch, num_ch, num_taps),
+        "b": w[:, dim_ff:].reshape(num_ch, num_ch, num_fb),
     }
 
 
