@@ -127,7 +127,7 @@ def _analytic_beat(
         # (0, f_s/2); left in, it adds a constant phasor to the analytic
         # signal and corrupts the beat phase.
         z2 = z2.astype(np.result_type(z2.dtype, np.float32), copy=False)
-        z2 = _hilbert(z2 - xp.mean(z2, axis=-1, keepdims=True), xp)
+        z2 = _fft.analytic_signal(z2 - xp.mean(z2, axis=-1, keepdims=True))
     if combine_polarizations:
         if z2.shape[0] < 2:
             raise ValueError(
@@ -136,21 +136,6 @@ def _analytic_beat(
             )
         return _combine_polarizations(z2, sampling_rate, xp), True, xp
     return z2, was_1d, xp
-
-
-def _hilbert(x: ArrayType, xp: Any) -> ArrayType:
-    """Analytic signal of real ``x`` along the last axis, in its precision.
-
-    ``x + j·H{x}`` by the one-sided spectrum (SciPy's ``hilbert``), through
-    :mod:`commkit._fft`.
-    """
-    n = x.shape[-1]
-    h = xp.zeros(n, dtype=x.dtype)
-    h[0] = 1.0
-    h[1 : (n + 1) // 2] = 2.0
-    if n % 2 == 0:
-        h[n // 2] = 1.0
-    return _fft.ifft(_fft.fft(x, axis=-1) * h, axis=-1)
 
 
 def _combine_polarizations(z2: ArrayType, sampling_rate: float, xp: Any) -> ArrayType:

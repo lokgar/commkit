@@ -51,6 +51,7 @@ from commkit.core import Signal
 from commkit.equalization import (
     ClockToneScan,
     EqualizerResult,
+    KramersKronig,
     Lowdin,
     PolarizationTones,
 )
@@ -221,6 +222,14 @@ def _two_levels(c: Inputs, x: Any) -> Any:
     """Binary levels of a real record, split at each channel's median."""
     a = _arr(x)
     return (a > c.xp.median(a, axis=-1, keepdims=True)).astype(a.dtype)
+
+
+def _shifted(x: Any, offset: float) -> Any:
+    """``x`` plus a constant, as an array or a Signal (a positive intensity
+    from the real phase record)."""
+    if isinstance(x, Signal):
+        return x.replace(samples=x.samples + offset)
+    return x + offset
 
 
 def _identity_taps(c: Inputs, x: Any) -> Any:
@@ -711,6 +720,15 @@ ROWS: list[Row] = [
         RATE_CHANGE,
         call=lambda c, x: _a(x, offset_ppm=200.0),
     ),
+    Row(
+        "commkit.equalization.square_law.correct_square_law",
+        TRANSFORM,
+        data=2,
+        call=lambda c, x: _a(_shifted(x, 1.0), KramersKronig(upsampling=2)),
+        real=True,
+    ),
+    Row("commkit.equalization.square_law.KramersKronig", VALUE),
+    Row("commkit.equalization.square_law.SSBICancellation", VALUE),
     Row("commkit.equalization.iq.GramSchmidt", VALUE),
     Row("commkit.equalization.iq.Lowdin", VALUE),
     Row("commkit.equalization.iq.IQImbalanceEstimate", VALUE),

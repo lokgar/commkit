@@ -10,6 +10,9 @@
 - Linear block equalization: :func:`estimate_channel` (a
   :class:`ChannelEstimate` from a known reference), :func:`correct_channel`
   (its ZF / MMSE inverse) and :func:`apply_taps` (frozen taps).
+- Square-law detection: :func:`correct_square_law` recovers a
+  single-sideband field from its intensity, exactly with
+  :class:`KramersKronig` or approximately with :class:`SSBICancellation`.
 - Sequence detection: :func:`mlse`, the maximum-likelihood sequence through
   a known ISI channel (Viterbi), and :func:`prediction_error_filter`, which
   whitens a coloured noise for it.
@@ -86,6 +89,7 @@ lazy from .polarization import (
     estimate_polarization,
 )
 lazy from .sequence import mlse, prediction_error_filter
+lazy from .square_law import KramersKronig, SSBICancellation, correct_square_law
 
 __all__ = [
     "ChannelEstimate",
@@ -99,12 +103,14 @@ __all__ = [
     "GainEstimate",
     "GramSchmidt",
     "IQImbalanceEstimate",
+    "KramersKronig",
     "Lowdin",
     "PolarizationEstimate",
     "PolarizationTones",
     "PolarizationTonesEstimate",
     "QuadraticPhaseFit",
     "QuadraticPhaseFitEstimate",
+    "SSBICancellation",
     "apply_taps",
     "block_cma",
     "block_lms",
@@ -116,6 +122,7 @@ __all__ = [
     "correct_gain",
     "correct_iq_imbalance",
     "correct_polarization",
+    "correct_square_law",
     "dispersion_compensation_taps",
     "estimate_channel",
     "estimate_chromatic_dispersion",

@@ -1,7 +1,7 @@
 """FFTs on the data's device (private).
 
 Every FFT in the library goes through :func:`fft`, :func:`ifft`, :func:`rfft`
-and :func:`irfft`:
+and :func:`irfft` (and :func:`analytic_signal`, built on them):
 
 - CPU: ``scipy.fft`` on every core.  It keeps complex64 in single precision,
   as cuFFT does, and is about 3x faster than ``numpy.fft`` on one core
@@ -11,6 +11,7 @@ and :func:`irfft`:
 
 from typing import Any
 
+import numpy as np
 lazy import cupy
 lazy import cupyx.scipy.fft
 lazy import scipy.fft
@@ -83,3 +84,19 @@ def rfft(x: ArrayType, n: int | None = None, axis: int = -1) -> ArrayType:
 def irfft(x: ArrayType, n: int | None = None, axis: int = -1) -> ArrayType:
     """Inverse of :func:`rfft`; ``n`` is the output length."""
     return _call("irfft", x, n, axis)
+
+
+def analytic_signal(x: ArrayType) -> ArrayType:
+    """Analytic signal of real ``x`` along the last axis, in its precision.
+
+    ``x + j·H{x}`` by the one-sided spectrum (SciPy's ``hilbert``), so its
+    imaginary part is the circular Hilbert transform of ``x``.
+    """
+    xp = cupy if _is_cupy_array(x) else np
+    n = x.shape[-1]
+    h = xp.zeros(n, dtype=x.dtype)
+    h[0] = 1.0
+    h[1 : (n + 1) // 2] = 2.0
+    if n % 2 == 0:
+        h[n // 2] = 1.0
+    return ifft(fft(x, axis=-1) * h, axis=-1)
