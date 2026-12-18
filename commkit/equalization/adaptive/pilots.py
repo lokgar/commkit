@@ -1,7 +1,5 @@
 """Known pilots of the adaptive equalizers: :class:`EqualizerPilots`."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from typing import Any
 

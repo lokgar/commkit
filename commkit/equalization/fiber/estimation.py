@@ -655,11 +655,13 @@ def _quadratic_phase(
     )
 
 
-_ESTIMATORS: dict[type, Callable[..., ChromaticDispersionEstimate]] = {
-    ClockToneScan: _clock_tone,
-    FourthMomentScan: _fourth_moment,
-    QuadraticPhaseFit: _quadratic_phase,
-}
+_ESTIMATORS: frozendict[type, Callable[..., ChromaticDispersionEstimate]] = frozendict(
+    {
+        ClockToneScan: _clock_tone,
+        FourthMomentScan: _fourth_moment,
+        QuadraticPhaseFit: _quadratic_phase,
+    }
+)
 
 
 def estimate_chromatic_dispersion(

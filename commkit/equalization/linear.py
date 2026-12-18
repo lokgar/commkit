@@ -6,8 +6,6 @@ frequency domain (zero-forcing, or MMSE with a noise variance), and
 :func:`apply_taps` applies frozen equalizer taps.
 """
 
-from __future__ import annotations
-
 import operator
 from dataclasses import dataclass
 from typing import Any

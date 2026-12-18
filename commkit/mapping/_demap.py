@@ -20,8 +20,6 @@ metrics at 16-QAM, 0.69x at 64, 0.44x at 256).  A prior moves the maxima
 off the nearest levels, so it keeps the level metrics.
 """
 
-from __future__ import annotations
-
 import numpy as np
 
 from .._array import require_finite

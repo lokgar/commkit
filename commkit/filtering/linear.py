@@ -375,8 +375,8 @@ def _taps_like(taps: ArrayType, x: ArrayType, xp: Any, function_name: str) -> Ar
 # samples, and overlap-save beyond, faster on long records and bounded in
 # memory.
 _DIRECT_TAPS = 128
-_DIRECT_WORK = {"cpu": 1 << 15, "gpu": 1 << 25}
-_WHOLE_SAMPLES = {"cpu": 1 << 13, "gpu": 1 << 18}
+_DIRECT_WORK = frozendict({"cpu": 1 << 15, "gpu": 1 << 25})
+_WHOLE_SAMPLES = frozendict({"cpu": 1 << 13, "gpu": 1 << 18})
 
 
 def fir_filter(

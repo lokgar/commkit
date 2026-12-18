@@ -4,8 +4,6 @@ Extracted from :mod:`._dd`: :class:`_Slicer`, :class:`_BlockCarrier`,
 :class:`_BlockBps`, :func:`_select_cuda_kernels` and :func:`_block_bps`.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from typing import Any
 

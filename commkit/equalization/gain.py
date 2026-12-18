@@ -7,8 +7,6 @@ divides samples by it, putting them on the reference's or constellation's scale
 before LLRs or soft metrics.
 """
 
-from __future__ import annotations
-
 import logging
 from dataclasses import dataclass
 

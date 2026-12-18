@@ -829,11 +829,15 @@ def plot_carrier_phase_characterization(
     return _finish((fig, axes), show)
 
 
-_LINEWIDTH_PLOTS: dict[type, tuple[Callable[..., tuple[Any, Any] | None], str]] = {
-    FmNoiseFitEstimate: (_plot_frequency_noise_psd, "Frequency-noise PSD"),
-    IncrementEstimate: (_plot_increment_variance, "Phase-increment variance"),
-    DshLorentzianEstimate: (_plot_dsh_beat_psd, "DSH beat spectrum"),
-}
+_LINEWIDTH_PLOTS: frozendict[
+    type, tuple[Callable[..., tuple[Any, Any] | None], str]
+] = frozendict(
+    {
+        FmNoiseFitEstimate: (_plot_frequency_noise_psd, "Frequency-noise PSD"),
+        IncrementEstimate: (_plot_increment_variance, "Phase-increment variance"),
+        DshLorentzianEstimate: (_plot_dsh_beat_psd, "DSH beat spectrum"),
+    }
+)
 
 
 def plot_linewidth_estimate(

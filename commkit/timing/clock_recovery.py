@@ -415,7 +415,7 @@ def _gardner_estimate(
     )
 
 
-_ESTIMATORS = {Gardner: _gardner_estimate}
+_ESTIMATORS = frozendict({Gardner: _gardner_estimate})
 
 
 def estimate_sampling_clock_offset(

@@ -26,8 +26,6 @@ interleaver details are left out).  :class:`StageDecoders` chooses the two
 decoders.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any

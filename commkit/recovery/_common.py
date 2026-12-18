@@ -3,8 +3,6 @@
 PLL loop gains and block-phase estimation, used by the method modules.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from typing import Any
 

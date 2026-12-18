@@ -21,8 +21,6 @@ per block: Numba over blocks on the CPU, and GPU input makes one round
 trip.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -149,7 +147,7 @@ class TurboCode(_Code):
         return pi
 
 
-_QPP_PARAMETERS = {k: (f1, f2) for k, f1, f2 in _QPP}
+_QPP_PARAMETERS = frozendict({k: (f1, f2) for k, f1, f2 in _QPP})
 # 1 + D^2 + D^3 (feedback) and 1 + D + D^3, MSB the current input.
 _RSC: _Trellis = _trellis((0b1101,), 4, feedback=0b1011, systematic=True)
 

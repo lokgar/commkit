@@ -471,12 +471,14 @@ def _plot_pilot_tones(
     return _finish((fig, output_axes), show, xlim=xlim, ylim=ylim, legend=legend)
 
 
-_PANELS: dict[type, tuple[str, ...]] = {
-    PilotTonesEstimate: ("differential", "phase"),
-    PilotToneEstimate: ("spectrum", "phase"),
-    PilotInterpolationEstimate: ("pilots", "trajectory"),
-    CarrierPhaseEstimate: ("trajectory",),
-}
+_PANELS: frozendict[type, tuple[str, ...]] = frozendict(
+    {
+        PilotTonesEstimate: ("differential", "phase"),
+        PilotToneEstimate: ("spectrum", "phase"),
+        PilotInterpolationEstimate: ("pilots", "trajectory"),
+        CarrierPhaseEstimate: ("trajectory",),
+    }
+)
 
 
 def plot_carrier_phase_estimate(

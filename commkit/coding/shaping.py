@@ -28,8 +28,6 @@ labels with a sign bit per real dimension and the same amplitude label for
 ``±a``: Gray QAM and bipolar PAM as the factories build them.
 """
 
-from __future__ import annotations
-
 import math
 from dataclasses import dataclass
 from functools import cached_property

@@ -20,8 +20,6 @@ Conventions shared with the library's documented contract:
   taps are the centre-tap identity ``W[i, i, T // 2] = 1``.
 """
 
-from __future__ import annotations
-
 import numpy as np
 
 

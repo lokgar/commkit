@@ -11,8 +11,6 @@ paths read it here: LLRs and decisions in ``mapping``, the PLL and BPS of
 ``PAS`` in ``coding``.
 """
 
-from __future__ import annotations
-
 from typing import NamedTuple
 
 import numpy as np

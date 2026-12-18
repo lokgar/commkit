@@ -813,6 +813,21 @@ class TestFrameReviewFixes:
         with pytest.raises(ValueError):
             dataclasses.replace(f, payload_blocks=8)  # the conflict replace() avoids
 
+    def test_copy_replace_resizes_a_block_sized_frame(self) -> None:
+        import copy
+
+        f = SingleCarrierFrame(
+            payload_constellation=Constellation.qam(16),
+            payload_code=self.CODE,
+            payload_blocks=4,
+        )
+        g = copy.replace(f, payload_blocks=8)
+        assert g.payload_num_symbols == 2 * f.payload_num_symbols
+        h = copy.replace(f, payload_num_symbols=14)
+        assert h.payload_blocks is None and h.payload_num_symbols == 14
+        with pytest.raises(ValueError, match="payload_blocks"):
+            copy.replace(f, payload_num_symbols=15, payload_blocks=8)
+
     def test_size_given_either_way_compares_equal(self) -> None:
         by_blocks = SingleCarrierFrame(
             payload_constellation=Constellation.qam(16),

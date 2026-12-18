@@ -4,8 +4,6 @@ Normalization, padding, weight initialization, validation and blind criteria,
 used by the sequential and block equalizers (and ``linear.apply_taps``).
 """
 
-from __future__ import annotations
-
 from typing import Any
 
 import numpy as np

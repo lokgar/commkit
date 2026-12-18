@@ -196,9 +196,9 @@ def _gram_schmidt(
     return inv_i, xp.zeros_like(sii), -(siq / sii) * inv_q, inv_q
 
 
-_IQ_CORRECTORS: dict[
+_IQ_CORRECTORS: frozendict[
     type, Callable[[ArrayType, ArrayType, ArrayType, ModuleType], _Coefficients]
-] = {Lowdin: _lowdin, GramSchmidt: _gram_schmidt}
+] = frozendict({Lowdin: _lowdin, GramSchmidt: _gram_schmidt})
 
 
 def correct_iq_imbalance(

@@ -15,8 +15,6 @@ prior (:class:`~commkit.coding.CCDM`, :class:`~commkit.coding.PAS`) are in
 :mod:`commkit.coding.shaping`.
 """
 
-from __future__ import annotations
-
 from functools import lru_cache
 
 import numpy as np

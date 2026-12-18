@@ -9,8 +9,6 @@ at many fixed points is one :func:`~commkit.coding._gf2.matmul_mod2`.
 Used by the BCH and Reed-Solomon codes of :mod:`commkit.coding.algebraic`.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any
@@ -23,22 +21,24 @@ from ..backend import ArrayType, _device_tables, get_array_module
 # Primitive polynomials (with the x^m term), the common choice per degree:
 # x^8 + x^4 + x^3 + x^2 + 1 is the one of ITU-T G.709 and the IEEE 802.3
 # RS codes over GF(2^8); x^10 + x^3 + 1 that of IEEE 802.3 clause 91.
-PRIMITIVE = {
-    3: 0xB,
-    4: 0x13,
-    5: 0x25,
-    6: 0x43,
-    7: 0x89,
-    8: 0x11D,
-    9: 0x211,
-    10: 0x409,
-    11: 0x805,
-    12: 0x1053,
-    13: 0x201B,
-    14: 0x4443,
-    15: 0x8003,
-    16: 0x1100B,
-}
+PRIMITIVE = frozendict(
+    {
+        3: 0xB,
+        4: 0x13,
+        5: 0x25,
+        6: 0x43,
+        7: 0x89,
+        8: 0x11D,
+        9: 0x211,
+        10: 0x409,
+        11: 0x805,
+        12: 0x1053,
+        13: 0x201B,
+        14: 0x4443,
+        15: 0x8003,
+        16: 0x1100B,
+    }
+)
 
 
 @dataclass(frozen=True)

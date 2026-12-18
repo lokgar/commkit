@@ -21,8 +21,6 @@ This module holds container adaptation only: numerical code receives arrays
 and fully resolved scalar metadata.
 """
 
-from __future__ import annotations
-
 from typing import Any, Generic, Literal, TypeVar, cast, overload
 
 import numpy as np

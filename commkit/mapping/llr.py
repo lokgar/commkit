@@ -9,8 +9,6 @@ The arithmetic lives in the private ``_demap`` module, below
 :class:`Constellation`, which computes the LLRs.
 """
 
-from __future__ import annotations
-
 from ..backend import ArrayType, dispatch
 from ..core._signal_input import SignalInput
 from ..core.signal import Signal

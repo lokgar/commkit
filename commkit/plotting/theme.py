@@ -556,10 +556,12 @@ def _trace(
     return _to_host(x), _to_host(y)
 
 
-_SI_PREFIXES = {
-    -24: "y", -21: "z", -18: "a", -15: "f", -12: "p", -9: "n", -6: "µ",
-    -3: "m", 0: "", 3: "k", 6: "M", 9: "G", 12: "T", 15: "P", 18: "E",
-}  # fmt: skip
+_SI_PREFIXES = frozendict(
+    {
+        -24: "y", -21: "z", -18: "a", -15: "f", -12: "p", -9: "n", -6: "µ",
+        -3: "m", 0: "", 3: "k", 6: "M", 9: "G", 12: "T", 15: "P", 18: "E",
+    }
+)  # fmt: skip
 _UNIT = re.compile(r"\[([^\[\]]+)\](?!.*\[)")  # the last [unit]
 
 

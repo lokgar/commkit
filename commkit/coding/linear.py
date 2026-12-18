@@ -13,8 +13,6 @@ for small codes and as a test oracle) and :class:`Chase` (soft, Chase-II
 over any hard decoder, with Pyndiah's soft output; also for BCH codes).
 """
 
-from __future__ import annotations
-
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache, cached_property
@@ -380,7 +378,7 @@ def _syndrome_table(
                 "pass a smaller max_weight."
             )
         pos = np.fromiter(
-            (p for c in combinations(range(n), w) for p in c), dtype=np.int64
+            (*c for c in combinations(range(n), w)), dtype=np.int64
         ).reshape(-1, w)
         syn = np.bitwise_xor.reduce(column_syndromes[pos], axis=1)
         new = ~found[syn]

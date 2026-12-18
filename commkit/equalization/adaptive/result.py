@@ -4,8 +4,6 @@
 ``state``, an :class:`EqualizerState`, continues a later call.
 """
 
-from __future__ import annotations
-
 import logging
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -89,7 +87,7 @@ class EqualizerState(_Record):
 
 
 # (state made by, continued by): equalizer changes a state may carry over.
-_HANDOVER = {("cma", "rde"), ("block_cma", "block_rde")}
+_HANDOVER = frozenset({("cma", "rde"), ("block_cma", "block_rde")})
 
 
 def _check_state(

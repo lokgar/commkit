@@ -26,8 +26,6 @@ drops its graphs: freed back to CuPy's pool, their blocks would go to later
 allocations that every replay then overwrites.
 """
 
-from __future__ import annotations
-
 import contextlib
 import threading
 from collections.abc import Callable, Hashable

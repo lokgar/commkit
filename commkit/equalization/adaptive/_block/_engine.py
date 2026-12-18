@@ -9,8 +9,6 @@ caller's result assembly.  :func:`_fdaf_forward` and
 block uses.
 """
 
-from __future__ import annotations
-
 import functools
 from collections.abc import Callable
 from dataclasses import dataclass

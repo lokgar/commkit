@@ -3,8 +3,6 @@
 :func:`block_lms`, re-exported by :mod:`commkit.equalization`.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
 from typing import Any
 

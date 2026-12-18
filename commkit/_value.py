@@ -19,8 +19,6 @@ Arrays on different devices never compare equal: equality makes no
 transfer.  Used by the value objects and result classes across the package.
 """
 
-from __future__ import annotations
-
 import dataclasses
 import numbers
 from typing import Any, ClassVar

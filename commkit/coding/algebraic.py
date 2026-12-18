@@ -26,8 +26,6 @@ clauses 91 and 119, RS(528,514) and RS(544,514) over GF(2^10)),
 :meth:`~ReedSolomonCode.xgspon` (ITU-T G.9807.1, RS(248,216)).
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any

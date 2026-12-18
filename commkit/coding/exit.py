@@ -52,8 +52,6 @@ Limitations, common to all EXIT analysis:
   AWGN, or with shaped symbols, needs its own model.
 """
 
-from __future__ import annotations
-
 import math
 from dataclasses import dataclass, field
 from functools import cache

@@ -1,7 +1,5 @@
 """Tests for pilot-aided and pilot-only adaptive equalization across all 7 equalizers."""
 
-from __future__ import annotations
-
 import dataclasses
 
 import numpy as np

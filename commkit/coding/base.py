@@ -14,8 +14,6 @@ Layout: bits and LLRs are ``(N,)`` or ``(C, N)``, blocks concatenated
 along the last axis; a block never spans channels.
 """
 
-from __future__ import annotations
-
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass

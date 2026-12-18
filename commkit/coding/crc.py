@@ -18,8 +18,6 @@ CRC11, CRC16, CRC24A, CRC24B, CRC24C; LTE's CRC24A and CRC24B are the
 same) and :meth:`CRC.ethernet` (IEEE 802.3 clause 3.2.9, CRC-32).
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from functools import cached_property
 
@@ -33,14 +31,16 @@ from .base import _CODECS, _Code, _Codec, _Decoded, _hard
 __all__ = ["CRC"]
 
 # 3GPP TS 38.212 clause 5.1: generator polynomials without the leading term.
-_NR = {
-    "6": (6, 0x21),
-    "11": (11, 0x621),
-    "16": (16, 0x1021),
-    "24A": (24, 0x864CFB),
-    "24B": (24, 0x800063),
-    "24C": (24, 0xB2B117),
-}
+_NR = frozendict(
+    {
+        "6": (6, 0x21),
+        "11": (11, 0x621),
+        "16": (16, 0x1021),
+        "24A": (24, 0x864CFB),
+        "24B": (24, 0x800063),
+        "24C": (24, 0xB2B117),
+    }
+)
 
 
 @dataclass(frozen=True, eq=False)

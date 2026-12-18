@@ -1,7 +1,5 @@
 """End-to-end Signal pipeline benchmarks for copy-cost regression tracking."""
 
-from __future__ import annotations
-
 import gc
 import tracemalloc
 

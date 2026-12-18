@@ -13,8 +13,6 @@ between the segments, plus the input from ``resume`` on, is the
 :class:`EqualizerState` that a later call continues from.
 """
 
-from __future__ import annotations
-
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any

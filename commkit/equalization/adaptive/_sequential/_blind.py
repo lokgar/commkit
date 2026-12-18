@@ -3,8 +3,6 @@
 :func:`cma` and :func:`rde`, re-exported by :mod:`commkit.equalization`.
 """
 
-from __future__ import annotations
-
 from typing import Any
 
 import numpy as np

@@ -11,8 +11,6 @@ counts, also from your own simulation loop, for
 the device, through the private block functions (one INFO line per call).
 """
 
-from __future__ import annotations
-
 import logging
 from dataclasses import dataclass
 from typing import Any

@@ -20,8 +20,6 @@ Scope: the mother code with ``E = N`` transmitted bits; NR's rate
 matching, parity-check bits and input interleaving are not included.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any

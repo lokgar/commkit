@@ -12,8 +12,6 @@ pulse-shapes a symbol sequence to unit symbol power and :func:`expand`
 inserts zeros between samples.
 """
 
-from __future__ import annotations
-
 import math
 from typing import Any
 

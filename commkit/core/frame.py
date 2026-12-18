@@ -6,8 +6,6 @@ payload, pilots, guard intervals, MIMO channels) and builds it into a
 cuts the payload out of a frame Signal at one sample per symbol.
 """
 
-from __future__ import annotations
-
 import dataclasses
 import math
 from dataclasses import dataclass, field
@@ -399,6 +397,8 @@ class SingleCarrierFrame:
         elif "payload_blocks" in changes or self.payload_blocks is not None:
             changes["payload_num_symbols"] = None
         return dataclasses.replace(self, **changes)
+
+    __replace__ = replace
 
     def _with_stored(
         self,

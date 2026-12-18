@@ -9,8 +9,6 @@ Containers are frozen dataclasses: every update returns a new object through
 :meth:`Signal.replace`, which validates the changed fields.
 """
 
-from __future__ import annotations
-
 import copy
 import dataclasses
 import types
@@ -340,6 +338,8 @@ class Signal(_Record):
             _check_reference(new)
         return new
 
+    __replace__ = replace
+
     # -------------------------------------------------------------------------
     # Convenience
     # -------------------------------------------------------------------------
@@ -581,7 +581,9 @@ class Signal(_Record):
 _FIELD_NAMES = frozenset(f.name for f in dataclasses.fields(Signal))
 
 # Summary label of each domain.
-_DOMAIN_NAMES = {"DIG": "DIG (digital baseband)", "RF": "RF", "OPT": "OPT (optical)"}
+_DOMAIN_NAMES = frozendict(
+    {"DIG": "DIG (digital baseband)", "RF": "RF", "OPT": "OPT (optical)"}
+)
 
 
 def _validate_samples(v: Any) -> Any:

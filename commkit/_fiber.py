@@ -63,8 +63,6 @@ before each replay.  complex128 input runs the plain CuPy stages, without
 the fused kernels and the graph.
 """
 
-from __future__ import annotations
-
 import functools
 import math
 from collections.abc import Callable

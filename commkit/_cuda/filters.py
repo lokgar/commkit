@@ -15,12 +15,14 @@ lazy from . import compiler
 _IIR_MAX_S = 16
 _IIR_THREADS = 128
 # Sample dtype -> (sample type, state type) of the iir.cu templates.
-_IIR_TYPES = {
-    "float32": ("float", "double"),
-    "float64": ("double", "double"),
-    "complex64": ("complex<float>", "complex<double>"),
-    "complex128": ("complex<double>", "complex<double>"),
-}
+_IIR_TYPES = frozendict(
+    {
+        "float32": ("float", "double"),
+        "float64": ("double", "double"),
+        "complex64": ("complex<float>", "complex<double>"),
+        "complex128": ("complex<double>", "complex<double>"),
+    }
+)
 
 
 def _iir_factory() -> Callable[..., Any]:
@@ -117,12 +119,14 @@ def _iir_factory() -> Callable[..., Any]:
 
 
 #: Sample dtype -> (sample type, real type) of the ``interpolate`` kernel.
-_INTERP_TYPES = {
-    "float32": ("float", "float"),
-    "float64": ("double", "double"),
-    "complex64": ("complex<float>", "float"),
-    "complex128": ("complex<double>", "double"),
-}
+_INTERP_TYPES = frozendict(
+    {
+        "float32": ("float", "float"),
+        "float64": ("double", "double"),
+        "complex64": ("complex<float>", "float"),
+        "complex128": ("complex<double>", "double"),
+    }
+)
 
 
 def _interpolate_factory(half: int = 24) -> Callable[..., Any]:

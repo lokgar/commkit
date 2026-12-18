@@ -387,6 +387,21 @@ class TestSignalCloningAndProvenance:
         assert new.reference is s.reference
         assert s.sampling_rate == 2.0
 
+    def test_signal_copy_replace_matches_method(self, xp):
+        """copy.replace() dispatches to Signal.replace() with validation."""
+        import copy
+
+        s = Signal(
+            samples=xp.arange(8),
+            sampling_rate=2.0,
+            symbol_rate=1.0,
+            reference=Reference(symbols=xp.arange(4) * 1.0),
+        )
+        new = copy.replace(s, sampling_rate=4.0)
+        assert new is not s and new.sampling_rate == 4.0 and new.samples is s.samples
+        with pytest.raises(ValueError, match="domain"):
+            copy.replace(s, domain="invalid")
+
     def test_signal_is_frozen(self, xp):
         import dataclasses
 

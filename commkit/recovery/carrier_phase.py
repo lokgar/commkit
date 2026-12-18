@@ -48,16 +48,20 @@ CarrierPhaseMethod = (
     | ConstantPhase
 )
 
-_ESTIMATORS: dict[type, Callable[[ArrayType, Any, _Context], CarrierPhaseEstimate]] = {
-    BPS: _bps,
-    ViterbiViterbi: _viterbi_viterbi,
-    Tikhonov: _tikhonov,
-    PLL: _pll,
-    PilotInterpolation: _pilot_aided,
-    PilotTone: _pilot_tone,
-    PilotTones: _pilot_tones,
-    ConstantPhase: _data_aided,
-}
+_ESTIMATORS: frozendict[
+    type, Callable[[ArrayType, Any, _Context], CarrierPhaseEstimate]
+] = frozendict(
+    {
+        BPS: _bps,
+        ViterbiViterbi: _viterbi_viterbi,
+        Tikhonov: _tikhonov,
+        PLL: _pll,
+        PilotInterpolation: _pilot_aided,
+        PilotTone: _pilot_tone,
+        PilotTones: _pilot_tones,
+        ConstantPhase: _data_aided,
+    }
+)
 
 # Methods that read one symbol per sample (the tone methods read the
 # oversampled waveform).

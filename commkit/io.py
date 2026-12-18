@@ -42,8 +42,6 @@ objects are rebuilt only from the classes of :mod:`commkit.coding`, by
 calling their constructors with the stored fields.
 """
 
-from __future__ import annotations
-
 import dataclasses
 import json
 from pathlib import Path

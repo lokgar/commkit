@@ -5,8 +5,6 @@ behind them, :func:`_block_fdaf_blind`; re-exported by
 :mod:`commkit.equalization`.
 """
 
-from __future__ import annotations
-
 import functools
 from dataclasses import dataclass, field
 from typing import Any

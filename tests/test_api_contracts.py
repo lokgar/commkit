@@ -33,8 +33,6 @@ Once a function is deleted, ``test_rows_resolve`` fails until its row is
 deleted too.
 """
 
-from __future__ import annotations
-
 import importlib
 import inspect
 import pkgutil

@@ -260,12 +260,14 @@ def _plot_blockwise(
     return _finish((fig, output_axes), show, xlim=xlim, ylim=ylim, legend=legend)
 
 
-_PANELS: dict[type, tuple[str, ...]] = {
-    MthPowerEstimate: ("spectrum",),
-    MengaliMorelliEstimate: ("magnitude", "phase"),
-    PilotSlopeEstimate: ("pilots",),
-    BlockwiseFrequencyEstimate: ("frequency", "phase"),
-}
+_PANELS: frozendict[type, tuple[str, ...]] = frozendict(
+    {
+        MthPowerEstimate: ("spectrum",),
+        MengaliMorelliEstimate: ("magnitude", "phase"),
+        PilotSlopeEstimate: ("pilots",),
+        BlockwiseFrequencyEstimate: ("frequency", "phase"),
+    }
+)
 
 
 def plot_frequency_offset_estimate(

@@ -13,15 +13,17 @@ from ._array import require_int
 from .logger import logger
 
 # Standard Barker codes
-_BARKER_SEQUENCES = {
-    2: [1, -1],
-    3: [1, 1, -1],
-    4: [1, 1, -1, 1],
-    5: [1, 1, 1, -1, 1],
-    7: [1, 1, 1, -1, -1, 1, -1],
-    11: [1, 1, 1, -1, -1, -1, 1, -1, -1, 1, -1],
-    13: [1, 1, 1, 1, 1, -1, -1, 1, 1, -1, 1, -1, 1],
-}
+_BARKER_SEQUENCES = frozendict(
+    {
+        2: (1, -1),
+        3: (1, 1, -1),
+        4: (1, 1, -1, 1),
+        5: (1, 1, 1, -1, 1),
+        7: (1, 1, 1, -1, -1, 1, -1),
+        11: (1, 1, 1, -1, -1, -1, 1, -1, -1, 1, -1),
+        13: (1, 1, 1, 1, 1, -1, -1, 1, 1, -1, 1, -1, 1),
+    }
+)
 
 
 def barker_sequence(num_symbols: int) -> np.ndarray:

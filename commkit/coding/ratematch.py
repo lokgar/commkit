@@ -11,8 +11,6 @@ them like any other:
   positive LLR).  Rate down, the code's correction power kept.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any

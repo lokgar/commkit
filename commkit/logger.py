@@ -75,16 +75,18 @@ class _ColorFormatter(logging.Formatter):
 # configures logging or calls ``set_log_level``.
 logger = logging.getLogger("commkit")
 
-_LEVEL_NAMES = {
-    "CRITICAL": logging.CRITICAL,
-    "FATAL": logging.FATAL,
-    "ERROR": logging.ERROR,
-    "WARN": logging.WARNING,
-    "WARNING": logging.WARNING,
-    "INFO": logging.INFO,
-    "DEBUG": logging.DEBUG,
-    "NOTSET": logging.NOTSET,
-}
+_LEVEL_NAMES = frozendict(
+    {
+        "CRITICAL": logging.CRITICAL,
+        "FATAL": logging.FATAL,
+        "ERROR": logging.ERROR,
+        "WARN": logging.WARNING,
+        "WARNING": logging.WARNING,
+        "INFO": logging.INFO,
+        "DEBUG": logging.DEBUG,
+        "NOTSET": logging.NOTSET,
+    }
+)
 
 
 def set_log_level(level: int | str) -> None:

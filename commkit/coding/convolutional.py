@@ -18,8 +18,6 @@ forward-backward recursion are shared with the recursive systematic
 constituents of :class:`~commkit.coding.TurboCode`.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from functools import cached_property
 from typing import NamedTuple

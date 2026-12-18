@@ -3,8 +3,6 @@
 :func:`lms` and :func:`rls`, re-exported by :mod:`commkit.equalization`.
 """
 
-from __future__ import annotations
-
 from collections.abc import Callable
 from typing import Any
 

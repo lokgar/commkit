@@ -732,12 +732,14 @@ def _spectral_peak(
 
 
 #: Estimator per method type.
-_ESTIMATORS: dict[type, Callable[..., FrequencyOffsetEstimate]] = {
-    MthPower: _mth_power,
-    MengaliMorelli: _mengali_morelli,
-    PilotSlope: _pilot_slope,
-    SpectralPeak: _spectral_peak,
-}
+_ESTIMATORS: frozendict[type, Callable[..., FrequencyOffsetEstimate]] = frozendict(
+    {
+        MthPower: _mth_power,
+        MengaliMorelli: _mengali_morelli,
+        PilotSlope: _pilot_slope,
+        SpectralPeak: _spectral_peak,
+    }
+)
 
 
 def _block_starts(n: int, block_size: int, overlap: float) -> tuple[list[int], int]:

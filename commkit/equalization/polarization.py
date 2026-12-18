@@ -8,8 +8,6 @@ tracked over time.  :func:`correct_polarization`
 applies the estimate.
 """
 
-from __future__ import annotations
-
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -886,6 +884,6 @@ def correct_polarization(
     return inp.wrap(demuxed.astype(x.dtype, copy=False))
 
 
-_ESTIMATORS: dict[type, Callable[..., PolarizationEstimate]] = {
-    PolarizationTones: _estimate_tones
-}
+_ESTIMATORS: frozendict[type, Callable[..., PolarizationEstimate]] = frozendict(
+    {PolarizationTones: _estimate_tones}
+)

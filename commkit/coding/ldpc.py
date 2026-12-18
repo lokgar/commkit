@@ -24,8 +24,6 @@ Their EXIT analysis, :func:`~commkit.coding.ldpc_exit_curves` and
 :func:`~commkit.coding.ldpc_threshold`, is in :mod:`commkit.coding.exit`.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from functools import cache, cached_property
 from typing import Any, NamedTuple

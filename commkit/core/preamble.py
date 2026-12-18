@@ -6,8 +6,6 @@ body (see :class:`~commkit.core.SingleCarrierFrame`) and found again by
 take a distinct root per channel.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass, field
 from typing import Any
 

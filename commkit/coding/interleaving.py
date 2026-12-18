@@ -12,8 +12,6 @@ a channel or of an inner decoder from an outer code, and define the
 constituent permutation of turbo codes and the bit layout of PAS.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from typing import Any
 
