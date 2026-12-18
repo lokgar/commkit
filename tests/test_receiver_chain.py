@@ -45,11 +45,21 @@ def _frequency_offset(sig: Any, frequency: float) -> Any:
 class TestCodedSisoChain:
     """LDPC rate 3/4 (short frames) on 16-QAM at Es/N0 = 14 dB: pre-FEC BER
     near 1e-2, well inside the code's threshold, so every codeword decodes
-    when each impairment is undone."""
+    when each impairment is undone.
+
+    The 1 MHz linewidth (``Δν T = 3.1e-5``, about a fifth of BPS's 1 dB
+    tolerance for 16-QAM) is what makes the carrier recovery necessary.  The
+    trained LMS is itself a decision-directed phase loop, of gain about
+    ``μ · num_taps = 0.015`` per symbol on its unit-power regressor: it
+    follows a 200 kHz laser with only occasional quadrant slips (without
+    BPS, 1 of 8 phase-noise seeds failed as a chain; the rest lost 1.5 to
+    3 dB), while at 1 MHz it slips in every realization (40 seeds: FER at
+    least 0.625)."""
 
     C16 = Constellation.qam(16)
     CODE = LDPCCode.dvbs2("3/4", frame="short")
     ESN0_DB = 14.0
+    LINEWIDTH = 1e6
     TRAIN = 2000
 
     def _transmit(self, device: str, blocks: int = 8) -> tuple[Any, Any, Any]:
@@ -69,7 +79,7 @@ class TestCodedSisoChain:
         x = ck.filtering.fir_filter(x, isi)
         x = ck.timing.apply_delay(x, delay=0.4)
         x = _frequency_offset(x, 0.9e9)
-        x = ck.impairments.apply_phase_noise(x, linewidth=2e5, rng=2)
+        x = ck.impairments.apply_phase_noise(x, linewidth=self.LINEWIDTH, rng=2)
         rx = ck.impairments.apply_awgn(x, esn0_db=self.ESN0_DB, rng=3)
         return frame, tx, rx
 
@@ -115,7 +125,8 @@ class TestCodedSisoChain:
         """FER 0 against the source bits, and a pre-FEC BER between AWGN
         theory at 14 dB (9.4e-3, less a 4-sigma margin) and theory 1.5 dB
         lower (2.2e-2), the stated budget for the ISI's noise enhancement,
-        the phase noise and the LMS misadjustment (measured: 1.6e-2).
+        the phase noise and the LMS misadjustment (measured: 1.7e-2, and 1.6e-2
+        to 1.8e-2 over 40 phase-noise seeds).
 
         0 failures in 8 codewords bound the FER below 0.31 at 95 %; the slow
         run's 96 codewords bound it below 0.031."""
@@ -130,17 +141,25 @@ class TestCodedSisoChain:
     @pytest.mark.allow_warnings
     @pytest.mark.parametrize("omit", ["frequency", "timing", "cpr", "equalizer"])
     def test_each_correction_is_needed(self, backend_device: str, omit: str) -> None:
-        """Leaving the frequency, timing or phase correction out breaks the
-        chain: the pre-FEC BER rises above 0.1 and at least a quarter of the
-        codewords fail (measured: FER 0.88-1.0, pre-FEC BER 0.45-0.50).  This
+        """Leaving any correction out fails the criteria of
+        :meth:`test_every_codeword_decodes`.
+
+        Without the frequency or timing correction nothing decodes: the
+        pre-FEC BER rises above 0.1 and at least a quarter of the codewords
+        fail (measured: FER 0.88-1.0, pre-FEC BER 0.45-0.50).  Without BPS
+        the LMS's own phase tracking slips (class docstring), at a random
+        point of the record, so the pre-FEC BER exceeds the budget (2.2e-2)
+        and more than a quarter of the codewords fail (over 40 phase-noise
+        seeds: pre-FEC BER at least 0.089, FER at least 0.625).  This
         channel's ISI is mild, so without the equalizer the code still
-        decodes, but the pre-FEC BER leaves the budget of
-        :meth:`test_every_codeword_decodes`, AWGN theory 1.5 dB lower (2.2e-2;
-        measured 3.1e-2)."""
+        decodes, but the pre-FEC BER leaves the budget (measured 3.4e-2)."""
         frame, tx, rx = self._transmit(backend_device)
         pre, fer = self._score(self._receive(rx, frame, tx, omit))
+        budget = qam16_gray_ber(10 ** ((self.ESN0_DB - 1.5) / 10))
         if omit == "equalizer":
-            assert pre > qam16_gray_ber(10 ** ((self.ESN0_DB - 1.5) / 10)), pre
+            assert pre > budget, pre
+        elif omit == "cpr":
+            assert pre > budget and fer > 0.25, (pre, fer)
         else:
             assert pre > 0.1 and fer > 0.25, (pre, fer)
 
@@ -158,20 +177,35 @@ class TestCodedSisoChain:
 
 
 class TestDualPolChain:
-    """Two independent QPSK streams at Es/N0 = 10 dB (40000 symbols, scored
+    """Two independent QPSK streams at Es/N0 = 10 dB (80000 symbols, scored
     over the second half after one permutation and one quadrant per stream):
-    a blind receiver separates them and comes within 1 dB of AWGN theory."""
+    a blind receiver separates them and comes within 1 dB of AWGN theory.
+
+    The block RDE is blind to phase, so without BPS a stream is decided
+    correctly only while the laser phase stays in the quadrant resolved
+    over the scored record.  How far a Wiener phase wanders there is set by
+    ``2π Δν T`` times the scored length (``σ = 3.96`` rad here), while
+    BPS's penalty is set by ``Δν T`` alone (``6.3e-5``, a sixth of its 1 dB
+    tolerance for QPSK).  For the phase alone (100 000 simulated paths,
+    the exact QPSK SER at each instant's phase error, minimised over a
+    continuous offset rather than the four quadrants scoring may choose),
+    the SER without carrier recovery stays above 0.074 on every path and
+    above 0.3 on 96 %; at the 500 kHz of 40 000 symbols it was below 0.3 on
+    81 %, which is how a CPU or GPU realization could pass without BPS."""
 
     C = Constellation.psk(4)
     ESN0_DB = 10.0
-    N = 40000
+    LINEWIDTH = 2e6
+    N = 80000
 
     def _run(self, xp: Any, omit: str | None) -> np.ndarray:
         x = make_channel_signal(self.C, self.N, theta=np.deg2rad(30.0),
                                 dgd=0.5 / RS, dgd_theta=np.pi / 8, num_channels=2,
                                 symbol_rate=RS, seed=4, xp=xp)  # fmt: skip
         x = _frequency_offset(x, 0.6e9)
-        x = ck.impairments.apply_phase_noise(x, linewidth=5e5, shared_lo=True, rng=2)
+        x = ck.impairments.apply_phase_noise(
+            x, linewidth=self.LINEWIDTH, shared_lo=True, rng=2
+        )
         y = ck.impairments.apply_awgn(x, esn0_db=self.ESN0_DB, rng=3)
         if omit != "frequency":
             foe = ck.frequency.estimate_frequency_offset(
@@ -186,9 +220,10 @@ class TestDualPolChain:
         return scoring.blind_ser(z, x.reference.symbols, self.C, skip=self.N // 2)
 
     def test_streams_separate_near_theory(self, xp: Any) -> None:
-        """SER per stream between half the AWGN theory (1.6e-3) and theory
-        1 dB lower (4.8e-3), the budget for misadjustment, phase noise and
-        the frequency estimate's residual (measured: 1.6e-3 to 2.7e-3)."""
+        """SER per stream between half the AWGN theory (theory 1.6e-3) and
+        theory 1 dB lower (4.8e-3), the budget for misadjustment, phase
+        noise and the frequency estimate's residual (measured: 2.4e-3 to
+        3.2e-3 over 10 phase-noise seeds on each device)."""
         s = self._run(xp, None)
         p = qam_ser(4, 10 ** (self.ESN0_DB / 10))
         assert np.all(s > 0.5 * p), s
@@ -197,9 +232,14 @@ class TestDualPolChain:
     @pytest.mark.allow_warnings
     @pytest.mark.parametrize("omit", ["frequency", "cpr", "equalizer"])
     def test_each_correction_is_needed(self, xp: Any, omit: str) -> None:
-        """Without any one block both streams fail (SER above 0.3; measured
-        0.52-0.75)."""
-        assert np.all(self._run(xp, omit) > 0.3)
+        """Without any one block both streams fail.  Without the frequency
+        correction or the equalizer nothing is decided (SER above 0.3;
+        measured 0.63-0.75).  Without BPS the SER stays above 0.05, ten times
+        the bound of :meth:`test_streams_separate_near_theory`, where the
+        phase alone gives at least 0.074 (class docstring; measured 0.42-0.77
+        over 10 seeds on each device)."""
+        floor = 0.05 if omit == "cpr" else 0.3
+        assert np.all(self._run(xp, omit) > floor)
 
 
 class TestFiberChain:
