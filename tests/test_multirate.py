@@ -232,13 +232,20 @@ class TestPeriodicResampling:
             )
 
 
+@pytest.mark.parametrize(
+    "dtype", [np.float32, np.complex64], ids=["float32", "complex64"]
+)
 @pytest.mark.parametrize(("up", "down"), [(1, 2), (3, 2), (2, 1)])
-def test_polyphase_keeps_single_precision(xp, up, down):
-    """Real float32 input stays float32 on every device, and the GPU applies
-    the CPU's anti-aliasing filter: the outputs agree to float32 rounding
-    (cupyx alone designs its filter in float64 and promotes the data)."""
-    x_host = np.random.default_rng(0).standard_normal(2048).astype(np.float32)
+def test_polyphase_keeps_single_precision(xp, dtype, up, down):
+    """Single-precision input stays float32 / complex64 on every device, and
+    matches SciPy's output to float32 rounding."""
+    rng = np.random.default_rng(0)
+    x_host = (
+        rng.standard_normal(2048) + 1j * rng.standard_normal(2048)
+        if dtype is np.complex64
+        else rng.standard_normal(2048)
+    ).astype(dtype)
     y = multirate.resample(xp.asarray(x_host), up=up, down=down)
-    assert y.dtype == xp.float32
+    assert y.dtype == xp.dtype(dtype)
     reference = multirate.resample(x_host, up=up, down=down)
     np.testing.assert_allclose(to_numpy(y), reference, atol=2e-6)
