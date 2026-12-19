@@ -28,7 +28,7 @@ Importing commkit has no side effects: it does not configure logging or
 Matplotlib, change warning filters, or touch the GPU.
 """
 
-__version__ = "3.16.1"
+__version__ = "3.16.2"
 
 # Imported lazily (PEP 810), so ``import commkit`` stays cheap and never loads
 # NumPy, Matplotlib, SciPy, Numba, or CuPy until an attribute is accessed.
