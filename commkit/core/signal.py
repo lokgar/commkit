@@ -597,8 +597,10 @@ class Signal(_Record):
 
     @property
     def center_wavelength_nm(self) -> float | None:
-        """Carrier wavelength in nm of an optical (``"OPT"``) Signal with a
-        carrier, ``c / center_frequency``; ``None`` otherwise."""
+        """Carrier wavelength in nm, ``c / center_frequency``.
+
+        ``None`` unless the Signal is optical (``"OPT"``) with a carrier.
+        """
         if self.domain != "OPT" or self.center_frequency <= 0:
             return None
         return SPEED_OF_LIGHT / self.center_frequency * 1e9
@@ -610,8 +612,10 @@ class Signal(_Record):
 
     @property
     def sps(self) -> float | None:
-        """Samples per symbol, ``sampling_rate / symbol_rate``; ``None``
-        without a symbol rate."""
+        """Samples per symbol, ``sampling_rate / symbol_rate``.
+
+        ``None`` without a symbol rate.
+        """
         if self.symbol_rate is None:
             return None
         return self.sampling_rate / self.symbol_rate

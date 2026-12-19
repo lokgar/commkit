@@ -148,8 +148,9 @@ class PolarizationEstimate(_Record):
 
     @property
     def matrix(self) -> ArrayType:
-        """The ``(K, C)`` unmixing matrix of a static estimate, a seed for a
-        butterfly equalizer (``cma``, ``block_lms``).
+        """The ``(K, C)`` unmixing matrix of a static estimate.
+
+        A seed for a butterfly equalizer (``cma``, ``block_lms``).
 
         Raises
         ------

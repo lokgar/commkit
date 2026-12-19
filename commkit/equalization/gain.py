@@ -53,8 +53,9 @@ def estimate_gain(
     constellation: Constellation | None = None,
     num_skip_symbols: int = 0,
 ) -> GainEstimate:
-    """Measure the amplitude gain of symbols against a reference or, blindly,
-    a constellation.
+    """Measure the amplitude gain of symbols.
+
+    Against a reference, or blindly against a constellation.
 
     The gain ``g`` per channel is the amplitude at which the transmitted
     symbols appear in the received ones ``r``, so ``r / g`` is on the scale

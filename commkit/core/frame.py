@@ -566,8 +566,10 @@ class SingleCarrierFrame:
 
     @property
     def body_symbols(self) -> ArrayType:
-        """The body: payload and pilot symbols interleaved (host complex64,
-        float32 for a real frame: PAM sections and a Barker preamble or none).
+        """Payload and pilot symbols interleaved, the frame's body.
+
+        Host complex64, or float32 for a real frame (PAM sections and a
+        Barker preamble or none).
 
         The pilots carry ``pilot_gain_db``, so they differ from
         :attr:`pilot_symbols` when it is not zero.  ``(L,)`` or
@@ -607,8 +609,9 @@ class SingleCarrierFrame:
 
     @property
     def pilot_mask(self) -> np.ndarray:
-        """True at the pilot symbols, over the whole frame (host bool,
-        ``(num_symbols,)``).
+        """Mask of the pilot symbols over the whole frame.
+
+        Host bool, ``(num_symbols,)``.
 
         The ``pilots`` mask of :meth:`get_structure_map`, which also gives
         per-sample masks and masks over the body alone.
@@ -617,8 +620,9 @@ class SingleCarrierFrame:
 
     @property
     def payload_mask(self) -> np.ndarray:
-        """True at the payload symbols, over the whole frame (host bool,
-        ``(num_symbols,)``).
+        """Mask of the payload symbols over the whole frame.
+
+        Host bool, ``(num_symbols,)``.
 
         The ``payload`` mask of :meth:`get_structure_map`.
         """
@@ -626,6 +630,7 @@ class SingleCarrierFrame:
 
     def get_structure_map(
         self,
+        *,
         unit: Literal["symbols", "samples"] = "symbols",
         sps: int = 1,
         include_preamble: bool = True,
@@ -743,7 +748,7 @@ class SingleCarrierFrame:
             mask.setflags(write=False)
         return FrameStructure(**masks)
 
-    def pilot_indices(self, include_preamble: bool = True) -> np.ndarray:
+    def pilot_indices(self, *, include_preamble: bool = True) -> np.ndarray:
         """Return the symbol indices of the pilots (host int64, ``(P,)``).
 
         Index ``k`` of the result is the position of ``pilot_symbols[k]``;

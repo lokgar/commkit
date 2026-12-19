@@ -253,7 +253,7 @@ class PilotSlope(_Value):
         sps = require_integer_sps(sps, "PilotSlope.from_frame()")
         if frame.pilot_symbols is None:
             raise ValueError("PilotSlope.from_frame(): the frame has no pilots.")
-        indices = frame.pilot_indices(include_preamble)
+        indices = frame.pilot_indices(include_preamble=include_preamble)
         return cls(indices * sps, np.asarray(frame.pilot_symbols), snr_weighted)
 
 
@@ -442,8 +442,10 @@ class BlockwiseFrequencyEstimate(FrequencyOffsetEstimate):
     num_samples: int
 
     def combined(self) -> BlockwiseFrequencyEstimate:
-        """One estimate for all channels: the weighted mean over channels,
-        of the value and of each block (``(B,)``).
+        """One estimate for all channels, weighted over them.
+
+        The weighted mean over channels of the value and of each block
+        (``(B,)``).
         """
         _, xp, _ = dispatch(self.value)
         if self.value.ndim == 0:

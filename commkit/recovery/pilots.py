@@ -87,8 +87,9 @@ class PilotInterpolation(_Value):
     def from_frame(
         cls, frame: Any, *, include_preamble: bool = True, **options: Any
     ) -> PilotInterpolation:
-        """The pilots of a ``SingleCarrierFrame``, for its symbols at one
-        sample per symbol.
+        """Build the pilots of a ``SingleCarrierFrame``.
+
+        For its symbols at one sample per symbol.
 
         Parameters
         ----------
@@ -114,7 +115,7 @@ class PilotInterpolation(_Value):
             raise ValueError(
                 "PilotInterpolation.from_frame(): the frame has no pilots."
             )
-        indices = frame.pilot_indices(include_preamble)
+        indices = frame.pilot_indices(include_preamble=include_preamble)
         return cls(indices, np.asarray(frame.pilot_symbols), **options)
 
 

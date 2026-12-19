@@ -402,8 +402,9 @@ def esn0(
     signal_band: float | None = None,
     nperseg: int = 1024,
 ) -> float | np.ndarray:
-    """Es/N0 in dB from the spectrum: signal power in its band over the noise
-    floor outside it.
+    """Es/N0 in dB from the spectrum.
+
+    The signal power in its band over the noise floor outside it.
 
     The channel's Es/N0 at the receiver input, before any DSP: it needs no
     reference, no symbol and no lock, so it tells how good the channel is

@@ -134,8 +134,10 @@ class ErrorRateCurve(_Value):
 
     @property
     def ebn0_db(self) -> np.ndarray:
-        """Eb/N0 of each point in dB: Es/N0 per information bit,
-        ``esn0_db - 10 log10(rate * bits_per_symbol)``."""
+        """Eb/N0 of each point in dB.
+
+        Es/N0 per information bit, ``esn0_db - 10 log10(rate * bits_per_symbol)``.
+        """
         return np.asarray(self.esn0_db - linear_to_db(self.rate * self.bits_per_symbol))
 
     def _rates(
@@ -148,8 +150,10 @@ class ErrorRateCurve(_Value):
 
     @property
     def ber(self) -> ErrorRates:
-        """Post-FEC bit error rate of the information bits, with the counts:
-        ``curve.ber[i]`` displays ``post-FEC BER 1.2 × 10⁻⁵ (12 of …)``."""
+        """Post-FEC bit error rate of the information bits, with the counts.
+
+        ``curve.ber[i]`` displays ``post-FEC BER 1.2 × 10⁻⁵ (12 of …)``.
+        """
         return self._rates(self.bit_errors, self.k, "bits", "post-FEC BER")
 
     @property
@@ -159,8 +163,7 @@ class ErrorRateCurve(_Value):
 
     @property
     def pre_fec_ber(self) -> ErrorRates:
-        """Bit error rate of the channel's hard decisions, before decoding,
-        with the counts."""
+        """Pre-FEC bit error rate of the channel's hard decisions, with the counts."""
         return self._rates(self.pre_fec_bit_errors, self.n, "bits", "pre-FEC BER")
 
     @property

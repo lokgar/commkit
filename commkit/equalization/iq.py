@@ -57,7 +57,9 @@ class IQImbalanceEstimate(_Record):
 
 
 def estimate_iq_imbalance(samples: ArrayType | Signal) -> IQImbalanceEstimate:
-    """Measure IQ imbalance blindly, as the parameters of
+    """Measure IQ imbalance blindly.
+
+    The estimate holds the parameters of
     :func:`~commkit.impairments.apply_iq_imbalance`.
 
     Assumes the undistorted signal is circular, its I and Q of equal power

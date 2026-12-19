@@ -48,8 +48,9 @@ def apply_awgn(
     per_channel: bool = True,
     rng: RNG = None,
 ) -> S:
-    """Add white Gaussian noise: at an Es/N0, at an SNR, or of an absolute
-    variance.
+    """Add white Gaussian noise.
+
+    At an Es/N0, at an SNR, or of an absolute variance.
 
     Give exactly one of:
 
