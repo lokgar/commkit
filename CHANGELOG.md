@@ -13,6 +13,10 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 - **`apply_ase` (`osnr_db`) and `apply_coherent_detection` (`received_power_dbm`, `lo_power_dbm`, `lo_rin_db_hz`)** validate those scalar arguments as finite numbers (and `TypeError` for `bool`/non-numbers).
 - Updated `_log_phase_summary`'s docstring to match the on-device reduction from 3.16.1, and gave `prediction_error_filter` a `call` builder in `tests/test_api_contracts.py` (as `HELPER`, so mutation and foreign-array checks cover it).
 
+### Development
+
+- **Standard coding tables verified against official specifications:** added six plain-text provenance fixtures under `tests/data/standards/` (ETSI EN 302 307-1 V1.4.1 Tables 5a/5b/7a/7b and Annexes B and C, ITU-T G.9804.2 (09/2021) clause B.1.2 and Appendix IV.1 golden codeword, 3GPP TS 38.212 V18.8.0 Table 5.3.1.2-1, 3GPP TS 36.212 V18.1.0 Table 5.1.3-3, and ITU-T G.709.2/Y.1331.2 (07/2018) Table A.2) and updated `test_ldpc_tables.py`, `test_polar.py`, `test_turbo.py` and `test_product.py` to compare every entry (and exact DVB-S2 Tanner edges, all 188 LTE QPP interleavers and the G.9804.2 golden codeword on CPU and GPU). Zero discrepancies found.
+
 ## [3.16.1] - 2026-12-19
 
 ### Changes that may need code updates

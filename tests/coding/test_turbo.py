@@ -1,5 +1,6 @@
 """Tests for the LTE turbo code (coding/turbo.py)."""
 
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -20,6 +21,20 @@ from tests.common.coding import random_bits
 from tests.common.scoring import binomial_margin
 from tests.common.theory import qpsk_ber
 
+STANDARDS_DIR = Path(__file__).resolve().parents[1] / "data" / "standards"
+
+
+def _load_qpp_standard() -> tuple[tuple[int, int, int], ...]:
+    rows = [
+        tuple(int(tok) for tok in line.split())
+        for raw in (STANDARDS_DIR / "3gpp_ts_36_212_lte_qpp.txt")
+        .read_text()
+        .splitlines()
+        if (line := raw.strip()) and not line.startswith("#")
+    ]
+    assert [row[0] for row in rows] == list(range(1, 189))
+    return tuple((k, f1, f2) for _, k, f1, f2 in rows)
+
 
 def _rsc(bits: np.ndarray) -> tuple[list[int], list[tuple[int, int]]]:
     """Plain LTE constituent encoder: g0 = 1 + D^2 + D^3, g1 = 1 + D + D^3."""
@@ -39,12 +54,15 @@ def _rsc(bits: np.ndarray) -> tuple[list[int], list[tuple[int, int]]]:
 
 class TestTables:
     def test_qpp_parameters(self) -> None:
-        """TS 36.212 Table 5.1.3-3: 188 sizes, each a permutation."""
-        assert len(_QPP) == 188
-        assert _QPP[0] == (40, 3, 10) and _QPP[-1] == (6144, 263, 480)
-        for k, f1, f2 in _QPP[::17]:
-            i = np.arange(k)
-            assert np.unique((f1 * i + f2 * i * i) % k).size == k
+        """TS 36.212 V18.1.0 Table 5.1.3-3: all 188 rows match and permute."""
+        expected = _load_qpp_standard()
+        assert len(expected) == 188
+        assert _QPP == expected
+        for k, f1, f2 in expected:
+            i = np.arange(k, dtype=np.int64)
+            perm = (f1 * i + f2 * i * i) % k
+            np.testing.assert_array_equal(TurboCode.lte(k).interleaver, perm)
+            assert np.unique(perm).size == k
 
 
 class TestEncoding:

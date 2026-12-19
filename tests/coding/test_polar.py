@@ -1,6 +1,7 @@
 """Tests for polar codes (coding/polar.py)."""
 
 import itertools
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -14,6 +15,20 @@ from commkit.impairments import apply_awgn
 from tests.common.coding import random_bits
 from tests.common.reference_impl import polar_sc_reference
 
+STANDARDS_DIR = Path(__file__).resolve().parents[1] / "data" / "standards"
+
+
+def _load_nr_sequence_standard() -> np.ndarray:
+    pairs = [
+        tuple(int(tok) for tok in line.split())
+        for raw in (STANDARDS_DIR / "3gpp_ts_38_212_polar_sequence.txt")
+        .read_text()
+        .splitlines()
+        if (line := raw.strip()) and not line.startswith("#")
+    ]
+    assert [w for w, _ in pairs] == list(range(1024))
+    return np.asarray([q for _, q in pairs], dtype=np.int32)
+
 
 def _generator(n: int) -> np.ndarray:
     g = np.array([[1]])
@@ -24,15 +39,16 @@ def _generator(n: int) -> np.ndarray:
 
 class TestConstruction:
     def test_nr_sequence(self) -> None:
-        """TS 38.212 Table 5.3.1.2-1: a permutation of 0 ... 1023."""
+        """TS 38.212 V18.8.0 Table 5.3.1.2-1: all 1024 entries match."""
+        expected = _load_nr_sequence_standard()
+        np.testing.assert_array_equal(_NR_SEQUENCE, expected)
         np.testing.assert_array_equal(np.sort(_NR_SEQUENCE), np.arange(1024))
-        assert _NR_SEQUENCE[:10].tolist() == [0, 1, 2, 4, 8, 16, 32, 3, 5, 64]
-        assert _NR_SEQUENCE[-1] == 1023
 
     def test_nr_information_set(self) -> None:
+        expected = _load_nr_sequence_standard()
         code = PolarCode.nr(k=40, n=128, crc="11")
         assert (code.n, code.k) == (128, 40)
-        reliable = _NR_SEQUENCE[_NR_SEQUENCE < 128][-51:]
+        reliable = expected[expected < 128][-51:]
         np.testing.assert_array_equal(code.info_positions, np.sort(reliable))
         assert code._frozen.sum() == 128 - 51
 

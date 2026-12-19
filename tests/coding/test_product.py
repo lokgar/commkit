@@ -2,6 +2,7 @@
 inner code (coding/product.py, coding/linear.py)."""
 
 import itertools
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -214,10 +215,24 @@ class TestChase:
 
 
 class TestStaircaseComponent:
-    def test_pi_d_is_a_permutation(self) -> None:
-        pi = _pi_d()
-        np.testing.assert_array_equal(np.sort(pi), np.arange(510))
-        assert pi[0] == 478 and pi[8] == 0 and pi[509] == 477  # Table A.2
+    def test_pi_d_matches_standard(self) -> None:
+        """ITU-T G.709.2 (07/2018) Table A.2: exact 510-element permutation."""
+        fixture = (
+            Path(__file__).resolve().parents[1]
+            / "data"
+            / "standards"
+            / "itu_t_g709_2_staircase_pi_d.txt"
+        )
+        expected = np.full(510, -1, dtype=np.int64)
+        for raw in fixture.read_text().splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            in_start, in_end, out_start, out_end = (int(t) for t in line.split())
+            assert in_end - in_start == out_end - out_start
+            expected[in_start : in_end + 1] = np.arange(out_start, out_end + 1)
+        np.testing.assert_array_equal(np.sort(expected), np.arange(510))
+        np.testing.assert_array_equal(_pi_d(), expected)
 
     def test_parity_matrix_is_the_reduced_form(self) -> None:
         """Clause A.7.3: H row-reduced with the identity on the right gives [P^T; I]."""

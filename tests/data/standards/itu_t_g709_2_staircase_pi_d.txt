@@ -1,0 +1,41 @@
+# Document: ITU-T Recommendation G.709.2/Y.1331.2 (07/2018)
+# Title: OTU4 long-reach interface
+# Table: Table A.2 (Values of Pi_d, clause A.7.1)
+# Source: official ITU-T PDF (T-REC-G.709.2-201807-I!!PDF-E.pdf), p. 19
+# Format: 34 lines of '<in_start> <in_end> <out_start> <out_end>' (inclusive
+#   ranges mapping Pi_d(in_start + t) = out_start + t for 0 <= t <= in_end - in_start).
+
+0 7 478 485
+8 8 0 0
+9 11 486 488
+12 12 1 1
+13 13 489 489
+14 16 2 4
+17 19 490 492
+20 20 5 5
+21 21 493 493
+22 24 6 8
+25 25 494 494
+26 32 9 15
+33 35 495 497
+36 36 16 16
+37 37 498 498
+38 40 17 19
+41 41 499 499
+42 48 20 26
+49 49 500 500
+50 64 27 41
+65 67 501 503
+68 68 42 42
+69 69 504 504
+70 72 43 45
+73 73 505 505
+74 80 46 52
+81 81 506 506
+82 128 53 99
+129 129 507 507
+130 130 100 100
+131 131 508 508
+132 256 101 225
+257 257 509 509
+258 509 226 477
