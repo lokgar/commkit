@@ -177,6 +177,43 @@ class TestSignalCreation:
         assert Reference(symbols=xp.zeros(4)).head(2).symbols.shape == (2,)
         assert ref.head(14) is ref
 
+    def test_reference_tile_repeats_whole_periods(self, xp, xpt):
+        """tile() concatenates symbols, bits and source bits per period along
+        time, channels kept; a coded period of whole blocks keeps its code."""
+        from commkit.coding import LinearBlockCode
+
+        code = LinearBlockCode.hamming(3)
+        sym = xp.arange(14, dtype=xp.complex64).reshape(2, 7)
+        bits = (xp.arange(28) % 2).astype(xp.int8).reshape(2, 14)
+        info = (xp.arange(16) % 3 == 0).astype(xp.int8).reshape(2, 8)
+        ref = Reference(symbols=sym, bits=bits, info_bits=info, code=code)
+        three = ref.tile(3)
+        xpt.assert_array_equal(three.symbols, xp.concatenate([sym] * 3, axis=-1))
+        xpt.assert_array_equal(three.bits, xp.concatenate([bits] * 3, axis=-1))
+        xpt.assert_array_equal(three.info_bits, xp.concatenate([info] * 3, axis=-1))
+        assert three.code is code and three.num_blocks == 3 * ref.num_blocks
+        assert three.head(7).symbols.shape == (2, 7) and ref.tile(1) is ref
+        plain = Reference(symbols=sym, bits=bits).tile(2)
+        assert plain.info_bits is plain.bits and plain.bits.shape == (2, 28)
+        assert Reference(symbols=sym).tile(2).bits is None
+
+    def test_reference_tile_validation(self, xp):
+        """A period ending in filler bits would put them between blocks."""
+        filler = Reference(
+            symbols=xp.zeros(15),
+            bits=xp.zeros(30, dtype=xp.int8),
+            info_bits=xp.zeros(16, dtype=xp.int8),
+            code_block=(7, 4),
+        )
+        assert filler.tile(1) is filler
+        with pytest.raises(ValueError, match="filler"):
+            filler.tile(2)
+        ref = Reference(symbols=xp.zeros(4))
+        with pytest.raises(ValueError, match="num_periods"):
+            ref.tile(0)
+        with pytest.raises(TypeError, match="num_periods"):
+            ref.tile(2.0)
+
     @pytest.mark.gpu_only
     def test_reference_rejects_mixed_devices(self, xp):
         with pytest.raises(ValueError, match="same device"):

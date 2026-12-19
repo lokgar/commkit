@@ -224,6 +224,65 @@ class Reference(_Record):
             code=self.code,
         )
 
+    def tile(self, num_periods: int) -> Reference:
+        """Return the Reference of ``num_periods`` periods of a looped transmission.
+
+        A transmitter that replays one record (an AWG looping a frame or a
+        ``periodic=True`` waveform) sends its symbols, bits and source bits
+        again in every period, so a capture aligned to a period start spans
+        the Reference repeated whole.  Symbols, ``bits`` and ``info_bits``
+        are each concatenated ``num_periods`` times along time; ``code``
+        and ``code_block`` stay, as every period holds the same whole code
+        blocks.  Trim a capture that ends inside a period with
+        :meth:`head`: ``ref.tile(4).head(num_symbols)``.
+
+        Parameters
+        ----------
+        num_periods : int
+            Number of periods, at least 1.  1 returns the Reference itself.
+
+        Returns
+        -------
+        Reference
+            ``num_periods`` times as many symbols and bits, on the same
+            device.
+
+        Raises
+        ------
+        ValueError
+            If a coded period ends in filler bits after its last whole block
+            (``bits`` not a multiple of ``n``): repeated, the filler would
+            fall between blocks and misalign the decoder.
+        """
+        num_periods = require_int(num_periods, "num_periods", low=1)
+        if num_periods == 1:
+            return self
+        xp = get_array_module(self.symbols)
+
+        def tiled(a: Any) -> Any:
+            return xp.concatenate([a] * num_periods, axis=-1)
+
+        symbols = tiled(self.symbols)
+        if self.bits is None:
+            return Reference(symbols=symbols)
+        if self._uncoded:
+            return Reference(symbols=symbols, bits=tiled(self.bits))
+        assert self.code_block is not None
+        n = self.code_block[0]
+        if self.bits.shape[-1] % n:
+            raise ValueError(
+                f"tile(): a period has {self.bits.shape[-1] % n} filler bits after "
+                f"its last whole block of {n}; repeated, they would fall between "
+                "blocks."
+            )
+        return Reference(
+            symbols=symbols,
+            bits=tiled(self.bits),
+            info_bits=tiled(self.info_bits),
+            code_block=self.code_block,
+            code=self.code,
+        )
+
     def head(self, num_symbols: int) -> Reference:
         """Return the first ``num_symbols`` symbols, their bits and source bits.
 

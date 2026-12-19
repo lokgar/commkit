@@ -981,28 +981,34 @@ def extract_payload(signal: Signal) -> Signal:
     """Extract the payload of a frame Signal as a plain Signal at the symbol rate.
 
     The payload's position is known only in the full frame, so the Signal
-    must hold exactly the frame's symbols, one sample per symbol, aligned
-    with its start (preamble, pilots and guard included).
+    must hold whole frames, one sample per symbol, aligned with the start
+    of one (preamble, pilots and guard included).  Several frames, from a
+    capture of a looped frame (``to_signal(periodic=True)`` replayed by an
+    AWG) cut to whole periods after timing, give their payloads one after
+    the other, with the frame's reference repeated as many times
+    (:meth:`Reference.tile`).
 
     Parameters
     ----------
     signal : Signal
         A Signal with a ``frame``, at one sample per symbol, ``(N,)`` or
-        ``(num_channels, N)`` with ``N`` the frame length in symbols.
+        ``(num_channels, N)`` with ``N`` a whole number of frame lengths in
+        symbols.
 
     Returns
     -------
     Signal
-        The payload symbols at one sample per symbol.  ``constellation`` is
-        the payload constellation, ``reference`` holds the payload symbols,
-        bits and source bits (on the samples' device) and ``frame`` is
-        ``None``.
+        The payload symbols at one sample per symbol, frame after frame.
+        ``constellation`` is the payload constellation, ``reference`` holds
+        the payload symbols, bits and source bits of every frame (on the
+        samples' device) and ``frame`` is ``None``.
 
     Raises
     ------
     ValueError
-        If the Signal has no frame, is not at one sample per symbol, or its
-        length or channel count is not the frame's.
+        If the Signal has no frame, is not at one sample per symbol, its
+        length is not a whole number of frames, or its channel count is not
+        the frame's.
     """
     if not isinstance(signal, Signal):
         raise TypeError(
@@ -1018,11 +1024,12 @@ def extract_payload(signal: Signal) -> Signal:
         )
     payload = frame.payload_mask
     x = signal.samples
-    if x.shape[-1] != payload.size:
+    num_frames, rest = divmod(x.shape[-1], payload.size)
+    if rest or not num_frames:
         raise ValueError(
-            f"extract_payload(): the Signal has {x.shape[-1]} symbols, the frame "
-            f"{payload.size}. The payload position is known only in the full "
-            "frame."
+            f"extract_payload(): the Signal has {x.shape[-1]} symbols, not a whole "
+            f"number of frames of {payload.size}. The payload position is known "
+            "only in full frames: cut a capture to whole periods."
         )
     num_channels = 1 if x.ndim == 1 else x.shape[0]
     if num_channels != frame.num_channels:
@@ -1031,9 +1038,9 @@ def extract_payload(signal: Signal) -> Signal:
             f"frame {frame.num_channels} channel(s)."
         )
     device = "cpu" if signal.xp is np else "gpu"
-    reference = frame._payload_reference().to(device)
+    reference = frame._payload_reference().to(device).tile(num_frames)
     return Signal(
-        samples=x[..., signal.xp.asarray(payload)],
+        samples=x[..., signal.xp.asarray(np.tile(payload, num_frames))],
         sampling_rate=signal.sampling_rate,
         symbol_rate=signal.symbol_rate,
         constellation=frame.payload_constellation,

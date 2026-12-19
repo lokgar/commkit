@@ -536,6 +536,56 @@ class TestExtractPayload:
         scale = num / xp.sum(xp.abs(ref) ** 2, axis=-1, keepdims=True)
         xpt.assert_allclose(out.samples, scale * ref, rtol=1e-5, atol=1e-6)
 
+    def test_looped_frame_captured_from_a_random_start(self, xp, xpt):
+        """An AWG loops the frame (``to_signal(periodic=True)``) and the ADC
+        records 4.6 periods from an arbitrary sample.  After timing on the
+        preamble, the 3 whole frames from the first frame start give their
+        payloads with the reference tiled: the multi-frame BER counts
+        exactly the errors of the frames extracted one by one, which a
+        one-frame reference cannot be compared with (a failing baseline:
+        the metric raises on the length mismatch)."""
+        from commkit import impairments, metrics, timing
+
+        # Zero guard: the preamble starts the frame (a cyclic prefix would
+        # precede it).
+        frame = self._frame(num_channels=1, guard_type="zero")
+        sig = frame.to_signal(sps=1, symbol_rate=1e6, periodic=True).to(
+            "gpu" if xp is not np else "cpu"
+        )
+        period = sig.samples.shape[-1]
+        start = 37
+        looped = xp.concatenate([sig.samples] * 6)[start : start + int(4.6 * period)]
+        capture = impairments.apply_awgn(
+            sig.replace(samples=looped), esn0_db=6.0, sps=1, rng=4
+        )
+        est = timing.estimate_timing(capture, template=frame.preamble, sps=1)
+        first = int(est.integer) % period
+        assert first == (period - start) % period
+        num_frames = (capture.samples.shape[-1] - first) // period
+        assert num_frames == 3  # (552 - 83) // 120
+        frames = capture.replace(
+            samples=capture.samples[first : first + num_frames * period]
+        )
+        payload = extract_payload(frames)
+        assert payload.samples.shape == (num_frames * frame.payload_num_symbols,)
+        # The frame's own scale, so that every record decides alike.
+        clean = extract_payload(sig)
+        ref = clean.reference.symbols
+        gain = xp.sum(clean.samples * xp.conj(ref)) / xp.sum(xp.abs(ref) ** 2)
+        total = metrics.ber(payload.replace(samples=payload.samples / gain))
+        errors = 0
+        for k in range(num_frames):
+            one = extract_payload(
+                frames.replace(samples=frames.samples[k * period : (k + 1) * period])
+            )
+            errors += metrics.ber(one.replace(samples=one.samples / gain)).errors
+        assert total.errors == errors > 0
+        assert total.total == num_frames * clean.reference.bits.size
+        with pytest.raises(ValueError, match="mismatch"):
+            metrics.ber(payload.replace(reference=clean.reference))
+        with pytest.raises(ValueError, match="whole number of frames"):
+            extract_payload(capture)
+
     def test_coded_payload(self, xp, xpt):
         """payload_code forwards to generate; the reference keeps both bit
         streams on the samples' device."""
