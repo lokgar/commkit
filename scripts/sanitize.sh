@@ -71,7 +71,8 @@ FILES=(
   tests/test_cuda_infra.py
   tests/equalization/test_cs_kernel.py tests/equalization/test_bps_kernel.py tests/equalization/test_blind.py
   tests/equalization/test_block.py
-  tests/mapping/test_llr.py tests/mapping/test_gray.py tests/recovery/test_bps.py
+  tests/mapping/test_llr.py tests/mapping/test_gray.py tests/mapping/test_bits.py
+  tests/recovery/test_bps.py
   tests/test_filtering.py tests/test_fiber.py tests/impairments/test_fiber_channel_nonlinear.py
   tests/equalization/test_fiber_compensation.py tests/test_math.py
   tests/coding/test_ldpc_kernel.py tests/coding/test_algebraic.py

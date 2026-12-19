@@ -166,13 +166,10 @@ def _nearest_index(
 ) -> ArrayType:
     """Nearest-constellation-point index for each element of ``x``.
 
-    On the CPU, chunking over the ``N`` axis bounds the peak memory of the
-    ``(N, M)`` distance matrix.  On the GPU, single-precision input and up
-    to 1024 points take one launch of the ``bps_min_d2`` kernel's
-    nearest-point mode (no distance matrix; it computes in float32, the
-    limit of its table); other input runs the chunked loop with chunks of
-    ``_GPU_CHUNK_ELEMENTS`` distances, so a long record is not hundreds of
-    small launches.
+    The unbiased :func:`_biased_nearest_index`: on the GPU, single-precision
+    input and up to 1024 points take one launch of the ``bps_min_d2``
+    kernel (no distance matrix; it computes in float32, the limit of its
+    table); other input runs the chunked search.
 
     Parameters
     ----------
@@ -190,14 +187,7 @@ def _nearest_index(
         the device of ``x``.  Ties go to the lower index.
     """
     x, xp, _ = dispatch(x)
-    constellation = xp.asarray(constellation)
-    if (
-        xp is not np
-        and x.dtype in (np.complex64, np.float32)
-        and constellation.size <= 1024
-    ):
-        return _nearest_index_kernel(x, constellation, xp)
-    return _biased_nearest_index(x, constellation, None, chunk)
+    return _biased_nearest_index(x, xp.asarray(constellation), None, chunk)
 
 
 def _biased_nearest_index(
@@ -205,17 +195,22 @@ def _biased_nearest_index(
 ) -> ArrayType:
     """Index of the point minimising ``|x - c|² - bias``, ``(N,)`` int64.
 
-    The chunked search behind every decision that has no compiled path:
-    with ``bias = σ² log P(c)`` the minimum is the most probable point
-    given ``x`` (a ``-inf`` bias, from a zero prior, never wins), and
-    without a bias the nearest point (by ``|x - c|``, as it always was).
-    ``x`` is flat, ``(N,)``; ``points`` and ``bias`` are ``(M,)`` on its
-    device, in its precision.  Chunking over ``N`` bounds the ``(chunk,
-    M)`` metric's memory; on the GPU the chunks hold ``_GPU_CHUNK_ELEMENTS``
-    metrics, so a long record is not hundreds of small launches.  Ties go
-    to the lower index.
+    The search behind every decision: with ``bias = σ² log P(c)`` the
+    minimum is the most probable point given ``x`` (a ``-inf`` bias, from a
+    zero prior, never wins), and without a bias the nearest point.  ``x``
+    is flat, ``(N,)``; ``points`` and ``bias`` are ``(M,)`` on its device,
+    in its precision.  On the GPU, single-precision ``x`` and up to 1024
+    points take one launch of the ``bps_min_d2`` kernel, which compares
+    the metric in float32 and so may break a tie differently from the
+    chunked search only where two points score equally up to float32
+    rounding.  Otherwise the search is chunked over ``N``, bounding the
+    ``(chunk, M)`` metric's memory; on the GPU the chunks hold
+    ``_GPU_CHUNK_ELEMENTS`` metrics, so a long record is not hundreds of
+    small launches.  Ties go to the lower index.
     """
     x, xp, _ = dispatch(x)
+    if xp is not np and x.dtype in (np.complex64, np.float32) and points.size <= 1024:
+        return _nearest_index_kernel(x, points, bias, xp)
     if xp is not np:
         chunk = max(chunk, _GPU_CHUNK_ELEMENTS // points.size)
     indices = xp.empty(len(x), dtype=xp.int64)
@@ -229,22 +224,20 @@ def _biased_nearest_index(
 
 
 def _nearest_index_kernel(
-    x: ArrayType, constellation: ArrayType, xp: ModuleType
+    x: ArrayType, points: ArrayType, bias: ArrayType | None, xp: ModuleType
 ) -> ArrayType:
-    """GPU nearest-point indices from ``bps_min_d2``, ``(N,)`` int64.
-
-    For single-precision ``x`` and at most 1024 points.  The kernel compares
-    squared distances in float32, which can break a tie of the distances
-    differently from ``abs`` only where two points are equally near up to
-    float32 rounding.
-    """
+    """GPU indices of the minimum of ``|x - c|² - bias`` from ``bps_min_d2``,
+    ``(N,)`` int64 (the nearest point without ``bias``)."""
     if x.size == 0:
         return xp.empty(0, dtype=xp.int64)
-    kernel = _cuda.get_kernel("bps_min_d2", mode="table", return_argmin=True)
+    kernel = _cuda.get_kernel(
+        "bps_min_d2", mode="table", return_argmin=True, biased=bias is not None
+    )
     _, idx = kernel(
         x.astype(np.complex64, copy=False).reshape(1, -1),
         xp.ones(1, dtype=np.complex64),
-        constellation.astype(np.complex64, copy=False),
+        points.astype(np.complex64, copy=False),
+        bias=None if bias is None else bias.astype(np.float32, copy=False),
     )
     return idx.reshape(-1).astype(np.int64)
 

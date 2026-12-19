@@ -282,11 +282,61 @@ class TestBPSKernelCorrectness:
         )
         xpt.assert_allclose(to_numpy(out), ref, rtol=1e-5, atol=1e-7)
 
+    def test_biased_argmin_is_the_map_decision(self, backend_device, xp, xpt):
+        """With ``bias = σ² log P(m)`` the kernel minimises ``|x - c|² - bias``
+        (float64 reference): the MAP point, a zero prior (``-inf``) never
+        chosen even for a symbol on top of its point.  The bias moves the
+        decisions (a failing baseline: over 1 % of them differ from the
+        nearest point at this noise level)."""
+        rng = np.random.default_rng(5)
+        const = Constellation.qam(64).points.astype(np.complex64)
+        pmf = np.exp(-1.5 * np.abs(const) ** 2)
+        pmf[7] = 0.0
+        pmf /= pmf.sum()
+        s2 = 0.1
+        with np.errstate(divide="ignore"):
+            bias = (s2 * np.log(pmf)).astype(np.float32)
+        n = 8192
+        x = (const[rng.integers(0, 64, n)]
+             + 0.3 * (rng.standard_normal(n) + 1j * rng.standard_normal(n)))  # fmt: skip
+        x[:16] = const[7]  # exactly on the point without probability
+        x = x.astype(np.complex64).reshape(1, -1)
+        phasor = np.ones(1, dtype=np.complex64)
+
+        metric = reference_bps_d2(x, phasor, const) - bias.astype(np.float64)
+        ref_idx = metric.argmin(axis=-1)
+        kern = _cuda.get_kernel(
+            "bps_min_d2", mode="table", return_argmin=True, biased=True
+        )
+        out, idx = kern(xp.asarray(x), xp.asarray(phasor),
+                        constellation=xp.asarray(const), bias=xp.asarray(bias))  # fmt: skip
+        idx_np = to_numpy(idx)
+
+        assert not np.any(idx_np == 7)
+        assert float(np.mean(idx_np == ref_idx)) >= 0.999
+        at_idx = np.take_along_axis(metric, idx_np[..., None], axis=-1)[..., 0]
+        xpt.assert_allclose(at_idx, metric.min(axis=-1), rtol=1e-5, atol=1e-6)
+        xpt.assert_allclose(to_numpy(out), metric.min(axis=-1), rtol=1e-5, atol=1e-6)
+        nearest = reference_bps_d2(x, phasor, const).argmin(axis=-1)
+        assert float(np.mean(nearest != ref_idx)) > 0.01
+
     def test_grid_mode_rejects_argmin(self):
         with pytest.raises(KeyError):
             _cuda.get_kernel("not_bps_min_d2")
         with pytest.raises(ValueError, match="return_argmin"):
             _cuda.get_kernel("bps_min_d2", mode="grid", return_argmin=True)
+        with pytest.raises(ValueError, match="biased"):
+            _cuda.get_kernel("bps_min_d2", mode="grid", biased=True)
+
+    def test_biased_kernel_checks_its_bias(self, backend_device, xp):
+        kern = _cuda.get_kernel("bps_min_d2", mode="table", biased=True)
+        x = xp.zeros((1, 8), dtype=xp.complex64)
+        const = xp.ones(4, dtype=xp.complex64)
+        phasor = xp.ones(1, dtype=xp.complex64)
+        with pytest.raises(ValueError, match="bias"):
+            kern(x, phasor, constellation=const, bias=xp.zeros(3, dtype=xp.float32))
+        with pytest.raises(TypeError, match="bias"):
+            kern(x, phasor, constellation=const, bias=xp.zeros(4, dtype=xp.float64))
 
 
 @pytest.mark.gpu_only

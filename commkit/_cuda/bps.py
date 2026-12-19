@@ -14,7 +14,7 @@ lazy from . import compiler
 
 
 def _bps_min_d2_factory(
-    mode: str = "table", return_argmin: bool = False
+    mode: str = "table", return_argmin: bool = False, biased: bool = False
 ) -> Callable[..., Any]:
     """Wrapper factory for the fused BPS minimum-distance kernel.
 
@@ -22,18 +22,18 @@ def _bps_min_d2_factory(
     in one pass. ``mode="table"`` searches an explicit constellation table;
     ``mode="grid"`` snaps to the uniform square-QAM level grid. With
     ``return_argmin=True`` (TABLE only) the nearest-point indices are
-    returned alongside the distances.
+    returned alongside the distances.  With ``biased=True`` (TABLE only)
+    the metric is ``|x * phasor - const[m]|**2 - bias[m]``: the MAP
+    decision for ``bias = sigma**2 log P(m)``.
     """
     modes = {"table": 0, "grid": 1}
     if mode not in modes:
         raise ValueError(f"bps_min_d2: mode must be 'table' or 'grid', got {mode!r}.")
     mode_id = modes[mode]
-    if mode_id == 1 and return_argmin:
-        raise ValueError("return_argmin is only supported in TABLE mode")
-    kern = compiler.get_raw_kernel(
-        "bps_min_d2",
-        f"bps_min_d2<{mode_id}, {'true' if return_argmin else 'false'}>",
-    )
+    if mode_id == 1 and (return_argmin or biased):
+        raise ValueError("return_argmin and biased are only supported in TABLE mode")
+    flags = ", ".join("true" if f else "false" for f in (return_argmin, biased))
+    kern = compiler.get_raw_kernel("bps_min_d2", f"bps_min_d2<{mode_id}, {flags}>")
     block_n = 128
 
     def launch(
@@ -43,13 +43,15 @@ def _bps_min_d2_factory(
         lev_min: float = 0.0,
         d_grid: float = 1.0,
         side: int = 0,
+        bias: Any = None,
     ) -> Any:
         """Return min_d2 (P, C, N) float32; with argmin, an (min_d2, idx) tuple.
 
         `x` is (C, N) complex64 with time on the last axis; `phasor` is
         (P,) complex64, P <= 128. TABLE mode requires `constellation`
-        ((M,) complex64, M <= 1024); GRID mode requires the level-grid
-        scalars `lev_min`, `d_grid`, `side`.
+        ((M,) complex64, M <= 1024), and a biased kernel `bias` ((M,)
+        float32); GRID mode requires the level-grid scalars `lev_min`,
+        `d_grid`, `side`.
         """
         x = cp.ascontiguousarray(x)
         phasor = cp.ascontiguousarray(phasor)
@@ -71,10 +73,17 @@ def _bps_min_d2_factory(
             if M < 1 or M > 1024:
                 raise ValueError(f"constellation size must be in [1, 1024], got {M}")
             shared_mem = M * 8
+            if biased:
+                bias = cp.ascontiguousarray(bias)
+                compiler.check_arrays(("bias", bias, cp.float32, (M,)))
+                shared_mem += M * 4
+            else:
+                bias = compiler.null(cp.float32)  # never dereferenced
         else:
             if side < 2:
                 raise ValueError(f"GRID mode requires side >= 2, got {side}")
             constellation = compiler.null(cp.int32)  # never dereferenced (M == 0)
+            bias = compiler.null(cp.float32)
             M = 0
             shared_mem = 0
 
@@ -96,6 +105,7 @@ def _bps_min_d2_factory(
                 x,
                 phasor,
                 constellation,
+                bias,
                 cp.float32(lev_min),
                 cp.float32(d_grid),
                 cp.int32(side),
