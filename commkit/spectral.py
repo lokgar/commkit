@@ -586,19 +586,16 @@ def _welch(
         pxx = total / num_seg
     else:
         p = xp.concatenate(periodograms, axis=1)
-        pxx = xp.median(p, axis=1) / _median_bias(num_seg)
+        # The bias of the median of num_seg periodograms against their mean
+        # (scipy.signal's correction: Allen et al., Phys. Rev. D 85, 2012,
+        # Appendix B).
+        ii_2 = 2 * np.arange(1.0, (num_seg - 1) // 2 + 1)
+        bias = float(1 + np.sum(1.0 / (ii_2 + 1) - 1.0 / ii_2))
+        pxx = xp.median(p, axis=1) / bias
     pxx *= scale
     if onesided:
         pxx[:, 1 : -1 if nfft % 2 == 0 else None] *= 2
     return f, restore_1d(was_1d, pxx.astype(real))
-
-
-def _median_bias(n: int) -> float:
-    """Bias of the median of ``n`` periodograms against their mean
-    (``scipy.signal``'s correction: Allen et al., Phys. Rev. D 85, 2012,
-    Appendix B)."""
-    ii_2 = 2 * np.arange(1.0, (n - 1) // 2 + 1)
-    return float(1 + np.sum(1.0 / (ii_2 + 1) - 1.0 / ii_2))
 
 
 @dataclass(frozen=True, eq=False)

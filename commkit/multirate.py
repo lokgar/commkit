@@ -70,19 +70,12 @@ def decimate_to_symbol_rate(
     offset = require_int(
         offset, "decimate_to_symbol_rate(): offset", low=0, high=sps_int - 1
     )
-    result = _decimate_to_symbol_rate_array(inp.samples, sps_int, offset)
+    logger.debug("Downsampling to symbols: sps=%s, offset=%s", sps_int, offset)
+    arr, _, _ = dispatch(inp.samples)
+    result = arr[..., offset::sps_int]
     if inp.signal is None:
         return inp.wrap(result)
     return inp.wrap(result, sampling_rate=inp.symbol_rate())
-
-
-def _decimate_to_symbol_rate_array(
-    samples: ArrayType, sps: int, offset: int
-) -> ArrayType:
-    """Array-only direct symbol-rate decimation along the last axis."""
-    logger.debug("Downsampling to symbols: sps=%s, offset=%s", sps, offset)
-    arr, _, _ = dispatch(samples)
-    return arr[..., offset::sps]
 
 
 def upsample(
@@ -204,6 +197,11 @@ def decimate(
     return inp.wrap(out, **metadata)
 
 
+# Largest up or down factor that ``sps_out`` may reduce to: the polyphase
+# filter has about ``20 · max(up, down)`` taps.
+_MAX_SPS_RATIO_FACTOR = 1000
+
+
 def resample(
     samples: S,
     *,
@@ -272,7 +270,19 @@ def resample(
         if inp.signal is None and sps_in is None:
             raise ValueError("resample() requires sps_in with sps_out for array input.")
         sps_in = inp.sps(sps_in)
-        up, down = _sps_ratio(sps_out, sps_in)
+        sps_out = require_finite(sps_out, "resample(): sps_out", low=0.0)
+        target = sps_out / sps_in
+        ratio = Fraction(target).limit_denominator(_MAX_SPS_RATIO_FACTOR)
+        if (
+            ratio.numerator > _MAX_SPS_RATIO_FACTOR
+            or abs(float(ratio) - target) > 1e-9 * target
+        ):
+            raise ValueError(
+                f"resample(): sps_out / sps_in = {target!r} is not a ratio of "
+                f"integers up to {_MAX_SPS_RATIO_FACTOR}; its polyphase filter "
+                "would be too long. Give up and down explicitly."
+            )
+        up, down = ratio.numerator, ratio.denominator
     else:
         raise ValueError("resample(): give either (up, down) or sps_out.")
 
@@ -295,30 +305,6 @@ def resample(
         # sps_after / sps_before = up / down  ->  gain = sqrt(down/up).
         out = out * (down / up) ** 0.5
     return inp.wrap(out, **metadata)
-
-
-# Largest up or down factor that ``sps_out`` may reduce to: the polyphase
-# filter has about ``20 · max(up, down)`` taps.
-_MAX_SPS_RATIO_FACTOR = 1000
-
-
-def _sps_ratio(sps_out: float, sps_in: float) -> tuple[int, int]:
-    """``(up, down)`` of ``sps_out / sps_in`` with both at most
-    ``_MAX_SPS_RATIO_FACTOR``; raise when no such fraction matches the ratio
-    to a relative 1e-9."""
-    sps_out = require_finite(sps_out, "resample(): sps_out", low=0.0)
-    target = sps_out / sps_in
-    ratio = Fraction(target).limit_denominator(_MAX_SPS_RATIO_FACTOR)
-    if (
-        ratio.numerator > _MAX_SPS_RATIO_FACTOR
-        or abs(float(ratio) - target) > 1e-9 * target
-    ):
-        raise ValueError(
-            f"resample(): sps_out / sps_in = {target!r} is not a ratio of "
-            f"integers up to {_MAX_SPS_RATIO_FACTOR}; its polyphase filter would "
-            "be too long. Give up and down explicitly."
-        )
-    return ratio.numerator, ratio.denominator
 
 
 def _resample_periodic(

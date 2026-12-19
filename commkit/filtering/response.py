@@ -226,47 +226,30 @@ def _fir_default_samples(num_taps: int, *, step: bool) -> int:
     return num_taps + max(_FIR_STEP_MIN_MARGIN, num_taps // 10)
 
 
-def _max_pole_radius(kind: str, b: ArrayType, a: ArrayType | None) -> float:
-    """Largest pole magnitude from the denominator coefficients."""
-    if kind == "sos":
-        dens = _to_host(b[:, 3:])
-        dens = dens.astype(
-            np.complex128 if np.iscomplexobj(dens) else np.float64, copy=False
-        )
-        if not np.all(np.isfinite(dens)):
-            return float("nan")
-        max_r = 0.0
-        for row in dens:
-            roots = np.roots(row)
-            if roots.size:
-                max_r = max(max_r, float(np.max(np.abs(roots))))
-        return max_r
-    assert a is not None
-    den = _to_host(a)
-    den = den.astype(np.complex128 if np.iscomplexobj(den) else np.float64, copy=False)
-    if not np.all(np.isfinite(den)):
-        return float("nan")
-    roots = np.roots(den)
-    return float(np.max(np.abs(roots))) if roots.size else 0.0
-
-
 def _default_num_samples(
     kind: str, b: ArrayType, a: ArrayType | None, *, step: bool
 ) -> int:
-    """Derive a default time-response length from the filter structure."""
+    """Default time-response length: the FIR taps, or for an IIR filter the
+    decay of its largest pole to ``_IIR_DECAY`` (unstable or non-finite
+    denominators take ``_IIR_FALLBACK_SAMPLES``)."""
     if kind == "fir":
         return _fir_default_samples(int(b.size), step=step)
     num_len = 2 * int(b.shape[0]) + 1 if kind == "sos" else int(b.size)
     min_len = _fir_default_samples(num_len, step=step)
-    r = _max_pole_radius(kind, b, a)
+    assert kind == "sos" or a is not None
+    dens = _to_host(b[:, 3:] if kind == "sos" else a[None])  # type: ignore[index]
+    dens = dens.astype(
+        np.complex128 if np.iscomplexobj(dens) else np.float64, copy=False
+    )
+    if not np.all(np.isfinite(dens)):
+        return max(_IIR_FALLBACK_SAMPLES, min_len)
+    radii = [np.max(np.abs(roots)) for row in dens if (roots := np.roots(row)).size]
+    r = float(max(radii, default=0.0))
     if r == 0.0:
         return min_len
-    if not math.isfinite(r) or r >= 1.0:
+    if r >= 1.0:
         return max(_IIR_FALLBACK_SAMPLES, min_len)
-    log_r = math.log(r)
-    if log_r >= 0.0:
-        return max(_IIR_FALLBACK_SAMPLES, min_len)
-    ratio = math.log(_IIR_DECAY) / log_r
+    ratio = math.log(_IIR_DECAY) / math.log(r)
     decay = _IIR_MAX_SAMPLES if ratio >= _IIR_MAX_SAMPLES else int(math.ceil(ratio))
     return min(max(min_len, (num_len - 1) + decay), max(_IIR_MAX_SAMPLES, min_len))
 

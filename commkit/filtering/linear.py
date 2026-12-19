@@ -104,16 +104,6 @@ def fir_taps(
 # way fir_filter() applies any of the FIR tap generators above.
 
 
-def _iir_wn(
-    cutoff: float | tuple[float, float], btype: str, nyq: float
-) -> float | tuple[float, float]:
-    """Normalize cutoff(s) in Hz to scipy's ``Wn`` convention (frac. of Nyquist)."""
-    if btype in ("band", "bandstop"):
-        low, high = cutoff  # type: ignore[misc]
-        return (float(low) / nyq, float(high) / nyq)
-    return float(cutoff) / nyq  # type: ignore[arg-type]
-
-
 def _design_sos(
     name: str,
     design: Any,
@@ -129,7 +119,12 @@ def _design_sos(
     Calls ``design(*args, Wn, btype=btype, output="sos", **kwargs)`` with the
     cutoffs normalized to the Nyquist frequency.
     """
-    Wn = _iir_wn(cutoff, btype, 0.5 * float(sampling_rate))
+    nyq = 0.5 * float(sampling_rate)  # SciPy's Wn is a fraction of Nyquist
+    if btype in ("band", "bandstop"):
+        low, high = cutoff  # type: ignore[misc]
+        Wn: float | tuple[float, float] = (float(low) / nyq, float(high) / nyq)
+    else:
+        Wn = float(cutoff) / nyq  # type: ignore[arg-type]
     logger.debug(
         "Designing %s SOS: btype=%s, cutoff=%s Hz, args=%s %s.",
         name,
@@ -489,31 +484,21 @@ def _fir_filter(
             spectrum = _fft.fft(rows, n=n, axis=-1) * _fft.fft(taps, n=n)
             out = _fft.ifft(spectrum, n=n, axis=-1)[:, center : center + N]
     else:
-        out = _overlap_save_filter(rows, taps, center, xp)
+        # Overlap-save; the guard is the larger transient extent around
+        # center (lags -center .. L - 1 - center), so short filters discard
+        # little of each block, and the shift to center is folded into the
+        # response.  The power of two above 2 * guard keeps at least half of
+        # each block.
+        guard = max(center, L - 1 - center)
+        nfft = max(1024, _next_pow2(max(1, 4 * L)), _next_pow2(2 * guard + 1))
+        real = not xp.iscomplexobj(rows) and not xp.iscomplexobj(taps)
+        kernel = xp.zeros(nfft, dtype=taps.dtype)
+        kernel[:L] = taps
+        kernel = xp.roll(kernel, -center)  # h[m] = taps[m + center] at m mod nfft
+        H = _fft.rfft(kernel) if real else _fft.fft(kernel)
+        out = ols_apply(rows, nfft, lambda Y: Y * H, guard=guard, real=real)
     logger.debug("fir_filter: %s, L=%s, N=%s, center=%s", method, L, N, center)
     return out.astype(x.dtype, copy=False).reshape(shape)
-
-
-def _overlap_save_filter(
-    rows: ArrayType, taps: ArrayType, center: int, xp: Any
-) -> ArrayType:
-    """Overlap-save convolution of ``(rows, N)`` by ``taps``, output on tap
-    ``center``.
-
-    The guard is the larger transient extent around ``center``, so short
-    filters discard little of each block; the shift to ``center`` is folded
-    into the frequency response.  Real samples and taps take ``rfft`` blocks.
-    """
-    L = taps.size
-    guard = max(center, L - 1 - center)  # covers lags -center .. L - 1 - center
-    # The power of two above 2 * guard keeps at least half of each block.
-    nfft = max(1024, _next_pow2(max(1, 4 * L)), _next_pow2(2 * guard + 1))
-    real = not xp.iscomplexobj(rows) and not xp.iscomplexobj(taps)
-    kernel = xp.zeros(nfft, dtype=taps.dtype)
-    kernel[:L] = taps
-    kernel = xp.roll(kernel, -center)  # h[m] = taps[m + center] at m mod nfft
-    H = _fft.rfft(kernel) if real else _fft.fft(kernel)
-    return ols_apply(rows, nfft, lambda Y: Y * H, guard=guard, real=real)
 
 
 def matched_filter(
@@ -660,61 +645,6 @@ def _sosfilt(sos: np.ndarray, x: ArrayType, zi: ArrayType, xp: Any) -> ArrayType
     return y
 
 
-def _zero_phase_padding(sos: np.ndarray, num_samples: int) -> int:
-    """Samples of odd extension at each end of a zero-phase SOS filter.
-
-    SciPy's default ``padlen`` of ``sosfiltfilt``: ``3·ntaps``, with
-    ``ntaps = 2·n_sections + 1`` less the sections without a ``b2`` or
-    ``a2`` term.
-
-    Raises
-    ------
-    ValueError
-        If the record is not longer than the padding.
-    """
-    ntaps = 2 * int(sos.shape[0]) + 1
-    ntaps -= min(int((sos[:, 2] == 0).sum()), int((sos[:, 5] == 0).sum()))
-    edge = 3 * ntaps
-    if num_samples <= edge:
-        raise ValueError(
-            f"iir_filter(): samples must be longer than the zero-phase padding "
-            f"of {edge} samples for these sections, got {num_samples}."
-        )
-    return edge
-
-
-def _sosfiltfilt(
-    sos: np.ndarray,
-    x: ArrayType,
-    state_dtype: type,
-    xp: Any,
-    *,
-    edge: int | None = None,
-) -> ArrayType:
-    """Zero-phase SOS filter of ``(C, N)`` data, as ``scipy.signal.sosfiltfilt``.
-
-    Odd extension by ``3·ntaps`` samples at each end, then a forward and a
-    backward pass, each started from the steady state ``sosfilt_zi`` scaled
-    by its first sample (SciPy's defaults ``padtype="odd"`` and
-    ``padlen=None``).
-
-    Raises
-    ------
-    ValueError
-        If the record is not longer than the extension.
-    """
-    if edge is None:
-        edge = _zero_phase_padding(sos, x.shape[-1])
-    # Odd extension in the data's precision (2·x[0] - x[k] with a Python 2).
-    left = 2 * x[:, :1] - x[:, edge:0:-1]
-    right = 2 * x[:, -1:] - x[:, -2 : -(edge + 2) : -1]
-    ext = xp.concatenate([left, x, right], axis=-1)
-    zi = xp.asarray(scipy.signal.sosfilt_zi(sos).astype(state_dtype))  # (S, 2)
-    y = _sosfilt(sos, ext, zi[None] * ext[:, :1, None].astype(state_dtype), xp)
-    y = _sosfilt(sos, y[:, ::-1], zi[None] * y[:, -1:, None].astype(state_dtype), xp)
-    return y[:, ::-1][:, edge:-edge]
-
-
 def iir_filter(
     samples: S,
     sos: ArrayType,
@@ -797,10 +727,31 @@ def iir_filter(
     if x.dtype not in (np.float32, np.float64, np.complex64, np.complex128):
         x = x.astype(np.complex128 if complex_input else np.float64)
     state_dtype = np.complex128 if complex_input else np.float64
-    edge = _zero_phase_padding(sos_np, x.shape[-1]) if zero_phase else None
     x2, was_1d = as_2d(x, name="samples")
     if zero_phase:
-        y = _sosfiltfilt(sos_np, x2, state_dtype, xp, edge=edge)
+        # scipy.signal.sosfiltfilt with padtype="odd" and padlen=None: odd
+        # extension by 3·ntaps samples at each end (ntaps = 2·n_sections + 1
+        # less the sections without a b2 or a2 term), then a forward and a
+        # backward pass, each started from sosfilt_zi scaled by its first
+        # sample.
+        ntaps = 2 * int(sos_np.shape[0]) + 1
+        ntaps -= min(int((sos_np[:, 2] == 0).sum()), int((sos_np[:, 5] == 0).sum()))
+        edge = 3 * ntaps
+        if x2.shape[-1] <= edge:
+            raise ValueError(
+                f"iir_filter(): samples must be longer than the zero-phase padding "
+                f"of {edge} samples for these sections, got {x2.shape[-1]}."
+            )
+        # Odd extension in the data's precision (2·x[0] - x[k] with a Python 2).
+        left = 2 * x2[:, :1] - x2[:, edge:0:-1]
+        right = 2 * x2[:, -1:] - x2[:, -2 : -(edge + 2) : -1]
+        ext = xp.concatenate([left, x2, right], axis=-1)
+        zi = xp.asarray(scipy.signal.sosfilt_zi(sos_np).astype(state_dtype))  # (S, 2)
+        y = _sosfilt(sos_np, ext, zi[None] * ext[:, :1, None].astype(state_dtype), xp)
+        y = _sosfilt(
+            sos_np, y[:, ::-1], zi[None] * y[:, -1:, None].astype(state_dtype), xp
+        )
+        y = y[:, ::-1][:, edge:-edge]
     else:
         zi = xp.zeros((x2.shape[0], sos_np.shape[0], 2), dtype=state_dtype)
         y = _sosfilt(sos_np, x2, zi, xp)

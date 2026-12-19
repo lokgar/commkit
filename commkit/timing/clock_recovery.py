@@ -558,7 +558,10 @@ def correct_sampling_clock_offset(
             how.method,
             pos.shape[-1],
         )
-        y = _resample_on_strobes(x, pos, sps_int)
+        # sps instants per strobe interval, P_k + j·(P_{k+1} - P_k)/sps, each
+        # formed in float64; the last interval repeats the one before it.
+        knots = np.concatenate([pos, 2 * pos[:, -1:] - pos[:, -2:-1]], axis=-1)
+        y = interpolate_piecewise(x, knots, sps_int)
     else:
         sps_int = inp.integer_sps(sps)
         ppm = np.atleast_1d(_to_host(how.value, np.float64))
@@ -577,7 +580,11 @@ def correct_sampling_clock_offset(
             "Removing a sampling-clock offset of %s ppm.",
             np.array2string(ppm, precision=3),
         )
-        y = _resample_static(x, ppm)
+        # Output n at input n · (1 + ε), per channel, trimmed to the shortest.
+        rates = 1.0 + ppm * 1e-6
+        n_out = min(math.floor((x.shape[-1] - 1) / r) + 1 for r in rates)
+        knots = np.stack([np.zeros_like(rates), n_out * rates], axis=-1)
+        y = interpolate_piecewise(x, knots, n_out)
     out = restore_1d(was_1d, y)
     return inp.wrap(out, num_symbols=out.shape[-1] // sps_int)
 
@@ -590,20 +597,3 @@ def _resolve_even_sps(inp: SignalInput[Any], sps: int | None) -> int:
             f"(a sample halfway between symbols), got {sps_int}."
         )
     return sps_int
-
-
-def _resample_on_strobes(x: ArrayType, pos: np.ndarray, sps: int) -> ArrayType:
-    """``sps`` instants per strobe interval, ``P_k + j·(P_{k+1} - P_k)/sps``,
-    per channel, each formed in float64; the last interval repeats the one
-    before it."""
-    knots = np.concatenate([pos, 2 * pos[:, -1:] - pos[:, -2:-1]], axis=-1)
-    return interpolate_piecewise(x, knots, sps)
-
-
-def _resample_static(x: ArrayType, ppm: np.ndarray) -> ArrayType:
-    """Output ``n`` at input ``n · (1 + ε)``, per channel, trimmed to the
-    shortest."""
-    rates = 1.0 + ppm * 1e-6
-    n_out = min(math.floor((x.shape[-1] - 1) / r) + 1 for r in rates)
-    knots = np.stack([np.zeros_like(rates), n_out * rates], axis=-1)
-    return interpolate_piecewise(x, knots, n_out)
