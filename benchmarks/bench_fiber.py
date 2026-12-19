@@ -32,9 +32,7 @@ PATHS = ["auto", pytest.param("plain", marks=pytest.mark.gpu_only)]
 
 def _stages(backend_device, monkeypatch, path):
     if path == "plain":
-        monkeypatch.setattr(
-            _fiber, "_make_ops", lambda x, xp, *args: _fiber._Ops(xp, x.dtype, *args)
-        )
+        monkeypatch.setattr(_fiber, "_FusedOps", _fiber._Ops)
 
 
 @pytest.mark.parametrize("path", PATHS)
