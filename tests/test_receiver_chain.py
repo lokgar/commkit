@@ -48,7 +48,8 @@ class TestCodedSisoChain:
     when each impairment is undone.
 
     The 1 MHz linewidth (``Δν T = 3.1e-5``, about a fifth of BPS's 1 dB
-    tolerance for 16-QAM) is what makes the carrier recovery necessary.  The
+    tolerance for 16-QAM, 1.4e-4 at BER 1e-3 in Pfau, Hoffmann and Noé,
+    JLT 27(8) 2009, table I) is what makes the carrier recovery necessary.  The
     trained LMS is itself a decision-directed phase loop, of gain about
     ``μ · num_taps = 0.015`` per symbol on its unit-power regressor: it
     follows a 200 kHz laser with only occasional quadrant slips (without
@@ -186,7 +187,7 @@ class TestDualPolChain:
     over the scored record.  How far a Wiener phase wanders there is set by
     ``2π Δν T`` times the scored length (``σ = 3.96`` rad here), while
     BPS's penalty is set by ``Δν T`` alone (``6.3e-5``, a sixth of its 1 dB
-    tolerance for QPSK).  For the phase alone (100 000 simulated paths,
+    tolerance for QPSK, 4.1e-4 in Pfau et al. 2009, table I).  For the phase alone (100 000 simulated paths,
     the exact QPSK SER at each instant's phase error, minimised over a
     continuous offset rather than the four quadrants scoring may choose),
     the SER without carrier recovery stays above 0.074 on every path and

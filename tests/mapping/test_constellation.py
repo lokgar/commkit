@@ -419,28 +419,38 @@ class TestAPSK:
             np.testing.assert_allclose(turns, np.round(turns), atol=1e-9)
         assert "16-APSK" in repr(Constellation.apsk(16, ring_ratios=(3.15,)))
 
-    def test_labels_of_the_standard(self):
-        """Spot labels of the standard's figures: 0000 at π/4 on the outer
-        ring of 16APSK and 1100 inside it; 32APSK label 0 at π/4 on the
-        middle ring and 11000 at 0 on the outer ring.  Around every ring the
-        labels step by one bit, except the outer ring of 32APSK, whose four
-        2-bit steps (where its 16 points meet the 12 of the middle ring's
-        quadrants) the standard's mapping keeps."""
-        c16 = Constellation.apsk(16, ring_ratios=(2.85,))
-        r_in, r_out = np.unique(np.round(np.abs(c16.points), 9))
-        assert c16.points[0] == pytest.approx(r_out * np.exp(1j * np.pi / 4))
-        assert c16.points[0b1100] == pytest.approx(r_in * np.exp(1j * np.pi / 4))
-        c32 = Constellation.apsk(32, ring_ratios=(2.84, 5.27))
-        radii = np.unique(np.round(np.abs(c32.points), 9))
-        assert c32.points[0] == pytest.approx(radii[1] * np.exp(1j * np.pi / 4))
-        assert c32.points[0b11000] == pytest.approx(radii[2])
-        for c, two_bit_steps in ((c16, [0, 0]), (c32, [0, 0, 4])):
-            ring_of = np.unique(np.round(np.abs(c.points), 9), return_inverse=True)[1]
-            for ring, expected in enumerate(two_bit_steps):
-                idx = np.flatnonzero(ring_of == ring)
-                idx = idx[np.argsort(np.angle(c.points[idx]))]
-                steps = [bin(a ^ b).count("1") for a, b in zip(idx, np.roll(idx, -1))]
-                assert max(steps) <= 2 and steps.count(2) == expected
+    # Labels around each ring, counter-clockwise from the first angle, read off
+    # EN 302 307-1 V1.4.1 figures 11 and 12: (radius over R1, first angle and
+    # step in units of pi, labels).
+    FIGURE_11 = (
+        (1.0, 1 / 4, 1 / 2, "1100 1110 1111 1101"),
+        ("g1", 1 / 12, 1 / 6, "0100 0000 1000 1010 0010 0110 0111 0011 1011 1001 0001 0101"),
+    )  # fmt: skip
+    FIGURE_12 = (
+        (1.0, 1 / 4, 1 / 2, "10001 10101 10111 10011"),
+        ("g1", 1 / 12, 1 / 6, "10000 00000 00001 00101 00100 10100 10110 00110 00111 00011 00010 10010"),
+        ("g2", 0.0, 1 / 8, "11000 01000 11001 01001 01101 11101 01100 11100 11110 01110 11111 01111 01011 11011 01010 11010"),
+    )  # fmt: skip
+
+    @pytest.mark.parametrize(
+        "order, ratios, figure",
+        [(16, (2.85,), FIGURE_11), (32, (2.84, 5.27), FIGURE_12)],
+    )
+    def test_labels_of_the_standard(self, order, ratios, figure):
+        """Every point sits where the standard's figure puts its label, at the
+        unit-power radii (E = 1: R1^2 (4 + 12 g1^2 + 16 g2^2) = 32 for 32APSK,
+        R1^2 (4 + 12 g^2) = 16 for 16APSK)."""
+        c = Constellation.apsk(order, ring_ratios=ratios)
+        gamma = {"g1": ratios[0], "g2": ratios[-1]}
+        rings = [(gamma.get(r, r), a, d, labels.split()) for r, a, d, labels in figure]
+        r1 = np.sqrt(order / sum(len(lab) * g**2 for g, _, _, lab in rings))
+        expected = np.zeros(order, complex)
+        for g, first, step, labels in rings:
+            for k, label in enumerate(labels):
+                expected[int(label, 2)] = (
+                    g * r1 * np.exp(1j * np.pi * (first + k * step))
+                )
+        np.testing.assert_allclose(c.points, expected, atol=1e-12)
 
     def test_demap_roundtrip(self, xp, xpt):
         c = Constellation.apsk(32, ring_ratios=(2.53, 4.30))
