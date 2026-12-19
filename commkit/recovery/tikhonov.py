@@ -163,8 +163,7 @@ def _vv_observation_variance(
     points (pmf-weighted) and the noise, by 2-D Gauss-Hermite quadrature.
     """
     pts = np.asarray(constellation.points, dtype=np.complex128)
-    pmf = constellation.pmf
-    w_pts = np.full(pts.size, 1.0 / pts.size) if pmf is None else np.asarray(pmf)
+    w_pts = constellation._prior
     pts = pts / np.sqrt(float(np.dot(w_pts, np.abs(pts) ** 2)))
     t, w = np.polynomial.hermite.hermgauss(24)
     n = np.sqrt(1.0 / snr_lin) * (t[:, None] + 1j * t[None, :]).ravel()

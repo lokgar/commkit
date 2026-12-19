@@ -222,10 +222,7 @@ def _godard_radius(constellation: Any) -> float:
     if constellation is None:
         return 1.0
     pts = np.abs(np.asarray(constellation.points)).astype(np.float64)
-    if constellation.pmf is None:
-        pmf = np.full(pts.size, 1.0 / pts.size)
-    else:
-        pmf = np.asarray(constellation.pmf, dtype=np.float64)
+    pmf = constellation._prior
     return float(np.dot(pmf, pts**4) / np.dot(pmf, pts**2))
 
 
@@ -255,10 +252,7 @@ def _cma_profile(constellation: Any) -> tuple[float, float, float]:
         return 1.0, 2.0, 1.0
 
     pts = np.asarray(constellation.points).astype(np.complex128)
-    if constellation.pmf is None:
-        pmf = np.full(pts.size, 1.0 / pts.size)
-    else:
-        pmf = np.asarray(constellation.pmf, dtype=np.float64)
+    pmf = constellation._prior
     pts = pts / np.sqrt(np.dot(pmf, np.abs(pts) ** 2))
     gaussian = 3.0 if np.all(pts.imag == 0) else 2.0
     a2 = np.abs(pts) ** 2

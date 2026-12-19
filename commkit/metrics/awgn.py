@@ -84,7 +84,7 @@ class _Geometry:
             )
         self.c = c
         self.k = c.bits_per_symbol
-        self.pmf = c.pmf if c.pmf is not None else np.full(c.order, 1.0 / c.order)
+        self.pmf = c._prior
         self.points = c.points.astype(np.complex128)
         self.axes = self._axes()
 

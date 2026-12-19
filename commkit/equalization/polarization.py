@@ -629,11 +629,27 @@ def _estimate_tones(
         )
 
     h, num_taps = _tracking_filter(num_taps, track_bandwidth, sampling_rate, N, f_tones)
-    grid_np, grid, grid_step = _inversion_grid(
-        grid_step, track_bandwidth, sampling_rate, N, xp
-    )
+    # The Jones matrix is inverted every grid_step samples (by default four
+    # per period of the tracking bandwidth) with the last sample pinned, on
+    # the host and on the data's device.
+    if grid_step is None:
+        grid_step = max(1, int(sampling_rate / (4.0 * track_bandwidth)))
+    grid_step = int(min(max(grid_step, 1), N))
+    grid_np = np.arange(0, N, grid_step, dtype=np.int64)
+    if int(grid_np[-1]) != N - 1:
+        grid_np = np.concatenate([grid_np, [N - 1]])
+    grid = xp.arange(0, N, grid_step, dtype=xp.int64)  # grid_np, built on the device
+    if int(grid.shape[0]) != int(grid_np.shape[0]):
+        grid = xp.concatenate([grid, xp.full(1, N - 1, dtype=xp.int64)])
     Tg = _unit_columns(_tracked_jones(xw, h, f_used, grid_np, grid, sampling_rate), xp)
-    Wg = _regularized_inverse(Tg, xp)
+    # Left inverses (Tᴴ T + ε I)⁻¹ Tᴴ, (G, K, C): the ridge, 1e-9 times the
+    # mean diagonal, keeps the inverse well-conditioned when the
+    # instantaneous SOP nearly aligns two streams (the Gram matrix singular).
+    Th = xp.conj(xp.swapaxes(Tg, -1, -2))  # (G, K, C)
+    gram = Th @ Tg  # (G, K, K)
+    diag_mean = xp.real(xp.trace(gram, axis1=-2, axis2=-1)) / K  # (G,)
+    ridge = (1e-9 * diag_mean)[:, None, None] * xp.eye(K, dtype=xp.complex128)[None]
+    Wg = xp.linalg.inv(gram + ridge) @ Th
     G = int(grid_np.shape[0])
     logger.info(
         "estimate_polarization (tones, tracked): f_tones=%s Hz, refine=%s, "
@@ -700,27 +716,6 @@ def _tracking_filter(
     return h, num_taps
 
 
-def _inversion_grid(
-    grid_step: int | None, track_bandwidth: float, sampling_rate: float, N: int, xp: Any
-) -> tuple[np.ndarray, ArrayType, int]:
-    """Sample indices where the Jones matrix is inverted, and their step.
-
-    Every ``grid_step`` samples (by default four per period of the tracking
-    bandwidth) with the last sample pinned, on the host and on the data's
-    device.
-    """
-    if grid_step is None:
-        grid_step = max(1, int(sampling_rate / (4.0 * track_bandwidth)))
-    grid_step = int(min(max(grid_step, 1), N))
-    grid_np = np.arange(0, N, grid_step, dtype=np.int64)
-    if int(grid_np[-1]) != N - 1:
-        grid_np = np.concatenate([grid_np, [N - 1]])  # pin the last sample
-    grid = xp.arange(0, N, grid_step, dtype=xp.int64)  # grid_np, built on the device
-    if int(grid.shape[0]) != int(grid_np.shape[0]):
-        grid = xp.concatenate([grid, xp.full(1, N - 1, dtype=xp.int64)])
-    return grid_np, grid, grid_step
-
-
 def _tracked_jones(
     xw: ArrayType,
     h: ArrayType,
@@ -774,22 +769,6 @@ def _unit_columns(T: ArrayType, xp: Any) -> ArrayType:
     """
     norm = xp.linalg.norm(T, axis=-2, keepdims=True)
     return T / xp.where(norm > 0, norm, 1.0)
-
-
-def _regularized_inverse(Tg: ArrayType, xp: Any) -> ArrayType:
-    """Left inverses ``(G, K, C)`` of the ``(G, C, K)`` Jones stack.
-
-    ``(Tᴴ T + ε I)⁻¹ Tᴴ``, batched on either device: the ridge ``ε = 1e-9``
-    times the mean diagonal keeps the inverse well-conditioned when the
-    instantaneous SOP nearly aligns two streams (the Gram matrix singular).
-    """
-    K = Tg.shape[-1]
-    Th = xp.conj(xp.swapaxes(Tg, -1, -2))  # (G, K, C)
-    gram = Th @ Tg  # (G, K, K)
-    diag_mean = xp.real(xp.trace(gram, axis1=-2, axis2=-1)) / K  # (G,)
-    eye = xp.eye(K, dtype=xp.complex128)
-    ridge = (1e-9 * diag_mean)[:, None, None] * eye[None, :, :]
-    return xp.linalg.inv(gram + ridge) @ Th
 
 
 def correct_polarization(

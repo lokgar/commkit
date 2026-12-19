@@ -126,28 +126,6 @@ class EqualizerPilots(_Value):
             pilots_only=pilots_only,
         )
 
-    def _dense(
-        self, num_channels: int, num_symbols: int, function_name: str
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """The dense ``(C, N_sym)`` complex64 reference (zeros at the data)
-        and the uint8 mask the kernels take."""
-        if self.mask.size != num_symbols:
-            raise ValueError(
-                f"{function_name}: pilots.mask has {self.mask.size} entries for "
-                f"{num_symbols} output symbols."
-            )
-        values = self.values
-        if values.ndim == 1:
-            values = broadcast_channels(values, num_channels, np, name="pilots.values")
-        elif values.shape[0] != num_channels:
-            raise ValueError(
-                f"{function_name}: pilots.values has {values.shape[0]} channels "
-                f"for {num_channels}."
-            )
-        reference = np.zeros((num_channels, num_symbols), dtype=np.complex64)
-        reference[:, self.mask] = values
-        return reference, self.mask.astype(np.uint8)
-
 
 def _check_pilots(
     samples: Any,
@@ -177,7 +155,24 @@ def _check_pilots(
     num_ch = 1 if samples.ndim == 1 else samples.shape[0]
     offset = 0 if state is None else state.pending.shape[-1] - state.lead
     n_sym = (offset + samples.shape[-1]) // sps
-    reference, mask = pilots._dense(num_ch, n_sym, function_name)
+    if pilots.mask.size != n_sym:
+        raise ValueError(
+            f"{function_name}: pilots.mask has {pilots.mask.size} entries for "
+            f"{n_sym} output symbols."
+        )
+    values = pilots.values
+    if values.ndim == 1:
+        values = broadcast_channels(values, num_ch, np, name="pilots.values")
+    elif values.shape[0] != num_ch:
+        raise ValueError(
+            f"{function_name}: pilots.values has {values.shape[0]} channels "
+            f"for {num_ch}."
+        )
+    # The dense (C, N_sym) complex64 reference, zeros at the data, and the
+    # uint8 mask the kernels take.
+    reference = np.zeros((num_ch, n_sym), dtype=np.complex64)
+    reference[:, pilots.mask] = values
+    mask = pilots.mask.astype(np.uint8)
     if sps > 1 and pilots.gain_db != 0.0:
         amp = 10.0 ** (pilots.gain_db / 20.0)
         return reference * reference.dtype.type(amp), mask, 0.0, pilots.pilots_only

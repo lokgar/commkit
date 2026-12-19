@@ -125,15 +125,9 @@ class CCDM(_Code):
         ``D(composition / num_symbols || pmf)``: ``floor(n p)`` raised one
         point at a time where the divergence grows least.
         """
-        c = _composition(self._pmf, self.num_symbols)
+        c = _composition(self.constellation._prior, self.num_symbols)
         c.setflags(write=False)
         return c
-
-    @cached_property
-    def _pmf(self) -> np.ndarray:
-        pmf = self.constellation.pmf
-        order = self.constellation.order
-        return np.full(order, 1.0 / order) if pmf is None else pmf
 
     @cached_property
     def _log2_sequences(self) -> float:

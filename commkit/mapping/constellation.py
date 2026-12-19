@@ -42,7 +42,6 @@ from ._demap import _llr, _llr_separable, _llr_separable_gpu, _log_prior
 from ._lattice import Axis, find_separable_axes, find_square_grid, level_index
 from .gray import _gray_points, _nearest_index
 from .shaping import (
-    _constellation_power,
     _entropy_bits,
     _grid_energies,
     _mb_pmf,
@@ -377,8 +376,16 @@ class Constellation:
     # -- operations ----------------------------------------------------------
 
     def power(self) -> float:
-        """Average symbol power ``E[|s|^2]`` under the pmf (uniform if none)."""
-        return _constellation_power(self.points, self.pmf)
+        """Average symbol power ``E[|s|^2]`` under the pmf (uniform if none).
+
+        The power of the points as they are: about 1 for a normalized uniform
+        grid, ``E_PS < 1`` for a normalized grid with a shaped prior, 10 for
+        an integer 16-QAM grid.
+        """
+        energies = np.abs(self.points).astype(np.float64) ** 2
+        if self.pmf is None:
+            return float(np.mean(energies))
+        return float(np.dot(self.pmf, energies))
 
     def map(self, bits: ArrayType) -> ArrayType:
         """Map bits to symbols on the bits' device.
@@ -587,10 +594,19 @@ class Constellation:
         return np.complex64 if self.is_complex else np.float32
 
     @cached_property
+    def _prior(self) -> np.ndarray:
+        """The pmf, or the uniform prior without one: ``(M,)`` host float64."""
+        if self.pmf is not None:
+            return self.pmf
+        prior = np.full(self.order, 1.0 / self.order)
+        prior.setflags(write=False)
+        return prior
+
+    @cached_property
     def _kurtosis(self) -> float:
         """``E|s|^4 / E^2|s|^2`` under the pmf, for the blind moment gain."""
         p = np.abs(self.points) ** 2
-        w = np.full(p.size, 1.0 / p.size) if self.pmf is None else self.pmf
+        w = self._prior
         return float(w @ p**2 / (w @ p) ** 2)
 
     @cached_property

@@ -15,7 +15,6 @@ from commkit.mapping import (
     maxwell_boltzmann,
     optimal_nu,
 )
-from commkit.mapping.shaping import _constellation_power
 from tests.common.conversions import to_numpy
 
 
@@ -162,10 +161,13 @@ class TestGeneratePSQAM:
         src = to_numpy(sig.reference.symbols)
         assert abs(float(np.mean(np.abs(src) ** 2)) - 1.0) < 5 * std_err
 
-        uniform = Constellation.qam(order).points
-        e_ps = _constellation_power(
-            uniform, maxwell_boltzmann(Constellation.qam(order), nu=nu)
-        )
+        qam = Constellation.qam(order)
+        uniform = qam.points
+        e_ps = Constellation(
+            points=uniform,
+            bit_labels=qam.bit_labels,
+            pmf=maxwell_boltzmann(qam, nu=nu),
+        ).power()
         np.testing.assert_allclose(
             sig.constellation.points, uniform / np.sqrt(e_ps), rtol=1e-12
         )

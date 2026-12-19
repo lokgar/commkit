@@ -282,9 +282,8 @@ def _blind_relative_error(
         with np.errstate(divide="ignore"):
             sep_prior = np.log(pmf)
     else:
-        pmf_m = np.full(c.order, 1.0 / c.order) if c.pmf is None else c.pmf
         with np.errstate(divide="ignore"):
-            prior = np.log(pmf_m)[None]
+            prior = np.log(c._prior)[None]
         points = c.points.astype(np.float64 if real else np.complex128)[None]
 
     def fit(

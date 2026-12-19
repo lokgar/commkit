@@ -289,10 +289,25 @@ def _time_panel(
         if is_complex
         else [(y, style.label)]
     )  # fmt: skip
+    sps = units.sps
+    # Markers on the samples centre + k * sps of an impulse response, for an
+    # integer sps above 1.
+    on = (
+        (n - units.centre) % int(sps) == 0
+        if sps is not None and sps > 1 and float(sps) == int(sps)
+        else None
+    )
     for part, part_label in parts:
         (line,) = axis.plot(t, part, label=part_label)
-        if style.annotations and q == "impulse":
-            _mark_symbol_instants(axis, t, part, n, units.centre, units.sps, line)
+        if style.annotations and q == "impulse" and on is not None:
+            axis.plot(
+                t[on],
+                part[on],
+                "o",
+                color=line.get_color(),
+                linestyle="none",
+                gid=_SYMBOL_INSTANTS,
+            )
         elif style.annotations and q == "step":
             _guide(axis, float(part[-1]), gid=_GUIDE_FINAL)
     axis.set_xlabel(units.label("Time [s]", "Time [Symbol Periods]", "Time [Samples]"))
@@ -349,7 +364,18 @@ def _frequency_panel(
     axis.plot(x, y, label=style.label)
     # One sample in the displayed delay unit.
     floor = {"magnitude": 0.1, "phase": 0.01}.get(q, 0.01 / units.per_sample)
-    _span_floor(axis, x, y, floor)
+    # Autoscaling a curve that is flat up to rounding (a constant group
+    # delay, an all-pass magnitude) would zoom into the rounding: widen the
+    # data limits to at least floor, so it holds through later overlays and
+    # redraws, and an explicit ylim still wins.
+    finite = y[np.isfinite(y)]
+    if finite.size and float(finite.max()) - float(finite.min()) < floor:
+        centre = (float(finite.min()) + float(finite.max())) / 2
+        axis.update_datalim(
+            [(float(x[0]), centre - floor / 2), (float(x[0]), centre + floor / 2)],
+            updatex=False,
+        )
+        axis.autoscale_view(scalex=False)
     if style.annotations and q == "magnitude":
         _guide(axis, float(np.max(y)) - 3.0, gid=_GUIDE_3DB)
         if units.sps is not None:
@@ -370,49 +396,3 @@ def _frequency_panel(
         if q == "group_delay":
             _set_eng_formatter(axis, "y")
     return title, False
-
-
-def _mark_symbol_instants(
-    axis: Any,
-    t: np.ndarray,
-    y: np.ndarray,
-    n: np.ndarray,
-    centre: int,
-    sps: float | None,
-    line: Any,
-) -> None:
-    """Markers on the samples ``centre + k * sps`` of an impulse response,
-    in ``line``'s color; nothing unless ``sps`` is an integer above 1."""
-    if sps is None or sps <= 1 or float(sps) != int(sps):
-        return
-    on = (n - centre) % int(sps) == 0
-    axis.plot(
-        t[on],
-        y[on],
-        "o",
-        color=line.get_color(),
-        linestyle="none",
-        gid=_SYMBOL_INSTANTS,
-    )
-
-
-def _span_floor(axis: Any, x: np.ndarray, y: np.ndarray, floor: float) -> None:
-    """Widen the data limits of ``axis`` to at least ``floor`` around ``y``.
-
-    Autoscaling a curve that is flat up to rounding (a constant group delay,
-    an all-pass magnitude) would zoom into the rounding.  The extra extent
-    goes into the data limits, so it holds through later overlays and
-    redraws, and an explicit ``ylim`` still wins.
-    """
-    finite = y[np.isfinite(y)]
-    if not finite.size:
-        return
-    lo, hi = float(finite.min()), float(finite.max())
-    if hi - lo >= floor:
-        return
-    centre = (lo + hi) / 2
-    axis.update_datalim(
-        [(float(x[0]), centre - floor / 2), (float(x[0]), centre + floor / 2)],
-        updatex=False,
-    )
-    axis.autoscale_view(scalex=False)

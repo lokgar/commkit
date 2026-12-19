@@ -21,64 +21,9 @@ import numpy as np
 lazy from scipy.optimize import brentq
 
 from .._array import require_finite
-from ..backend import ArrayType, _to_host
 lazy from .constellation import Constellation
 
 __all__ = ["maxwell_boltzmann", "optimal_nu"]
-
-
-def _constellation_power(
-    constellation: ArrayType, pmf: ArrayType | None = None
-) -> float:
-    r"""Average symbol power ``E[|s|^2]`` of a constellation.
-
-    For a uniform constellation (``pmf=None``) this is the unweighted mean
-    power ``mean(|s|^2)``.  For probabilistic shaping it is the pmf-weighted
-    power ``Σ_m P(s_m) |s_m|^2``, written ``E_PS`` when the constellation is
-    on the normalized grid (where it is ``< 1``).
-
-    The value does not depend on the grid: it is the average power of the
-    constellation exactly as passed, ``≈1`` for a normalized uniform grid,
-    ``E_PS < 1`` for a normalized shaped grid, or the raw integer-grid
-    energy (``10`` for an unnormalized 16-QAM).  Callers apply their own
-    rescaling (``√E_PS`` on the received symbols, or ``1/√E_PS`` on the
-    constellation) using the returned value.
-
-    This is the single source of truth for PS-QAM power across the library;
-    prefer it over the inline ``Σ pmf·|s|^2`` idiom.
-
-    Parameters
-    ----------
-    constellation : array_like
-        Constellation points, ``(M,)``, NumPy, CuPy or a list.
-    pmf : array_like, optional
-        Per-point probabilities, ``(M,)``, aligned with
-        ``constellation`` and summing to 1 (e.g. from
-        :func:`maxwell_boltzmann`).  ``None`` (uniform) returns the
-        unweighted mean power.
-
-    Returns
-    -------
-    float
-        Host scalar ``E[|s|^2]``.
-
-    Raises
-    ------
-    ValueError
-        If ``pmf`` is supplied and its length does not match the
-        constellation.
-    """
-    const = _to_host(constellation)
-    energies = np.abs(const).astype(np.float64) ** 2
-    if pmf is None:
-        return float(np.mean(energies))
-    pmf_arr = _to_host(pmf, np.float64).ravel()
-    if pmf_arr.shape[0] != energies.shape[0]:
-        raise ValueError(
-            f"pmf length {pmf_arr.shape[0]} does not match constellation "
-            f"length {energies.shape[0]}."
-        )
-    return float(np.dot(pmf_arr, energies))
 
 
 def maxwell_boltzmann(constellation: Constellation, *, nu: float) -> np.ndarray:

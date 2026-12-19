@@ -337,8 +337,7 @@ def _check_decision_power(
     m = constellation.order
     points = np.asarray(constellation.points)
     energies = np.abs(points) ** 2
-    pmf = constellation.pmf
-    pmf = np.full(m, 1.0 / m) if pmf is None else np.asarray(pmf)
+    pmf = constellation._prior
     expected = float(np.sum(pmf * energies))
     idx = constellation._nearest(tail.reshape(-1)).reshape(tail.shape)
     rows = xp.arange(tail.shape[0])[:, None] * m
