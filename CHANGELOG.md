@@ -4,6 +4,10 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+## [3.16.0] - 2026-12-19
+
+Intensity modulation and direct detection (Mach-Zehnder modulator, avalanche and balanced photodiodes, Kramers-Kronig and SSBI receivers, extinction ratio, Q factor and eye opening), decision-feedback and maximum-likelihood sequence equalization, MAP hard decisions with a GPU kernel, DVB-S2 APSK constellations, and scoring of looped captures over whole frames.
+
 ### Added
 
 - **MAP hard decisions:** `demap_symbols(..., noise_var=|esn0_db=)` and `Constellation.demap(..., noise_var=)` decide the maximum a posteriori point under the constellation's `pmf`, minimising `|r - s|² - σ² log P(s)` (`2σ²` for real symbols, the noise conventions of `compute_llr`). Without a noise level the decision is the nearest point, as before. Square QAM with a separable prior decides per axis (O(N√M)); other constellations search every point with the prior as a bias. On PS-64-QAM (H = 5) MAP makes 6 to 7 % fewer symbol errors than the nearest point from 6 to 16 dB.
@@ -38,6 +42,8 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 - Notebook 22 gains SSBI cancellation and the Kramers-Kronig receiver without a guard band (section 4), IM-DD at 56 GBd: power fading and reach in the C and O bands, and a bandwidth-limited driver over 10 km of O-band fibre with FFE, DFE and MLSE (section 6), and PIN, APD and pre-amplified receiver sensitivity (section 7).
 - No duplicated helpers: the Kramers-Kronig receiver resamples through `multirate`'s Fourier path, `prediction_error_filter` correlates through `timing.cross_correlate`, a memoryless `mlse` decides through the constellation's nearest-point search, and `timing.apply_delay`, `apply_iq_imbalance` and the balanced pair's skew share one FFT fractional delay (`math._fractional_delay`); results are bit-identical except the prediction-error filter, which moves by FFT rounding (5e-9 in single precision).
 - Pre-amplified direct detection (`apply_ase`, then `apply_photodetection` without a polarizer) tested against the beat noises: signal-ASE `2Pσ²` and ASE-ASE `σ⁴` per polarization on a constant field, and an OOK error rate at the exact chi-square value (3.76e-3 at OSNR 6 dB), where the Gaussian Q-factor model predicts 5.8e-3 and its threshold errs 3.4 times as often.
+- APSK labels checked against the standard itself: the test holds every label where EN 302 307-1 V1.4.1 figures 11 and 12 put it, independent of the GNU Radio gr-dtv table the constellation was transcribed from (all 48 labels and both ratio tables matched). The BPS linewidth tolerances the receiver-chain tests quote (4.1e-4 for QPSK and 1.4e-4 for 16-QAM, 1 dB at BER 1e-3) are checked against table I of Pfau, Hoffmann and Noé (2009) and cited.
+- `scripts/sanitize.sh` lists the reports a laptop pass (Quadro T1000, 13.2 driver, 13.4 sanitizer wheel) gives that are not commkit bugs, the same on 3.15.0: initcheck's first-launch check of a CUDA graph's memcpy nodes (reproduced in plain CuPy), memcheck's driver-version probes, and a Block-CMA capture that fails only under memcheck with all of `test_blind.py` in one process. Racecheck and synccheck are clean there; the reference machine has not run this release's pass.
 
 ## [3.15.0] - 2026-12-18
 
@@ -1002,7 +1008,8 @@ See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.1.0) 
 
 First release. See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.0.0).
 
-[Unreleased]: https://github.com/lokgar/commkit/compare/v3.15.0...HEAD
+[Unreleased]: https://github.com/lokgar/commkit/compare/v3.16.0...HEAD
+[3.16.0]: https://github.com/lokgar/commkit/compare/v3.15.0...v3.16.0
 [3.15.0]: https://github.com/lokgar/commkit/compare/v3.14.1...v3.15.0
 [3.14.1]: https://github.com/lokgar/commkit/compare/v3.14.0...v3.14.1
 [3.14.0]: https://github.com/lokgar/commkit/compare/v3.13.0...v3.14.0

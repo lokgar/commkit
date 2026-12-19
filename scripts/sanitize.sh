@@ -45,6 +45,23 @@
 # reference machine (memcheck 16, racecheck 15, synccheck 4, initcheck 5; no
 # target over 75 s), so a target near SANITIZE_TIMEOUT is hung, not slow.
 #
+# Reports seen on a Quadro T1000 laptop (4 GB, 13.2 driver, 13.4 wheel) that
+# are not commkit bugs; the reference machine's pass (13.5 wheel) was clean:
+#
+#   initcheck  "Uninitialized access ... by cudaMemcpy source" in the block
+#              equalizers' tests: on a captured graph's first launch, a memcpy
+#              node is checked against memory as it was before the launch, so a
+#              buffer an earlier kernel node of the same graph fills reads as
+#              uninitialized.  Plain CuPy reproduces it (capture `t = x - x*0.5;
+#              dst[...] = t` into a fresh pool block, launch: 64 errors for 2 KiB,
+#              correct result).  Any other initcheck report is real.
+#   memcheck   "cudaVersion argument (...) exceeds the driver version" and
+#              cuGetProcAddress_v2 probes (44 per target): the driver is older
+#              than the CUDA runtime the CuPy wheel loads.
+#   memcheck   tests/equalization/test_blind.py as one process: the Block-CMA
+#              butterfly test's graph capture fails (CUFFT_EXEC_FAILED under the
+#              sanitizer); alone it passes, as does the file without the sanitizer.
+#
 # Do not add --leak-check full: CuPy's pool holds device memory until exit, so
 # it finds nothing in commkit, and every CuPy process then exits with SIGSEGV
 # after the summary.
