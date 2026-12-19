@@ -20,7 +20,7 @@ from .._random import RNG, as_generator, standard_normal
 from ..backend import ArrayType, _module_for, dispatch, require_device, to_device
 from ..core._signal_input import S, SignalInput
 from ..logger import logger
-from ..math import _derotate
+from ..math import _derotate, db_to_linear
 
 __all__ = [
     "apply_frequency_offset",
@@ -421,7 +421,7 @@ def apply_intensity_noise(
     fs = inp.sampling_rate(sampling_rate)
     x, xp, _ = dispatch(inp.samples)
     x, was_1d = as_2d(x, name="samples")
-    var = 10 ** (rin_db_hz / 10) * fs / 2
+    var = db_to_linear(rin_db_hz) * fs / 2
     logger.info(
         "Applying %.1f dB/Hz RIN (intensity std %.3g per sample).",
         rin_db_hz,

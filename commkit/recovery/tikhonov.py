@@ -12,14 +12,14 @@ import numpy as np
 
 from .._array import require_finite, require_int
 from ..backend import ArrayType, dispatch, to_device
+from ..math import db_to_linear
 from ._common import (
     _Context,
-    _interp_block_phases,
     _mth_power_geometry,
     _num_blocks,
     _vv_block_phase,
 )
-from .corrections import CycleSlip, _log_phase_summary, _repair_slips
+from .corrections import CycleSlip, _block_phase_estimate, _log_phase_summary
 from .estimates import BlockPhaseEstimate
 from .viterbi_viterbi import _warn_small_qam_block
 lazy from . import _numba_loops
@@ -193,7 +193,7 @@ def _tikhonov(
     # can exceed π/M before smoothing, causing slips the smoother cannot fix.
     _warn_small_qam_block("Tikhonov", block_size, project, constellation.order)
 
-    snr_lin = 10.0 ** (method.snr_db / 10.0)
+    snr_lin = db_to_linear(method.snr_db)
     linewidth_symbol_periods = method.linewidth / ctx.need_sampling_rate(method)
     joint = method.joint_channels and C > 1
     # The long-run increment of the block means, not the variance of adjacent
@@ -216,22 +216,12 @@ def _tikhonov(
         )
     else:
         phi_smooth = _sskf_smoother(phi_u, sigma_p2, sigma_v2, sp, xp)
-    phi_smooth = _repair_slips(phi_smooth, method.cycle_slip, M, block_size)
-    phi_full = _interp_block_phases(phi_smooth, N, block_size, xp)
-    if joint:
-        phi_full = xp.broadcast_to(phi_full, (C, N)).copy()
-        phi_smooth = xp.broadcast_to(phi_smooth, (C, N_blocks)).copy()
-
+    est = _block_phase_estimate(phi_smooth, method.cycle_slip, M, N, C, block_size, xp)
     _log_phase_summary(
-        phi_full,
+        est.value,
         "CPR (Tikhonov-%s, M=%s, %s)",
         (method.smoother, M, "joint" if joint else "independent"),
         "[%s blocks x %s, σ_p²=%.2e, σ_v²=%.2e, C=%s, cycle_slip=%s]",
         (N_blocks, block_size, sigma_p2, sigma_v2, C, method.cycle_slip is not None),
     )
-    return BlockPhaseEstimate(
-        value=phi_full,
-        block_centers=np.arange(N_blocks, dtype=np.float64) * block_size
-        + (block_size - 1) / 2,
-        block_phase=phi_smooth,
-    )
+    return est

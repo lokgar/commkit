@@ -75,32 +75,19 @@ def _plot_eye_traces(
     if trace_len > samples.shape[0]:
         raise ValueError("Signal is shorter than the required trace length.")
 
-    # Calculate number of traces
-    # We slide by 1 symbol period (sps)
+    if kind not in ("line", "hist"):
+        raise ValueError(f"Unknown kind: {kind}. Supported: 'line', 'hist'")
+    # One trace per symbol period, capped (every skip-th trace) for speed:
+    # rows of samples[k * sps + j], gathered at once.
     num_traces = (samples.shape[0] - trace_len) // int(sps) + 1
+    max_traces = 5000 if kind == "line" else 20000
+    skip = num_traces // max_traces if num_traces > max_traces else 1
+    indices = xp.arange(0, num_traces, skip)[:max_traces]
+    start_indices = (indices * int(sps)).astype(int)
+    offsets = xp.arange(trace_len, dtype=int)
+    traces = samples[start_indices[:, None] + offsets[None, :]]  # (traces, len)
 
     if kind == "line":
-        # Limit traces for performance/visuals
-        max_traces = 5000
-        if num_traces > max_traces:
-            skip = num_traces // max_traces
-            indices = xp.arange(0, num_traces, skip)[:max_traces]
-        else:
-            indices = xp.arange(num_traces)
-
-        # Vectorized trace extraction
-        # indices shape: (num_traces,)
-        # offsets shape: (trace_len,)
-        # We want to extract samples at [indices[i] * sps + offset[j]]
-        start_indices = (indices * int(sps)).astype(int)
-        offsets = xp.arange(trace_len, dtype=int)
-
-        # Matrix of indices: (num_traces, 1) + (1, trace_len) -> (num_traces, trace_len)
-        gather_indices = start_indices[:, None] + offsets[None, :]
-
-        # Gather samples
-        traces = samples[gather_indices]  # (num_traces, trace_len)
-
         traces = _to_host(traces)
         t = np.linspace(0, num_symbols, trace_len, endpoint=True)
 
@@ -116,19 +103,7 @@ def _plot_eye_traces(
         pad = 0.05 * (y_hi - y_lo) or 1.0
         ax.set_ylim(y_lo - pad, y_hi + pad)
 
-    elif kind == "hist":
-        max_traces_hist = 20000
-        if num_traces > max_traces_hist:
-            skip = num_traces // max_traces_hist
-            indices = xp.arange(0, num_traces, skip)[:max_traces_hist]
-        else:
-            indices = xp.arange(num_traces)
-
-        start_indices = (indices * int(sps)).astype(int)
-        offsets = xp.arange(trace_len, dtype=int)
-        gather_indices = start_indices[:, None] + offsets[None, :]
-        traces = samples[gather_indices]  # (num_traces, trace_len)
-
+    else:
         # Interpolate traces
         target_width = 500
         if trace_len < target_width:
@@ -168,9 +143,6 @@ def _plot_eye_traces(
         imshow_kwargs.update(kwargs)
 
         ax.imshow(_density_image(h), **imshow_kwargs)
-
-    else:
-        raise ValueError(f"Unknown kind: {kind}. Supported: 'line', 'hist'")
 
     ax.set_xlabel("Time [Symbol Periods]")
     ax.set_ylabel("Relative Amplitude" if relative else "Amplitude")

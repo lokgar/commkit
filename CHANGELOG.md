@@ -7,6 +7,7 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 ### Development
 
 - **Helper audit against AGENTS.md:** single-use private helpers are written in place where they were pass-throughs or short stages (square-lattice slicing now has one level index, `_lattice.level_index` and the Numba `nearest_level`, shared by the mapper, BPS, the PLL and the adaptive equalizers' slicers; one `_nearest_index` with an optional prior bias). Outputs are bit-identical to 3.16.0 on CPU and GPU in both precisions (demapping, carrier recovery, the adaptive equalizers, the AWGN closed forms, fiber propagation and DBP, linewidth estimation).
+- **Shared helpers where the code repeated itself:** `Constellation._prior` (the pmf, or uniform without one) replaces the fallback written out in nine modules; the metrics measure `<r s*>` and `<|s|²>` with their rotation check in one place; the block carrier estimators (BPS, Viterbi-Viterbi, Tikhonov) share the slip repair, interpolation and joint broadcast; the photodiodes share their output wrapping; the eye diagram gathers its traces once; three multi-panel plots share their title placement. Hand-written dB conversions (about 30 sites) use `math.db_to_linear` and `math.linear_to_db`, and `db_to_linear` types a float argument as a float return. The LMS and RLS loops keep their duplicated decision step: a shared inlined Numba step made LMS 35 % slower.
 
 ## [3.16.0] - 2026-12-19
 

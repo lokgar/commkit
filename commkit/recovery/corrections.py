@@ -28,8 +28,8 @@ from ..backend import ArrayType, dispatch, to_device
 from ..core._signal_input import S, SignalInput
 from ..logger import logger
 from ..math import _remove_linear_trend
-from ._common import _Context
-from .estimates import CarrierPhaseEstimate
+from ._common import _Context, _interp_block_phases
+from .estimates import BlockPhaseEstimate, CarrierPhaseEstimate
 lazy from . import _numba_loops
 
 __all__ = [
@@ -375,6 +375,36 @@ class CycleSlip:
 
 # Symbol periods the default ``CycleSlip`` history spans, whatever the method.
 _HISTORY_SPAN = 640
+
+
+def _block_phase_estimate(
+    phi_u: ArrayType,
+    cycle_slip: CycleSlip | None,
+    M: int,
+    num_symbols: int,
+    num_channels: int,
+    block_size: int,
+    xp: Any,
+) -> BlockPhaseEstimate:
+    """The estimate of an unwrapped block phase trajectory ``(R, N_blocks)``.
+
+    Shared by the block estimators (BPS, Viterbi-Viterbi, Tikhonov): cycle
+    slips are repaired, the phase is interpolated over the symbols, and a
+    joint trajectory (``R = 1`` for ``num_channels > 1``) is copied to every
+    channel.
+    """
+    phi_u = _repair_slips(phi_u, cycle_slip, M, block_size)
+    phi_full = _interp_block_phases(phi_u, num_symbols, block_size, xp)
+    num_blocks = phi_u.shape[-1]
+    if phi_u.shape[0] != num_channels:
+        phi_full = xp.broadcast_to(phi_full, (num_channels, num_symbols)).copy()
+        phi_u = xp.broadcast_to(phi_u, (num_channels, num_blocks)).copy()
+    return BlockPhaseEstimate(
+        value=phi_full,
+        block_centers=np.arange(num_blocks, dtype=np.float64) * block_size
+        + (block_size - 1) / 2,
+        block_phase=phi_u,
+    )
 
 
 def _repair_slips(

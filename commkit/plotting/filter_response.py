@@ -45,6 +45,7 @@ import numpy as np
 from .._array import require_finite, require_int
 from ..backend import dispatch, to_device
 from ..filtering import filter_response, impulse_response, step_response
+from ..math import linear_to_db
 from .theme import _finish, _guide, _panel_grid, _select, _set_eng_formatter
 
 __all__ = ["plot_filter_response"]
@@ -337,7 +338,7 @@ def _frequency_panel(
     f_host = to_device(response.frequencies, "cpu")
     h = to_device(response.response, "cpu")
     if q == "magnitude":
-        y = 20 * np.log10(np.abs(h) / gain + 1e-12)
+        y = linear_to_db(np.abs(h) / gain + 1e-12, power=False)
         ylabel = "Relative Magnitude [dB]" if style.relative else "Magnitude [dB]"
         title = "Frequency Response (Magnitude)"
     elif q == "phase":

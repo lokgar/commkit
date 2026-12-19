@@ -30,6 +30,7 @@ from .theme import (
     _foreground,
     _get_axis,
     _panel_grid,
+    _panel_title,
     _reference_line,
     _select,
     _series_label,
@@ -241,12 +242,7 @@ def plot_error_rate(
             a.set_title("Decoding outcome")
         a.legend()
 
-    if title is not None:
-        if quantity is None:
-            fig.suptitle(title)
-        else:
-            axes[0].set_title(title)
-    output_axes = axes if quantity is None else axes[0]
+    output_axes = _panel_title(fig, axes, quantity, title)
     return _finish((fig, output_axes), show, xlim=xlim, ylim=ylim, legend=legend)
 
 
@@ -428,12 +424,7 @@ def plot_llr_distribution(
         ax_cons.set_title("Consistency")
         ax_cons.legend()
 
-    if title is not None:
-        if quantity is None:
-            fig.suptitle(title)
-        else:
-            axes[0].set_title(title)
-    output_axes = axes if quantity is None else axes[0]
+    output_axes = _panel_title(fig, axes, quantity, title)
     return _finish((fig, output_axes), show, xlim=xlim, ylim=ylim, legend=legend)
 
 

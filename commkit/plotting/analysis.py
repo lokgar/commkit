@@ -27,6 +27,7 @@ from ..analysis import (
     LinewidthEstimate,
 )
 from ..backend import _to_host
+from ..math import db_to_linear, linear_to_db
 from .theme import (
     _device_channels,
     _finish,
@@ -703,7 +704,7 @@ def _plot_dsh_beat_psd(
     for i in range(C):
         peak = float(p[i].max()) if p[i].size else 0.0
         if peak > 0.0:
-            p_db = 10.0 * np.log10(np.maximum(p[i] / peak, 1e-20))
+            p_db = linear_to_db(np.maximum(p[i] / peak, 1e-20))
         else:
             p_db = np.full_like(p[i], -200.0, dtype=np.float64)
         axi.plot(
@@ -718,7 +719,7 @@ def _plot_dsh_beat_psd(
         axi.axvspan(
             -w3 / 2, w3 / 2, color="C1", alpha=0.4, label=r"FWHM = $2\Delta\nu$"
         )
-    r = 10.0 ** (float(level_db) / 10.0)
+    r = db_to_linear(float(level_db))
     w_deep = np.nan
     if linewidth is not None:
         w_deep = 2.0 * np.sqrt(r - 1.0) * float(np.nanmean(np.atleast_1d(linewidth)))

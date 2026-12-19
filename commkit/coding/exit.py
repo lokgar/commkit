@@ -70,6 +70,7 @@ from ..backend import (
 )
 from ..logger import logger
 from ..mapping import Constellation
+from ..math import db_to_linear, linear_to_db
 from .base import _codec, _decode_blocks, _encode_blocks, _resolve_method, _Value
 from .ldpc import LDPCCode
 
@@ -542,7 +543,7 @@ def demapper_exit_curve(
         raise ValueError(f"{name}: give one of noise_var and esn0_db.")
     es = constellation.power()
     if noise_var is None:
-        n0 = es / 10 ** (require_finite(esn0_db, f"{name}: esn0_db") / 10)
+        n0 = es / db_to_linear(require_finite(esn0_db, f"{name}: esn0_db"))
         nv = n0 / 2 if real else n0
     else:
         nv = require_finite(noise_var, f"{name}: noise_var", low=0.0)
@@ -574,7 +575,7 @@ def demapper_exit_curve(
         denominator, n0 = nv, nv
     bits = labels[index]
     sign = (1 - 2 * bits).astype(np.float32)
-    label = f"{constellation!r} demapper, Es/N0 = {10 * math.log10(es / n0):.1f} dB"
+    label = f"{constellation!r} demapper, Es/N0 = {linear_to_db(es / n0):.1f} dB"
     if method == "maxlog":
         label += ", max-log"
     logger.debug(

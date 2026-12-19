@@ -11,7 +11,7 @@ phase rotations ``_unit_phasor`` (``exp(j·phase)`` in a chosen precision),
 """
 
 import functools
-from typing import Any
+from typing import Any, overload
 
 import numpy as np
 lazy import cupy as cp
@@ -156,6 +156,10 @@ def normalize(
 # ---------------------------------------------------------------------------
 
 
+@overload
+def db_to_linear(db: float, *, power: bool = True) -> float: ...
+@overload
+def db_to_linear(db: ArrayType, *, power: bool = True) -> ArrayType: ...
 def db_to_linear(db: ArrayType | float, *, power: bool = True) -> ArrayType | float:
     """Convert decibels to a linear ratio.
 

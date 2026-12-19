@@ -20,7 +20,7 @@ from .backend import ArrayType, dispatch
 from .core._signal_input import S, SignalInput
 from .core.signal import Signal
 from .logger import logger
-from .math import _derotate, _phasor
+from .math import _derotate, _phasor, db_to_linear
 
 __all__ = [
     "Spectrogram",
@@ -344,7 +344,7 @@ def add_pilot_tone(
     # from the tone's own power (1 for a complex tone; 1/2 for a real one
     # off the band edges).
     p_signal = xp.mean(xp.abs(x) ** 2, axis=-1, keepdims=True)  # (C, 1) float
-    psr_lin = (10.0 ** (xp.asarray(psr_req, dtype=xp.float64) / 10.0)).reshape(
+    psr_lin = db_to_linear(xp.asarray(psr_req, dtype=xp.float64)).reshape(
         C, 1
     )  # (C, 1)
     if is_complex:

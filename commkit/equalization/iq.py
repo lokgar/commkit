@@ -19,6 +19,7 @@ from ..backend import ArrayType, dispatch, to_device
 from ..core._signal_input import S, SignalInput
 from ..core.signal import Signal
 from ..logger import logger
+from ..math import db_to_linear, linear_to_db
 
 __all__ = [
     "GramSchmidt",
@@ -104,7 +105,7 @@ def estimate_iq_imbalance(samples: ArrayType | Signal) -> IQImbalanceEstimate:
     x2, was_1d = as_2d(x, name="samples")
     sii, sqq, siq = _branch_moments(x2, xp)
     g2 = (sqq * sqq + siq * siq) / (sii * sqq - siq * siq)
-    amplitude_db = 10.0 * xp.log10(g2)
+    amplitude_db = linear_to_db(g2)
     phase_deg = xp.degrees(xp.arctan2(-siq, sqq))
     if was_1d:
         amplitude_db, phase_deg = amplitude_db[0], phase_deg[0]
@@ -272,7 +273,9 @@ def _invert_iq_imbalance(
             )
         return arr[:, None]
 
-    g = 10.0 ** (column(how.amplitude_imbalance_db, "amplitude_imbalance_db") / 20.0)
+    g = db_to_linear(
+        column(how.amplitude_imbalance_db, "amplitude_imbalance_db"), power=False
+    )
     phi = xp.radians(column(how.phase_imbalance_deg, "phase_imbalance_deg"))
     ge = g * xp.exp(1j * phi)
     k1, k2 = (1.0 + ge) / 2.0, (1.0 - ge) / 2.0

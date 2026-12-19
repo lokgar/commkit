@@ -20,7 +20,7 @@ from .._value import _Value
 from ..backend import ArrayType, dispatch, to_device
 from ..frequency import correct_frequency_offset
 from ..logger import logger
-from ..math import _remove_linear_trend
+from ..math import _remove_linear_trend, db_to_linear, linear_to_db
 from ._common import _Context
 from .corrections import CycleSlip, _log_phase_summary, _repair_slips
 from .estimates import PilotInterpolationEstimate, PilotToneEstimate, PilotTonesEstimate
@@ -671,7 +671,7 @@ def _pilot_tones(
     snr = np.array([s / nz for s, nz in zip(sig, noise)], dtype=np.float64)
     ref = int(np.argmax(snr))
     z_ref = z_tones[ref]
-    snr_gate = 10.0 ** (method.snr_gate_db / 10.0)
+    snr_gate = db_to_linear(method.snr_gate_db)
 
     z_comb = xp.zeros(N, dtype=z_ref.dtype)
     # Build every tone's slow differential phasor c_k first, then batch the
@@ -717,7 +717,7 @@ def _pilot_tones(
                 logger.info(
                     "CPR (pilot-tones): tone %s dropped (SNR=%.1f dB, coherence=%.2f).",
                     k,
-                    10 * np.log10(snr[k]),
+                    linear_to_db(snr[k]),
                     coh,
                 )
                 delta.append(xp.angle(c_k).astype(xp.float64))
@@ -755,7 +755,7 @@ def _pilot_tones(
         tone_frequencies=np.stack([np.asarray(fc) for fc in f_centers], axis=-1),
         method=method,
         sampling_rate=float(sampling_rate),
-        tone_snr_db=10.0 * np.log10(snr),
+        tone_snr_db=linear_to_db(snr),
         differential_phase=xp.stack(delta),
         reference_tone=ref,
         used_tones=tuple(used),

@@ -223,7 +223,7 @@ def apply_intensity_modulation(
         er = require_finite(
             extinction_ratio_db, f"{name}: extinction_ratio_db", low=0.0
         )
-        eta = 10 ** (-er / 20)
+        eta = db_to_linear(-er, power=False)
     inp = SignalInput(drive, name)
     v, xp, _ = dispatch(inp.samples)
     if xp.iscomplexobj(v):

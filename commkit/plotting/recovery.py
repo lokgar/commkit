@@ -15,6 +15,7 @@ from .. import _fft
 from ..backend import _to_host, get_array_module
 from ..core._signal_input import SignalInput
 from ..frequency import PilotSlopeEstimate
+from ..math import linear_to_db
 from ..recovery import (
     BlockPhaseEstimate,
     CarrierPhaseEstimate,
@@ -334,7 +335,7 @@ def _plot_pilot_tone(
     xp = get_array_module(x)
     C, N = x.shape
     mag = xp.fft.fftshift(xp.abs(_fft.fft(x, axis=-1)), axes=-1)
-    mag_db = 20.0 * xp.log10(xp.maximum(mag, xp.finfo(mag.dtype).tiny))
+    mag_db = linear_to_db(xp.maximum(mag, xp.finfo(mag.dtype).tiny), power=False)
     f_sorted = xp.fft.fftshift(xp.fft.fftfreq(N, d=1.0 / fs))
     f_tones = np.atleast_1d(_to_host(tones)).astype(float)
     tone_frequency = method.frequency

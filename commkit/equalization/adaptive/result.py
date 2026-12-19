@@ -13,6 +13,7 @@ import numpy as np
 from ..._value import _Record
 from ...backend import ArrayType, dispatch, to_device
 from ...logger import logger
+from ...math import linear_to_db
 
 __all__ = ["EqualizerResult", "EqualizerState"]
 
@@ -277,12 +278,12 @@ def _log_equalizer_exit(result: EqualizerResult, name: str) -> EqualizerResult:
     window = max(1, min(100, n_sym))
     tail = to_device(result.error[..., -window:], "cpu")
     if tail.ndim == 1:  # SISO
-        mse_db = 10.0 * np.log10(float(np.mean(np.abs(tail) ** 2)) + 1e-30)
+        mse_db = linear_to_db(float(np.mean(np.abs(tail) ** 2)) + 1e-30)
         logger.info("%s: exit MSE=%.1f dB (final %s symbols)", name, mse_db, window)
     else:  # MIMO: per-channel MSE
         per_ch_mse = np.mean(np.abs(tail) ** 2, axis=-1)  # (C,)
         parts = ", ".join(
-            f"ch{c}={10.0 * np.log10(m + 1e-30):.1f}" for c, m in enumerate(per_ch_mse)
+            f"ch{c}={linear_to_db(m + 1e-30):.1f}" for c, m in enumerate(per_ch_mse)
         )
         logger.info("%s: exit MSE (final %s symbols): %s dB", name, window, parts)
     return result
@@ -344,7 +345,7 @@ def _check_decision_power(
     counts = xp.bincount((idx + rows).reshape(-1), minlength=tail.shape[0] * m)
     share = to_device(counts, "cpu").reshape(-1, m) / window  # (C, M)
     unused = np.sum(np.where(share < 0.25 * pmf, pmf, 0.0), axis=-1)  # (C,)
-    ratio_db = 10.0 * np.log10(share @ energies / expected + 1e-30)
+    ratio_db = linear_to_db(share @ energies / expected + 1e-30)
     if np.any(unused >= _DECISION_COLLAPSE_MASS):
         logger.warning(
             "%s: the decided symbols carry %s dB of the constellation's power "

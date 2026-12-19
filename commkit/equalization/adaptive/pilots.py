@@ -8,6 +8,7 @@ import numpy as np
 from ..._array import broadcast_channels, freeze_host, host_array, require_finite
 from ..._value import _Value
 from ...backend import ArrayType, to_device
+from ...math import db_to_linear
 
 __all__ = ["EqualizerPilots"]
 
@@ -174,7 +175,7 @@ def _check_pilots(
     reference[:, pilots.mask] = values
     mask = pilots.mask.astype(np.uint8)
     if sps > 1 and pilots.gain_db != 0.0:
-        amp = 10.0 ** (pilots.gain_db / 20.0)
+        amp = db_to_linear(pilots.gain_db, power=False)
         return reference * reference.dtype.type(amp), mask, 0.0, pilots.pilots_only
     return reference, mask, pilots.gain_db, pilots.pilots_only
 
@@ -193,7 +194,7 @@ def _deboost_pilot_samples(
     if pilot_mask is None or pilot_gain_db == 0.0:
         return samples
     n_new = samples.shape[-1]
-    amp = xp.float32(10.0 ** (pilot_gain_db / 20.0))
+    amp = xp.float32(db_to_linear(pilot_gain_db, power=False))
     smask_np = np.repeat(np.asarray(pilot_mask, dtype=bool), sps)
     if state is not None:
         # Pending samples were already de-boosted by the previous call.

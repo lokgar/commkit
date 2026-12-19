@@ -272,6 +272,18 @@ def _select(
     return (quantity,)
 
 
+def _panel_title(fig: Any, axes: Any, quantity: str | None, title: str | None) -> Any:
+    """Put ``title`` over the figure when every panel is drawn, on the one
+    panel otherwise, and return the Axes a multi-panel plot returns: all of
+    them, or the one."""
+    if title is not None:
+        if quantity is None:
+            fig.suptitle(title)
+        else:
+            axes[0].set_title(title)
+    return axes if quantity is None else axes[0]
+
+
 def _panel_grid(ax: Any, rows: int, cols: int) -> tuple[Any, np.ndarray]:
     """Return ``(fig, axes)``, ``axes`` a ``(rows, cols)`` object array.
 

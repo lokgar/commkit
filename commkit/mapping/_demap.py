@@ -25,6 +25,7 @@ import numpy as np
 from .._array import require_finite
 from .._bits import pack_bits
 from ..backend import ArrayType, _device_tables, dispatch
+from ..math import db_to_linear
 from ._lattice import Axis
 lazy from .. import _cuda
 lazy from .._cuda.llr import LLR_MAX_K
@@ -51,7 +52,7 @@ def _noise_variance(
     if noise_var is not None:
         return require_finite(noise_var, f"{function_name}: noise_var", low=0.0)
     snr = require_finite(esn0_db, f"{function_name}: esn0_db")
-    n0 = constellation.power() / 10 ** (snr / 10)
+    n0 = constellation.power() / db_to_linear(snr)
     return n0 / 2 if real else n0
 
 

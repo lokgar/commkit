@@ -23,6 +23,7 @@ from .._error_rate import ErrorRates
 from ..backend import _module_for, _to_host, require_device, to_device
 from ..logger import logger
 from ..mapping import Constellation
+from ..math import db_to_linear, linear_to_db
 from .base import (
     _checked,
     _codec,
@@ -135,9 +136,7 @@ class ErrorRateCurve(_Value):
     def ebn0_db(self) -> np.ndarray:
         """Eb/N0 of each point in dB: Es/N0 per information bit,
         ``esn0_db - 10 log10(rate * bits_per_symbol)``."""
-        return np.asarray(
-            self.esn0_db - 10 * np.log10(self.rate * self.bits_per_symbol)
-        )
+        return np.asarray(self.esn0_db - linear_to_db(self.rate * self.bits_per_symbol))
 
     def _rates(
         self, errors: np.ndarray, per_block: int, unit: str, label: str
@@ -322,7 +321,7 @@ def error_rate_curve(
 
     counts = np.zeros((len(_COUNT_FIELDS), grid.size), dtype=np.int64)
     for i, esn0 in enumerate(grid):
-        n0 = es / 10 ** (esn0 / 10)
+        n0 = es / db_to_linear(esn0)
         # As apply_awgn: real samples carry the in-phase half of the noise.
         noise_var = n0 if constellation.is_complex else n0 / 2
         while counts[0, i] < max_blocks and counts[2, i] < min_block_errors:

@@ -15,6 +15,7 @@ from ..backend import ArrayType, _to_host, dispatch, to_device
 from ..core._signal_input import SignalInput
 from ..core.signal import Signal
 from ..logger import logger
+from ..math import linear_to_db
 from .theme import (
     _draw_channels,
     _finish,
@@ -165,7 +166,7 @@ def plot_psd(
             xlabel = "Frequency [Hz]"
 
         # Add epsilon to avoid log(0) warnings
-        level = 10 * np.log10(Pxx + 1e-20)
+        level = linear_to_db(Pxx + 1e-20)
         if relative:
             level = level - np.max(level)
         ax.plot(x_values, level, label=label, **kwargs)
@@ -407,7 +408,7 @@ def plot_spectrogram(
                 values = values[:, ::k]
             offset = (k - 1) / 2 if in_db else 0.0
             t_plot = t_plot[0] + (np.arange(groups) * k + offset) * dt0
-        Sxx_plot = 10 * xp.log10(values + 1e-20) if in_db else values
+        Sxx_plot = linear_to_db(values + 1e-20) if in_db else values
         # Time on the y-axis: (len(t_plot), len(f_plot)).
         image = _to_host(Sxx_plot.T)
         limits: dict[str, float] = {}

@@ -13,6 +13,7 @@ import numpy as np
 from .. import _fft
 from ..backend import get_array_module, to_device
 from ..equalization import ChannelEstimate, correct_channel
+from ..math import linear_to_db
 from ..smoothing import moving_average
 from .theme import (
     _decimate_minmax,
@@ -20,6 +21,7 @@ from .theme import (
     _finish,
     _guide,
     _panel_grid,
+    _panel_title,
     _reference_line,
     _select,
     _series_label,
@@ -117,7 +119,7 @@ def plot_equalizer_result(
             else:
                 mse_smooth = mse
                 x = xp.arange(n, dtype=xp.float64)
-            x, y = _decimate_minmax(x, 10 * xp.log10(mse_smooth + 1e-30))
+            x, y = _decimate_minmax(x, linear_to_db(mse_smooth + 1e-30))
             return to_device(x, "cpu"), to_device(y, "cpu")
 
         if is_mimo:
@@ -194,13 +196,8 @@ def plot_equalizer_result(
         ax_phase.set_ylabel("Phase [deg]")
         ax_phase.set_title("CPR Phase Trajectory")
 
-    if quantity is None:
-        if title is not None:
-            fig.suptitle(title)
-        return _finish((fig, axes), show, legend=legend)
-    if title is not None:
-        axes[0].set_title(title)
-    return _finish((fig, axes[0]), show, xlim=xlim, ylim=ylim, legend=legend)
+    output_axes = _panel_title(fig, axes, quantity, title)
+    return _finish((fig, output_axes), show, xlim=xlim, ylim=ylim, legend=legend)
 
 
 # -----------------------------------------------------------------------------
@@ -341,7 +338,7 @@ def plot_channel_correction(
         for name, axi in zip(panels, ax_row, strict=True):
             axi.plot(
                 f_sorted,
-                20 * np.log10(np.abs(responses[name]) + 1e-12),
+                linear_to_db(np.abs(responses[name]) + 1e-12, power=False),
                 label=label,
             )
             if annotations and name == "combined" and i == j:

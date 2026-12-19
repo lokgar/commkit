@@ -27,7 +27,7 @@ from ..backend import ArrayType, _to_host, dispatch
 from ..core._signal_input import S, SignalInput
 from ..core.signal import Signal
 from ..logger import logger
-from ..math import _fractional_delay, db_to_linear
+from ..math import _fractional_delay, db_to_linear, linear_to_db
 
 __all__ = [
     "apply_ase",
@@ -434,8 +434,8 @@ def apply_coherent_detection(
     host_power = _to_host(channel_power, np.float64)
     if np.any(host_power == 0):
         raise ValueError(f"{function_name}: a channel is all zeros.")
-    p_total = 1e-3 * 10 ** (received_power_dbm / 10)
-    p_lo = 1e-3 * 10 ** (lo_power_dbm / 10)
+    p_total = 1e-3 * db_to_linear(received_power_dbm)
+    p_lo = 1e-3 * db_to_linear(lo_power_dbm)
     p_c = p_total * host_power / host_power.sum()
     r = responsivity
     # Beat amplitude per quadrature, the shot-noise current of the diodes
@@ -443,7 +443,7 @@ def apply_coherent_detection(
     gain = 1.0 if balanced else 0.5
     shot_current = r * (p_c + p_lo) * (0.5 if balanced else 0.25)
     if balanced:
-        leak = 0.0 if cmrr_db is None else 0.5 * 10 ** (-cmrr_db / 20)
+        leak = 0.0 if cmrr_db is None else 0.5 * db_to_linear(-cmrr_db, power=False)
     else:
         leak = 0.5
     shot_thermal = (
@@ -454,13 +454,13 @@ def apply_coherent_detection(
     inv_snr = shot_thermal
     rin_var = 0.0
     if leak and lo_rin_db_hz is not None:
-        rin_var = 10 ** (lo_rin_db_hz / 10) * fs / 2
+        rin_var = db_to_linear(lo_rin_db_hz) * fs / 2
         inv_snr = shot_thermal + 2.0 * leak * leak * (p_lo / p_c) * rin_var
     if logger.isEnabledFor(logging.INFO):
-        snr_db = -10 * np.log10(inv_snr)
+        snr_db = -linear_to_db(inv_snr)
         symbol_rate = inp.symbol_rate(required=False)
         if symbol_rate:
-            esn0_db = snr_db + 10 * np.log10(fs / symbol_rate)
+            esn0_db = snr_db + linear_to_db(fs / symbol_rate)
             logger.info(
                 "Coherent detection: Es/N0 %s dB per channel (%.2f dBm received, "
                 "%.2f dBm LO).",
@@ -661,11 +661,7 @@ def apply_photodetection(
         ),
         "" if not sum_channels else " (one diode)",
     )
-    out = y[0] if (was_1d or sum_channels) else y
-    reference = inp.reference()
-    if sum_channels and reference is not None and reference.symbols.ndim > 1:
-        reference = None
-    return inp.wrap(out, domain="DIG", center_frequency=0.0, reference=reference)
+    return _detected(inp, y, was_1d, sum_channels)
 
 
 def apply_balanced_photodetection(
@@ -848,6 +844,13 @@ def apply_balanced_photodetection(
         to_amps * (1.0 - delta) * mean_b,
         "ideal" if cmrr_db is None else f"{cmrr_db:.1f} dB",
     )
+    return _detected(inp, y, was_1d, sum_channels)
+
+
+def _detected(inp: SignalInput[S], y: ArrayType, was_1d: bool, sum_channels: bool) -> S:
+    """The photocurrent ``y`` (``(C, N)``, one row when summed) as the
+    input's type, a digital waveform; summing several streams on one diode
+    drops a reference of several streams, which no longer matches."""
     out = y[0] if (was_1d or sum_channels) else y
     reference = inp.reference()
     if sum_channels and reference is not None and reference.symbols.ndim > 1:
@@ -881,7 +884,7 @@ def _received_watts(received_power_dbm: float, function_name: str) -> float:
     power_dbm = require_finite(
         received_power_dbm, f"{function_name}: received_power_dbm"
     )
-    return 1e-3 * 10 ** (power_dbm / 10)
+    return 1e-3 * db_to_linear(power_dbm)
 
 
 def _photocurrent(

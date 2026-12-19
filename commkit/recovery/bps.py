@@ -10,8 +10,8 @@ from ..backend import ArrayType, dispatch
 from ..logger import logger
 from ..mapping._lattice import level_index
 from ..math import _blind_gain
-from ._common import _Context, _interp_block_phases, _mfold_unwrap, _num_blocks
-from .corrections import CycleSlip, _log_phase_summary, _repair_slips
+from ._common import _Context, _mfold_unwrap, _num_blocks
+from .corrections import CycleSlip, _block_phase_estimate, _log_phase_summary
 from .estimates import BlockPhaseEstimate
 lazy from .. import _cuda
 lazy from . import _numba_loops
@@ -126,27 +126,16 @@ def _bps(symbols: ArrayType, method: BPS, ctx: _Context) -> BlockPhaseEstimate:
     # branch nearest zero instead of the edge of the candidate range.
     phi_b = xp.where(phi_b >= np.pi / M, phi_b - 2.0 * np.pi / M, phi_b)
     phi_u = _mfold_unwrap(phi_b, M, xp)
-    phi_u = _repair_slips(phi_u, method.cycle_slip, M, block_size)
-    phi_full = _interp_block_phases(phi_u, N, block_size, xp)
-    if phi_u.shape[0] != C:  # joint: one trajectory for every channel
-        phi_full = xp.broadcast_to(phi_full, (C, N)).copy()
-        phi_u = xp.broadcast_to(phi_u, (C, N_blocks)).copy()
-
+    est = _block_phase_estimate(phi_u, method.cycle_slip, M, N, C, block_size, xp)
     mode_str = "joint" if (joint_channels and C > 1) else "independent"
     _log_phase_summary(
-        phi_full,
+        est.value,
         "CPR (BPS, B=%s, %s)",
         (B, mode_str),
         "[%s blocks x %s symbols, C=%s, cycle_slip=%s]",
         (N_blocks, block_size, C, method.cycle_slip is not None),
     )
-
-    return BlockPhaseEstimate(
-        value=phi_full,
-        block_centers=np.arange(N_blocks, dtype=np.float64) * block_size
-        + (block_size - 1) / 2,
-        block_phase=phi_u,
-    )
+    return est
 
 
 def _bps_metrics(

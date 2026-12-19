@@ -9,12 +9,11 @@ from ..backend import ArrayType, dispatch
 from ..logger import logger
 from ._common import (
     _Context,
-    _interp_block_phases,
     _mth_power_geometry,
     _num_blocks,
     _vv_block_phase,
 )
-from .corrections import CycleSlip, _log_phase_summary, _repair_slips
+from .corrections import CycleSlip, _block_phase_estimate, _log_phase_summary
 from .estimates import BlockPhaseEstimate
 
 __all__ = ["ViterbiViterbi"]
@@ -102,22 +101,12 @@ def _viterbi_viterbi(
     )
     if joint:  # rows are copies of the joint trajectory
         phi_u = phi_u[:1]
-    phi_u = _repair_slips(phi_u, method.cycle_slip, M, block_size)
-    phi_full = _interp_block_phases(phi_u, N, block_size, xp)
-    if joint:
-        phi_full = xp.broadcast_to(phi_full, (C, N)).copy()
-        phi_u = xp.broadcast_to(phi_u, (C, N_blocks)).copy()
-
+    est = _block_phase_estimate(phi_u, method.cycle_slip, M, N, C, block_size, xp)
     _log_phase_summary(
-        phi_full,
+        est.value,
         "CPR (Viterbi-Viterbi, M=%s, %s)",
         (M, "joint" if joint else "independent"),
         "[%s blocks x %s symbols, C=%s, cycle_slip=%s]",
         (N_blocks, block_size, C, method.cycle_slip is not None),
     )
-    return BlockPhaseEstimate(
-        value=phi_full,
-        block_centers=np.arange(N_blocks, dtype=np.float64) * block_size
-        + (block_size - 1) / 2,
-        block_phase=phi_u,
-    )
+    return est

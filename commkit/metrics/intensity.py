@@ -18,6 +18,7 @@ from ..backend import ArrayType, dispatch, to_device
 from ..core._signal_input import SignalInput
 from ..core.signal import Signal
 from ..logger import logger
+from ..math import linear_to_db
 from ._common import _log_per_channel, _paired, _reference, _skip
 
 __all__ = ["extinction_ratio", "eye_opening", "q_factor"]
@@ -153,9 +154,7 @@ def extinction_ratio(
         samples, reference, num_skip_symbols, name
     )
     with np.errstate(divide="ignore", invalid="ignore"):
-        ratio = np.where(
-            mean[:, 0] > 0, 10 * np.log10(mean[:, -1] / mean[:, 0]), np.inf
-        )
+        ratio = np.where(mean[:, 0] > 0, linear_to_db(mean[:, -1] / mean[:, 0]), np.inf)
     return _report(ratio, was_1d, "Extinction ratio", "%.2f dB")
 
 
@@ -225,7 +224,7 @@ def q_factor(
     with np.errstate(divide="ignore", invalid="ignore"):
         q = np.diff(mean, axis=-1) / (std[:, 1:] + std[:, :-1])
         q = np.where(np.diff(mean, axis=-1) > 0, q, np.nan)
-        q_db = 20 * np.log10(np.min(q, axis=-1))
+        q_db = linear_to_db(np.min(q, axis=-1), power=False)
     return _report(q_db, was_1d, "Q factor", "%.2f dB")
 
 

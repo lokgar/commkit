@@ -13,6 +13,7 @@ from ... import _fft
 from ..._array import as_2d, require_finite, require_int, restore_1d, to_report_scalar
 from ...backend import ArrayType, _to_host, dispatch, to_device
 from ...logger import logger
+from ...math import db_to_linear, linear_to_db
 from ...smoothing import moving_average
 from ...spectral import welch_psd
 from .._common import (
@@ -570,7 +571,7 @@ def _dsh_lorentzian(
     P2, _ = as_2d(P_cpu, name="psd")
     c = P2.shape[0]
 
-    r_deep = 10.0 ** (level_db / 10.0)
+    r_deep = db_to_linear(level_db)
     dnu_deep = np.full(c, np.nan)
     dnu_3db = np.full(c, np.nan)
     ratio = np.full(c, np.nan)
@@ -595,7 +596,7 @@ def _dsh_lorentzian(
         # real beat included: within ~1 dB of the same beat as IQ (measured,
         # 1-20 MHz lines, 10-30 dB SNR); the positive side alone sits ~6 dB
         # higher, in the line's wings.
-        dyn_db = 10.0 * np.log10(p[i_pk] / np.median(p))
+        dyn_db = linear_to_db(p[i_pk] / np.median(p))
         if dyn_db < level_db + 10.0:
             logger.warning(
                 "estimate_linewidth: beat peak only %.1f dB above the PSD floor "
