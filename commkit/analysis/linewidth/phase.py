@@ -351,7 +351,15 @@ def _beta_separation(
     phi: ArrayType, method: BetaSeparation, fs: float
 ) -> BetaSeparationEstimate:
     n_phi = phi.shape[-1]
-    nps = min(_beta_nperseg(n_phi, method.nperseg), n_phi - 1)
+    # Welch segment: by default the largest power of two within n/8 (eight
+    # segments or more, at least 256 samples), since the β-area needs bins
+    # far below the white-FM crossover and the Whittle floor fit stays
+    # unbiased with few segments.
+    if method.nperseg is not None:
+        nps = int(min(int(method.nperseg), n_phi))
+    else:
+        nps = int(min(max(1 << max(int(n_phi // 8).bit_length() - 1, 0), 256), n_phi))
+    nps = min(nps, n_phi - 1)
     f, S_f = fm_noise_psd(phi, sampling_rate=fs, nperseg=nps)
 
     # Transfer the plot-sized spectrum once, up front: every fence, mask,
@@ -463,13 +471,3 @@ def _beta_separation(
         used=restore_1d(was_1d, used2),
         band=(fmin, fmax),
     )
-
-
-def _beta_nperseg(n: int, nperseg: int | None) -> int:
-    """Welch segment of ``BetaSeparation``: the largest power of two within
-    ``n/8`` by default (eight segments or more, at least 256 samples), since
-    the β-area needs bins far below the white-FM crossover and the Whittle
-    floor fit stays unbiased with few segments."""
-    if nperseg is not None:
-        return int(min(int(nperseg), n))
-    return int(min(max(1 << max(int(n // 8).bit_length() - 1, 0), 256), n))

@@ -367,7 +367,14 @@ class BCHCode(_Algebraic):
             minimal = sum(
                 int(c) << i for i, c in enumerate(poly)
             )  # coefficients are 0/1
-            g = _clmul(g, minimal)
+            # g *= minimal over GF(2): carry-less product of the bit masks.
+            product = 0
+            while minimal:
+                if minimal & 1:
+                    product ^= g
+                g <<= 1
+                minimal >>= 1
+            g = product
         return g
 
     @cached_property
@@ -385,17 +392,6 @@ class BCHCode(_Algebraic):
         degree = self._generator.bit_length() - 1
         g, _ = _remainders(self._generator ^ (1 << degree), degree, self.k)
         return g.astype(np.float32)
-
-
-def _clmul(a: int, b: int) -> int:
-    """Product of two GF(2) polynomials given as bit masks."""
-    out = 0
-    while b:
-        if b & 1:
-            out ^= a
-        a <<= 1
-        b >>= 1
-    return out
 
 
 def _encode(code: Any, bits: ArrayType) -> ArrayType:

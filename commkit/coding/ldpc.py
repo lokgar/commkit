@@ -282,7 +282,20 @@ class LDPCCode(_Code):
         """``(row_ptr, cols, layer_ptr)``: CSR of H with rows in layer order."""
         m = self.num_checks
         ptr = np.concatenate([[0], np.cumsum(np.bincount(self.checks, minlength=m))])
-        color = _first_fit(ptr, self.variables, self.num_variables)
+        # Layer of each row, first fit: the first layer none of whose rows
+        # shares a bit, each bit keeping its layers as a bit mask.
+        masks = [0] * self.num_variables
+        cols_list, bounds = self.variables.tolist(), ptr.tolist()
+        color = np.empty(m, dtype=np.int64)
+        for r in range(m):
+            row = cols_list[bounds[r] : bounds[r + 1]]
+            used = 0
+            for v in row:
+                used |= masks[v]
+            c = (~used & (used + 1)).bit_length() - 1
+            for v in row:
+                masks[v] |= 1 << c
+            color[r] = c
         order = np.argsort(color, kind="stable")
         degree = np.diff(ptr)[order]
         row_ptr = np.concatenate([[0], np.cumsum(degree)]).astype(np.int32)
@@ -294,7 +307,52 @@ class LDPCCode(_Code):
 
     @cached_property
     def _encoder(self) -> _Encoder:
-        return _build_encoder(self)
+        """Systematic encoder: accumulate a dual-diagonal parity part, invert
+        a small invertible one, or a dense generator from the RREF of H."""
+        m, n = self.num_checks, self.num_variables
+        rows, cols = self.checks, self.variables
+        k = n - m
+        in_parity = cols >= k
+        p_rows, p_cols = rows[in_parity], cols[in_parity] - k
+        # The information part as binary CSR (data, indices, indptr).
+        info_rows, info_cols = rows[~in_parity], cols[~in_parity]
+        order = np.lexsort((info_cols, info_rows))
+        indptr = np.concatenate([[0], np.cumsum(np.bincount(info_rows, minlength=m))])
+        info_csr = (
+            np.ones(info_rows.size, np.float32),
+            info_cols[order].astype(np.int32),
+            indptr.astype(np.int32),
+        )
+        # Dual-diagonal parity part: column i has rows i and i + 1 (the last only i).
+        expected = np.sort(
+            np.concatenate([np.arange(m) * (m + 1), np.arange(m - 1) * (m + 1) + m])
+        )
+        if p_rows.size == 2 * m - 1 and np.array_equal(
+            np.sort(p_rows.astype(np.int64) * m + p_cols), expected
+        ):
+            return _Encoder("accumulate", np.arange(k), np.arange(k, n), info_csr)
+        if m <= _MAX_INVERSE:
+            hp = np.zeros((m, m), dtype=np.int8)
+            hp[p_rows, p_cols] = 1
+            try:
+                inv_t = inverse(hp).T.astype(np.float32)
+            except ValueError:
+                pass
+            else:
+                return _Encoder(
+                    "inverse", np.arange(k), np.arange(k, n), (*info_csr, inv_t)
+                )
+        if m * n > _MAX_DENSE:
+            raise ValueError(
+                f"LDPCCode ({m} x {n}): the parity part is neither dual-diagonal nor "
+                "invertible, and H is too large for a dense systematic generator."
+            )
+        h = np.zeros((m, n), dtype=np.int8)
+        h[rows, cols] = 1
+        rref, pivots = row_reduce(h, reverse=True)
+        free = np.setdiff1d(np.arange(n), pivots)
+        # c[pivots[i]] = sum over free f of rref[i, f] c[f].
+        return _Encoder("dense", free, pivots, (rref[:, free].T.astype(np.float32),))
 
 
 class _Encoder(NamedTuple):
@@ -416,87 +474,6 @@ def _warn_if_4_cycles(code: LDPCCode) -> None:
         logger.warning("%r has 4-cycles; belief propagation degrades on them.", code)
 
 
-def _first_fit(ptr: np.ndarray, variables: np.ndarray, n: int) -> np.ndarray:
-    """Layer of each row: the first layer none of whose rows shares a bit.
-
-    Rows in order; each bit keeps the set of layers using it as a bit mask
-    (a Python integer).
-    """
-    masks = [0] * n
-    cols = variables.tolist()
-    bounds = ptr.tolist()
-    color = np.empty(len(bounds) - 1, dtype=np.int64)
-    for r in range(len(bounds) - 1):
-        row = cols[bounds[r] : bounds[r + 1]]
-        used = 0
-        for v in row:
-            used |= masks[v]
-        c = (~used & (used + 1)).bit_length() - 1
-        bit = 1 << c
-        for v in row:
-            masks[v] |= bit
-        color[r] = c
-    return color
-
-
-def _build_encoder(code: LDPCCode) -> _Encoder:
-    m, n = code.num_checks, code.num_variables
-    rows, cols = code.checks, code.variables
-    k = n - m
-    in_parity = cols >= k
-    p_rows, p_cols = rows[in_parity], cols[in_parity] - k
-    info_csr = _csr(rows[~in_parity], cols[~in_parity], (m, k))
-    # Dual-diagonal parity part: column i has rows i and i + 1 (the last only i).
-    expected = np.sort(
-        np.concatenate([np.arange(m) * (m + 1), np.arange(m - 1) * (m + 1) + m])
-    )
-    if p_rows.size == 2 * m - 1 and np.array_equal(
-        np.sort(p_rows.astype(np.int64) * m + p_cols), expected
-    ):
-        return _Encoder("accumulate", np.arange(k), np.arange(k, n), info_csr)
-    if m <= _MAX_INVERSE:
-        hp = np.zeros((m, m), dtype=np.int8)
-        hp[p_rows, p_cols] = 1
-        try:
-            inv_t = inverse(hp).T.astype(np.float32)
-        except ValueError:
-            pass
-        else:
-            return _Encoder(
-                "inverse", np.arange(k), np.arange(k, n), (*info_csr, inv_t)
-            )
-    if m * n > _MAX_DENSE:
-        raise ValueError(
-            f"LDPCCode ({m} x {n}): the parity part is neither dual-diagonal nor "
-            "invertible, and H is too large for a dense systematic generator."
-        )
-    h = np.zeros((m, n), dtype=np.int8)
-    h[rows, cols] = 1
-    rref, pivots = row_reduce(h, reverse=True)
-    free = np.setdiff1d(np.arange(n), pivots)
-    # c[pivots[i]] = sum over free f of rref[i, f] c[f].
-    return _Encoder("dense", free, pivots, (rref[:, free].T.astype(np.float32),))
-
-
-def _csr(
-    rows: np.ndarray, cols: np.ndarray, shape: tuple[int, int]
-) -> tuple[np.ndarray, ...]:
-    """``(data, indices, indptr)`` of a binary CSR matrix, float32 data."""
-    order = np.lexsort((cols, rows))
-    indptr = np.concatenate([[0], np.cumsum(np.bincount(rows, minlength=shape[0]))])
-    return (
-        np.ones(rows.size, np.float32),
-        cols[order].astype(np.int32),
-        indptr.astype(np.int32),
-    )
-
-
-def _sparse(xp: Any, tables: tuple[Any, ...], shape: tuple[int, int]) -> Any:
-    """A CSR array on ``xp``'s device from cached ``(data, indices, indptr)``."""
-    sparse = scipy.sparse if xp is np else cupyx.scipy.sparse
-    return sparse.csr_array(tuple(tables), shape=shape)
-
-
 # -----------------------------------------------------------------------------
 # Encoding and decoding
 # -----------------------------------------------------------------------------
@@ -511,7 +488,9 @@ def _encode(code: LDPCCode, bits: ArrayType) -> ArrayType:
         parity = matmul_mod2(bits, tables[0])
     else:
         # s = H_info u (mod 2), one sparse product for all codewords.
-        s = _sparse(xp, tables[:3], (m, k)) @ bits.T.astype(xp.float32)
+        sparse = scipy.sparse if xp is np else cupyx.scipy.sparse
+        h_info = sparse.csr_array(tuple(tables[:3]), shape=(m, k))
+        s = h_info @ bits.T.astype(xp.float32)
         s = s.astype(xp.int32) & 1
         if enc.kind == "accumulate":
             parity = (xp.cumsum(s, axis=0) & 1).astype(xp.int8).T

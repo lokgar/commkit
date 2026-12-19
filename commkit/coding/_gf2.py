@@ -24,25 +24,6 @@ _CHUNK_ELEMENTS = 1 << 24
 _MAX_INNER = 1 << 24
 
 
-def _packed(m: np.ndarray) -> np.ndarray:
-    """Bit rows ``(r, n)`` to little-endian uint64 words ``(r, ceil(n/64))``.
-
-    Column ``j`` is bit ``j % 64`` of word ``j // 64``.
-    """
-    r, n = m.shape
-    words = (n + 63) // 64
-    by = np.packbits(m.astype(np.uint8), axis=1, bitorder="little")
-    padded = np.zeros((r, words * 8), dtype=np.uint8)
-    padded[:, : by.shape[1]] = by
-    return padded.view("<u8")
-
-
-def _unpacked(p: np.ndarray, n: int) -> np.ndarray:
-    """Inverse of :func:`_packed`: ``(r, n)`` int8 bits."""
-    by = np.ascontiguousarray(p).view(np.uint8)
-    return np.unpackbits(by, axis=1, count=n, bitorder="little").astype(np.int8)
-
-
 def row_reduce(m: Any, *, reverse: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Reduced row echelon form over GF(2).
 
@@ -67,7 +48,12 @@ def row_reduce(m: Any, *, reverse: bool = False) -> tuple[np.ndarray, np.ndarray
     if a.ndim != 2:
         raise ValueError(f"expected a matrix, got shape {a.shape}.")
     r, n = a.shape
-    p = _packed(a & 1)
+    # Little-endian uint64 words, (r, ceil(n/64)): column j is bit j % 64 of
+    # word j // 64.
+    by = np.packbits((a & 1).astype(np.uint8), axis=1, bitorder="little")
+    padded = np.zeros((r, (n + 63) // 64 * 8), dtype=np.uint8)
+    padded[:, : by.shape[1]] = by
+    p = padded.view("<u8")
     pivots: list[int] = []
     row = 0
     for col in range(n - 1, -1, -1) if reverse else range(n):
@@ -86,7 +72,9 @@ def row_reduce(m: Any, *, reverse: bool = False) -> tuple[np.ndarray, np.ndarray
         p[others] ^= p[row]
         pivots.append(col)
         row += 1
-    return _unpacked(p[:row], n), np.asarray(pivots, dtype=np.int64)
+    by = np.ascontiguousarray(p[:row]).view(np.uint8)
+    rref = np.unpackbits(by, axis=1, count=n, bitorder="little").astype(np.int8)
+    return rref, np.asarray(pivots, dtype=np.int64)
 
 
 def rank(m: Any) -> int:

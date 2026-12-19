@@ -52,7 +52,7 @@ _DOCUMENTED: dict[str, str] = {
     + " (reference symbols)",
     "analysis/linewidth/dsh.py::_dsh_fm_psd": _REPORT,
     "analysis/linewidth/dsh.py::_dsh_lorentzian": _REPORT,
-    "analysis/linewidth/dsh.py::_not_a_beat": _REPORT,
+    "analysis/linewidth/dsh.py::_warn_if_phase_trajectory": _REPORT,
     "backend.py::_device_tables": _HOST_VALUE
     + " (tables of a value object: once per object and device)",
     "coding/convolutional.py::_decode": _RECURSION + " (Viterbi, BCJR)",

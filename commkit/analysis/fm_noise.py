@@ -157,27 +157,6 @@ def fm_noise_psd(
     return f, S_out
 
 
-def _hann_overlap(lag: float, nperseg: int) -> float:
-    """Normalized autocorrelation ``ρ_w`` of the Welch (periodic Hann) window.
-
-    ``ρ_w(ℓ) = Σ_n w[n]·w[n+ℓ] / Σ_n w[n]²`` at a lag of ``ℓ`` samples,
-    linearly interpolated for a fractional lag.  It is 1 at lag 0 and exactly
-    0 from ``ℓ = nperseg`` on, where the shifted window no longer overlaps.
-    """
-    lag = abs(float(lag))
-    if lag >= nperseg:
-        return 0.0
-    w = 0.5 - 0.5 * np.cos(2.0 * np.pi * np.arange(nperseg) / nperseg)
-
-    def acf(m: int) -> float:  # Σ_n w[n]·w[n+m], zero once nothing overlaps
-        """Window autocorrelation ``sum_n w[n] w[n + m]`` at integer lag ``m``."""
-        return float(np.sum(w[: nperseg - m] * w[m:])) if m < nperseg else 0.0
-
-    k = int(lag)
-    frac = lag - k
-    return ((1.0 - frac) * acf(k) + frac * acf(k + 1)) / acf(0)
-
-
 def _interferometer_response(
     f: ArrayType, *, delay: float, sampling_rate: float, nperseg: int
 ) -> ArrayType:
@@ -196,7 +175,17 @@ def _interferometer_response(
     than the delay (``ρ_w = 0``) see the flat factor 2, because the two
     copies of the laser frequency inside one segment never overlap.
     """
-    rho = _hann_overlap(float(delay) * float(sampling_rate), nperseg)
+    # ρ_w(ℓ) = Σ_n w[n]·w[n+ℓ] / Σ_n w[n]² of the periodic Hann window at
+    # the delay's lag ℓ, linearly interpolated for a fractional lag: 1 at
+    # lag 0 and exactly 0 from ℓ = nperseg on, where nothing overlaps.
+    lag = abs(float(delay) * float(sampling_rate))
+    w = 0.5 - 0.5 * np.cos(2.0 * np.pi * np.arange(nperseg) / nperseg)
+    acf = [
+        float(np.sum(w[: nperseg - m] * w[m:])) if m < nperseg else 0.0
+        for m in (0, int(lag), int(lag) + 1)
+    ]
+    frac = lag - int(lag)
+    rho = ((1.0 - frac) * acf[1] + frac * acf[2]) / acf[0] if lag < nperseg else 0.0
     _, xp, _ = dispatch(f)
     return 2.0 - 2.0 * rho * xp.cos(2.0 * np.pi * f * float(delay))
 

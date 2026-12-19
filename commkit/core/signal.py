@@ -94,8 +94,22 @@ class Reference(_Record):
                 f"symbols must have shape (N,) or (C, N), got {symbols.shape}."
             )
         object.__setattr__(self, "symbols", symbols)
-        if self.code is not None:
-            self._take_code_block()
+        if self.code is not None:  # code_block from the code, agreeing with one given
+            code = self.code
+            if not isinstance(code, _CodeType):
+                raise TypeError(
+                    f"code must be a code object from commkit.coding, got "
+                    f"{type(code).__name__}."
+                )
+            if self.info_bits is None:
+                raise ValueError("code needs info_bits (the bits before the code).")
+            block = (int(code.n), int(code.k))  # type: ignore[attr-defined]
+            if self.code_block is not None and tuple(self.code_block) != block:
+                raise ValueError(
+                    f"code_block {self.code_block!r} disagrees with the code's (n, k) "
+                    f"{block}."
+                )
+            object.__setattr__(self, "code_block", block)
         if (self.info_bits is None) != (self.code_block is None):
             raise ValueError("info_bits and code_block must be given together.")
         if self.bits is None:
@@ -133,24 +147,6 @@ class Reference(_Record):
                 f"{(bits.shape[-1] // n) * k}."
             )
 
-    def _take_code_block(self) -> None:
-        """``code_block`` from ``code``, which must agree with a given one."""
-        code = self.code
-        if not isinstance(code, _CodeType):
-            raise TypeError(
-                f"code must be a code object from commkit.coding, got "
-                f"{type(code).__name__}."
-            )
-        if self.info_bits is None:
-            raise ValueError("code needs info_bits (the bits before the code).")
-        block = (int(code.n), int(code.k))  # type: ignore[attr-defined]
-        if self.code_block is not None and tuple(self.code_block) != block:
-            raise ValueError(
-                f"code_block {self.code_block!r} disagrees with the code's (n, k) "
-                f"{block}."
-            )
-        object.__setattr__(self, "code_block", block)
-
     def _checked(self, value: Any, name: str) -> Any:
         """``value`` as an array laid out and placed like ``symbols``."""
         arr = validate_array(value, name=name)
@@ -186,24 +182,6 @@ class Reference(_Record):
         if self.bits is None or self.code_block is None:
             return None
         return int(self.bits.shape[-1] // self.code_block[0])
-
-    def _copy(self) -> Reference:
-        """A Reference with copies of the arrays (``info_bits`` that is
-        ``bits`` stays the same array)."""
-        if self.bits is None:
-            return Reference(symbols=self.symbols.copy())
-        bits = self.bits.copy()
-        if self.info_bits is None or self.info_bits is self.bits:
-            info_bits = None if self.info_bits is None else bits
-        else:
-            info_bits = self.info_bits.copy()
-        return Reference(
-            symbols=self.symbols.copy(),
-            bits=bits,
-            info_bits=info_bits,
-            code_block=self.code_block,
-            code=self.code,
-        )
 
     def to(self, device: str) -> Reference:
         """Return a Reference with its arrays on ``device`` ("cpu" or "gpu").
@@ -546,9 +524,22 @@ class Signal(_Record):
         description (constellation, pulse, frame, codes) is shared.
         """
         ref = self.reference
-        return self.replace(
-            samples=self.samples.copy(), reference=None if ref is None else ref._copy()
-        )
+        if ref is None:
+            return self.replace(samples=self.samples.copy())
+        if ref.bits is None or ref.info_bits is None:
+            copy = Reference(symbols=ref.symbols.copy())
+        else:
+            bits = ref.bits.copy()
+            # info_bits that is bits (uncoded) stays the same array.
+            info_bits = bits if ref.info_bits is ref.bits else ref.info_bits.copy()
+            copy = Reference(
+                symbols=ref.symbols.copy(),
+                bits=bits,
+                info_bits=info_bits,
+                code_block=ref.code_block,
+                code=ref.code,
+            )
+        return self.replace(samples=self.samples.copy(), reference=copy)
 
     def to(self, device: str) -> Signal:
         """Return a new Signal with its arrays on ``device``.
@@ -645,26 +636,6 @@ _DOMAIN_NAMES = frozendict(
 )
 
 
-def _validate_samples(v: Any) -> Any:
-    """Coerce samples to a NumPy/CuPy array with time on the last axis."""
-    arr = validate_array(v, name="samples")
-    if arr.ndim not in (1, 2):
-        raise ValueError(
-            f"Samples array has {arr.ndim} dimensions. "
-            "Only 1D (SISO) or 2D (MIMO/Dual-Pol) arrays are supported."
-        )
-    if arr.ndim == 2:
-        s0, s1 = arr.shape
-        # A record of many samples on a few channels, transposed; a short
-        # capture of many channels, (64, 32), is valid as it is.
-        if s0 > s1 and s0 > 32 and s1 <= 16:
-            raise ValueError(
-                f"samples has shape {arr.shape}, which looks like (N, C). "
-                "Time is the last axis: pass (C, N), e.g. samples.T."
-            )
-    return arr
-
-
 def _check_carrier(signal: Signal) -> None:
     """A carrier needs a band: a digital signal keeps ``center_frequency`` 0."""
     if signal.domain == "DIG" and signal.center_frequency != 0:
@@ -694,8 +665,23 @@ def _check_reference(signal: Signal) -> None:
 
 def _validate_field(name: str, value: Any) -> Any:
     """Validate and coerce one Signal field."""
-    if name == "samples":
-        return _validate_samples(value)
+    if name == "samples":  # an array with time on the last axis
+        arr = validate_array(value, name="samples")
+        if arr.ndim not in (1, 2):
+            raise ValueError(
+                f"Samples array has {arr.ndim} dimensions. "
+                "Only 1D (SISO) or 2D (MIMO/Dual-Pol) arrays are supported."
+            )
+        if arr.ndim == 2:
+            s0, s1 = arr.shape
+            # A record of many samples on a few channels, transposed; a short
+            # capture of many channels, (64, 32), is valid as it is.
+            if s0 > s1 and s0 > 32 and s1 <= 16:
+                raise ValueError(
+                    f"samples has shape {arr.shape}, which looks like (N, C). "
+                    "Time is the last axis: pass (C, N), e.g. samples.T."
+                )
+        return arr
     if name == "symbol_rate" and value is None:
         return None
     if name in ("sampling_rate", "symbol_rate"):

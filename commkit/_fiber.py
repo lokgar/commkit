@@ -65,7 +65,6 @@ the fused kernels and the graph.
 
 import functools
 import math
-from collections.abc import Callable
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
@@ -229,17 +228,6 @@ def to_watts(
     return field, was_1d, scale
 
 
-def _haar_unitaries(rng: np.random.Generator, shape: tuple[int, ...]) -> np.ndarray:
-    """Haar-random SU(2) matrices ``[[a, b], [-b*, a*]]``, ``(*shape, 2, 2)``."""
-    q = rng.standard_normal((*shape, 4))
-    q /= np.linalg.norm(q, axis=-1, keepdims=True)
-    a = q[..., 0] + 1j * q[..., 1]
-    b = q[..., 2] + 1j * q[..., 3]
-    return np.stack(
-        [np.stack([a, b], axis=-1), np.stack([-b.conj(), a.conj()], axis=-1)], axis=-2
-    )
-
-
 def jones_section(
     X: ArrayType, u: np.ndarray, hm: ArrayType, hp: ArrayType
 ) -> ArrayType:
@@ -285,24 +273,6 @@ class _SpanPlan:
         return self.step_km / 2 if i in (0, self.num_steps) else self.step_km
 
 
-def _span_plan(link: _Link, num_channels: int) -> _SpanPlan:
-    fiber = link.fiber
-    alpha = fiber.alpha_per_km
-    K = link.steps_per_span
-    h = link.span_length_km / K
-    if alpha == 0.0:
-        weight = np.full(K, h)
-    else:  # ∫ e^{-αz} dz over each step: e^{-α z_{k-1}} (1 - e^{-αh}) / α
-        weight = np.exp(-alpha * h * np.arange(K)) * (-math.expm1(-alpha * h) / alpha)
-    gamma = fiber.nonlinearity_per_w_km * (8.0 / 9.0 if num_channels == 2 else 1.0)
-    half_tau = 0.0
-    if fiber.pmd_ps_sqrt_km > 0:
-        half_tau = (
-            0.5 * fiber.pmd_ps_sqrt_km * 1e-12 * math.sqrt(3.0 * math.pi * h / 8.0)
-        )
-    return _SpanPlan(h, gamma * weight, half_tau)
-
-
 # -----------------------------------------------------------------------------
 # Stage operations
 # -----------------------------------------------------------------------------
@@ -337,7 +307,7 @@ class _Ops:
         self.half_tau = half_tau
         self.waveplates = waveplates
         self.span = 0
-        self._responses: dict[tuple[str, float], Any] = {}
+        self._responses: dict[tuple[bool, float], Any] = {}
 
     def set_span(self, span: int) -> None:
         """Select the PMD sections of ``span`` for the next span's stages."""
@@ -351,39 +321,29 @@ class _Ops:
         """Inverse FFT over time, in place where the backend allows."""
         return _fft.ifft(x, axis=-1, overwrite_x=True)
 
-    def _response(self, length_km: float) -> ArrayType:
-        key = ("h", length_km)
-        if key not in self._responses:
-            self._responses[key] = _phasor(
-                self.phase_km * length_km, self.dtype, self.xp
-            )
-        return self._responses[key]
-
-    def _pmd_responses(self, length_km: float) -> tuple[ArrayType, ArrayType]:
-        """``H e^{-jωτ/2}`` and ``H e^{+jωτ/2}`` of a stage with a section."""
-        key = ("pmd", length_km)
-        if key not in self._responses:
-            assert self.omega is not None  # set with PMD
-            phase = self.phase_km * length_km
-            delay = self.omega * self.half_tau
-            self._responses[key] = (
-                _phasor(phase - delay, self.dtype, self.xp),
-                _phasor(phase + delay, self.dtype, self.xp),
-            )
-        hm, hp = self._responses[key]
-        return hm, hp
-
     def linear(self, X: ArrayType, length_km: float, section: int | None) -> ArrayType:
         """Apply a linear stage of ``length_km`` (negative backward).
 
         With PMD section ``section`` of the current span, or none for
-        ``None``.
+        ``None``.  A section's principal states get ``H e^{∓jωτ/2}``.
         """
+        key = (section is not None, length_km)
+        if key not in self._responses:
+            phase = self.phase_km * length_km
+            if section is None:
+                self._responses[key] = _phasor(phase, self.dtype, self.xp)
+            else:
+                assert self.omega is not None  # set with PMD
+                delay = self.omega * self.half_tau
+                self._responses[key] = (
+                    _phasor(phase - delay, self.dtype, self.xp),
+                    _phasor(phase + delay, self.dtype, self.xp),
+                )
         if section is None:
-            X *= self._response(length_km)
+            X *= self._responses[key]
             return X
         assert self.waveplates is not None
-        hm, hp = self._pmd_responses(length_km)
+        hm, hp = self._responses[key]
         return jones_section(X, self.waveplates[self.span, section], hm, hp)
 
     def nonlinear(self, x: ArrayType, k: float) -> ArrayType:
@@ -492,20 +452,6 @@ class _FusedOps(_Ops):
         if self.u_span is not None:
             self.u_span[...] = self.u_all[span]
 
-    def _phase(self, length_km: float) -> ArrayType:
-        """Dispersion phase of a stage of ``length_km``, float32 in ``[-π, π)``.
-
-        Built on a stage length's first use, which falls in the first,
-        eager span (every span has the same stage lengths), so a captured
-        span does not allocate.
-        """
-        if length_km not in self._phases:
-            xp = self.xp
-            phase = self.phase_km * length_km
-            reduced = xp.remainder(phase + math.pi, 2.0 * math.pi) - math.pi
-            self._phases[length_km] = reduced.astype(xp.float32)
-        return self._phases[length_km]
-
     def ifft(self, x: ArrayType) -> ArrayType:
         """Inverse FFT without the ``1/N``, which the fused linear stage applies."""
         return _fft.ifft(x, axis=-1, overwrite_x=True, norm="forward")
@@ -516,8 +462,14 @@ class _FusedOps(_Ops):
         Dispersion and loss over ``length_km``, and PMD section ``section`` (``None``:
         none).
         """
-        f32 = np.float32
-        phi = self._phase(length_km)
+        # The phase is built on a stage length's first use, which falls in
+        # the first, eager span (every span has the same stage lengths), so
+        # a captured span does not allocate.
+        if length_km not in self._phases:
+            phase = self.phase_km * length_km
+            reduced = self.xp.remainder(phase + math.pi, 2.0 * math.pi) - math.pi
+            self._phases[length_km] = reduced.astype(self.xp.float32)
+        phi = self._phases[length_km]
         if section is None:
             self.k["linear"](phi, self.inv_n, X)
             return X
@@ -525,7 +477,7 @@ class _FusedOps(_Ops):
             phi,
             self.omega32,
             self.inv_n,
-            f32(self.half_tau),
+            np.float32(self.half_tau),
             self.u_span,
             np.int32(section),
             X[0],
@@ -542,76 +494,15 @@ class _FusedOps(_Ops):
         return x
 
 
-def _make_ops(x: ArrayType, xp: ModuleType, *args: Any) -> _Ops:
-    """Pick the stage operations for the field ``x``.
-
-    ``args`` are those of :class:`_Ops` after ``xp`` and the dtype.
-    """
-    if xp is np or x.dtype != xp.complex64:
-        return _Ops(xp, x.dtype, *args)
-    return _FusedOps(xp, x.dtype, *args)
-
-
 # -----------------------------------------------------------------------------
 # Solver
 # -----------------------------------------------------------------------------
 
 
-def _ase_std(link: _Link, noise_figure_db: float, sampling_rate: float) -> float:
-    """Per-component std (sqrt(W)) of one amplifier's ASE in one polarization.
-
-    Gain ``G = e^{αL}`` and noise figure ``F`` give the ASE spectral density
-    ``n_sp hν (G - 1) = (F G - 1) hν / 2`` per polarization (exact
-    ``n_sp = (F G - 1) / (2 (G - 1))``), over the simulated bandwidth f_s.
-    """
-    gain = math.exp(link.fiber.alpha_per_km * link.span_length_km)
-    nu = _SPEED_OF_LIGHT / (link.center_wavelength_nm * 1e-9)
-    f = db_to_linear(noise_figure_db)
-    density = max(f * gain - 1.0, 0.0) * _PLANCK * nu / 2.0  # W/Hz
-    return math.sqrt(density * sampling_rate / 2.0)
-
-
-def _outer_band_fraction(X: ArrayType, xp: ModuleType) -> float:
-    """Fraction of the spectrum's power beyond 0.4 f_s."""
-    n = X.shape[-1]
-    k = int(0.4 * n)  # |f| > 0.4 f_s: FFT bins k + 1 .. n - k - 1, contiguous
-    power = X.real * X.real + X.imag * X.imag
-    outer = xp.sum(power[:, k + 1 : n - k])
-    return float(outer / xp.maximum(xp.sum(power), 1e-300))
-
-
-def _run_span(
-    ops: _Ops,
-    x: ArrayType,
-    plan: _SpanPlan,
-    *,
-    direction: int,
-    kerr_scale: float,
-    pmd: bool,
-    on_last_spectrum: Callable[[ArrayType], None] | None = None,
-) -> ArrayType:
-    """Run the steps of one span, time domain in and out.
-
-    The amplifier is the identity on the loss-normalized field.
-
-    Forward: ``L_0 N_0 L_1 ... N_{K-1} L_K``, PMD section ``k`` in ``L_k``.
-    Backward (``direction=-1``) applies the inverse operators in reverse
-    order, without PMD.
-    """
-    K = plan.num_steps
-    order = range(K + 1) if direction > 0 else range(K, -1, -1)
-    X = ops.fft(x)
-    for i in order:
-        section = i if pmd and i < K else None
-        X = ops.linear(X, direction * plan.linear_km(i), section)
-        nxt = i if direction > 0 else i - 1  # Kerr stage after this linear one
-        if 0 <= nxt < K:
-            x = ops.ifft(X)
-            x = ops.nonlinear(x, direction * kerr_scale * float(plan.kerr[nxt]))
-            X = ops.fft(x)
-    if on_last_spectrum is not None:
-        on_last_spectrum(X)
-    return ops.ifft(X)
+def _pointer(x: Any) -> int:
+    """Device address of a CuPy array's buffer (``ArrayType`` includes NumPy,
+    whose ``data`` is a ``memoryview``, so the CuPy attribute is read here)."""
+    return int(x.data.ptr)
 
 
 def propagate(
@@ -632,12 +523,34 @@ def propagate(
     once, which every stage broadcasts over; ``direction=-1`` backpropagates
     (DBP: no ASE, no PMD).
 
+    A span runs ``L_0 N_0 L_1 ... N_{K-1} L_K`` forward, PMD section ``k``
+    in ``L_k``, and the inverse operators in reverse order backward; the
+    amplifier is the identity on the loss-normalized field.  With fused CuPy
+    operations every stage works in place, so a span always reads and writes
+    the same buffer, and the waveplates come from a fixed device buffer: a
+    span without the aliasing check is then replayed from a CUDA graph keyed
+    by its buffer (:class:`GraphRunner`), one launch per span instead of
+    about four per step.  A span that did not run in place turns replay off
+    for the rest of the call.
+
     ``x`` is consumed: it is the working buffer.
     """
     fiber = link.fiber
     C, N = x.shape[0], x.shape[-1]
     forward = direction > 0
-    plan = _span_plan(link, C)
+    alpha, K = fiber.alpha_per_km, link.steps_per_span
+    h = link.span_length_km / K
+    if alpha == 0.0:
+        weight = np.full(K, h)
+    else:  # ∫ e^{-αz} dz over each step: e^{-α z_{k-1}} (1 - e^{-αh}) / α
+        weight = np.exp(-alpha * h * np.arange(K)) * (-math.expm1(-alpha * h) / alpha)
+    gamma = fiber.nonlinearity_per_w_km * (8.0 / 9.0 if C == 2 else 1.0)
+    half_tau = 0.0
+    if fiber.pmd_ps_sqrt_km > 0:
+        half_tau = (
+            0.5 * fiber.pmd_ps_sqrt_km * 1e-12 * math.sqrt(3.0 * math.pi * h / 8.0)
+        )
+    plan = _SpanPlan(h, gamma * weight, half_tau)
     kw = {  # per km: the accumulated dispersion of 1 km is D
         "dispersion_ps_nm": fiber.dispersion_ps_nm_km,
         "center_wavelength_nm": link.center_wavelength_nm,
@@ -656,91 +569,77 @@ def propagate(
     if forward and (noise_figure_db is not None or fiber.pmd_ps_sqrt_km > 0):
         gen = as_generator(rng)
         if fiber.pmd_ps_sqrt_km > 0:
-            waveplates = _haar_unitaries(gen, (link.num_spans, plan.num_steps))
+            # Haar-random SU(2) sections [[a, b], [-b*, a*]], (spans, K, 2, 2).
+            q = gen.standard_normal((link.num_spans, K, 4))
+            q /= np.linalg.norm(q, axis=-1, keepdims=True)
+            a, b = q[..., 0] + 1j * q[..., 1], q[..., 2] + 1j * q[..., 3]
+            waveplates = np.stack(
+                [np.stack([a, b], axis=-1), np.stack([-b.conj(), a.conj()], axis=-1)],
+                axis=-2,
+            )
         if noise_figure_db is not None:
-            std = x.real.dtype.type(_ase_std(link, noise_figure_db, sampling_rate))
+            # One amplifier's ASE per component and polarization: gain
+            # G = e^{αL} and noise figure F give the density
+            # n_sp hν (G - 1) = (F G - 1) hν / 2 (exact
+            # n_sp = (F G - 1) / (2 (G - 1))), over the simulated band f_s.
+            gain = math.exp(alpha * link.span_length_km)
+            nu = _SPEED_OF_LIGHT / (link.center_wavelength_nm * 1e-9)
+            f = db_to_linear(noise_figure_db)
+            density = max(f * gain - 1.0, 0.0) * _PLANCK * nu / 2.0  # W/Hz
+            std = x.real.dtype.type(math.sqrt(density * sampling_rate / 2.0))
     omega = (  # the PMD stages' delay response needs the angular frequencies
         None
         if waveplates is None
         else 2.0 * np.pi * xp.fft.fftfreq(N, d=1.0 / sampling_rate)
     )
-    ops = _make_ops(x, xp, phase_km, omega, plan.half_tau_s, waveplates)
+    ops = (_Ops if xp is np or x.dtype != xp.complex64 else _FusedOps)(
+        xp, x.dtype, phase_km, omega, plan.half_tau_s, waveplates
+    )
+    pmd = waveplates is not None
 
-    def check_aliasing(X: ArrayType) -> None:
-        """Warn when the spectrum after the first span reaches the outer band."""
-        fraction = _outer_band_fraction(X, xp)
-        if fraction > _ALIASING_FRACTION:
-            logger.warning(
-                "Fiber propagation: %.2g of the power lies beyond 0.4 f_s after "
-                "the first span; nonlinear spectral broadening may alias. "
-                "Increase the sampling rate.",
-                fraction,
-            )
+    def span(x: ArrayType, check_aliasing: bool = False) -> ArrayType:
+        """One span, time domain in and out; with ``check_aliasing``, warn
+        when the spectrum after its last stage reaches beyond 0.4 f_s."""
+        order = range(K + 1) if forward else range(K, -1, -1)
+        X = ops.fft(x)
+        for i in order:
+            section = i if pmd and i < K else None
+            X = ops.linear(X, direction * plan.linear_km(i), section)
+            nxt = i if forward else i - 1  # Kerr stage after this linear one
+            if 0 <= nxt < K:
+                x = ops.ifft(X)
+                x = ops.nonlinear(
+                    x, direction * nonlinear_scale * float(plan.kerr[nxt])
+                )
+                X = ops.fft(x)
+        if check_aliasing:
+            k = int(0.4 * N)  # |f| > 0.4 f_s: bins k + 1 .. N - k - 1, contiguous
+            power = X.real * X.real + X.imag * X.imag
+            outer = xp.sum(power[..., k + 1 : N - k])
+            fraction = float(outer / xp.maximum(xp.sum(power), 1e-300))
+            if fraction > _ALIASING_FRACTION:
+                logger.warning(
+                    "Fiber propagation: %.2g of the power lies beyond 0.4 f_s "
+                    "after the first span; nonlinear spectral broadening may "
+                    "alias. Increase the sampling rate.",
+                    fraction,
+                )
+        return ops.ifft(X)
 
     spans = range(link.num_spans) if forward else range(link.num_spans - 1, -1, -1)
     with GraphRunner("Fiber propagation", ops.fused) as graphs:
-        run = _span_runner(
-            ops, plan, direction, nonlinear_scale, waveplates is not None, graphs
-        )
-        for n, span in enumerate(spans):
-            ops.set_span(span)
-            x = run(x, check_aliasing if forward and n == 0 else None)
+        for n, index in enumerate(spans):
+            ops.set_span(index)
+            if forward and n == 0:
+                x = span(x, check_aliasing=True)
+            elif not graphs.enabled:
+                x = span(x)
+            else:
+                out = graphs.run(_pointer(x), functools.partial(span, x))
+                if out is not None:  # run eagerly or captured, not replayed
+                    if _pointer(out) != _pointer(x):
+                        graphs.disable()  # a replay repeats the captured buffers
+                    x = out
             if std is not None:  # the amplifier's ASE (its gain cancels the loss)
                 x += complex_normal(gen, x.shape, std=std, dtype=x.real.dtype, xp=xp)
     return x
-
-
-def _pointer(x: Any) -> int:
-    """Device address of a CuPy array's buffer (``ArrayType`` includes NumPy,
-    whose ``data`` is a ``memoryview``, so the CuPy attribute is read here)."""
-    return int(x.data.ptr)
-
-
-def _span_runner(
-    ops: _Ops,
-    plan: _SpanPlan,
-    direction: int,
-    kerr_scale: float,
-    pmd: bool,
-    graphs: GraphRunner,
-) -> Callable[..., ArrayType]:
-    """Build the function ``run(x, on_last_spectrum) -> x`` of one span.
-
-    With fused CuPy operations every stage works in place, so a span always
-    reads and writes the same buffer, and the waveplates come from a fixed
-    device buffer.  A span without a callback is then replayed from a CUDA
-    graph keyed by its buffer (``graphs``, see :class:`GraphRunner`): one
-    launch per span instead of about four per step.  A span that did not run
-    in place turns replay off for the rest of the call.
-    """
-
-    def eager(
-        x: ArrayType, on_last: Callable[[ArrayType], None] | None = None
-    ) -> ArrayType:
-        """Propagate one span without a graph.
-
-        ``on_last`` sees the spectrum after the last stage, before the inverse
-        FFT.
-        """
-        return _run_span(
-            ops,
-            x,
-            plan,
-            direction=direction,
-            kerr_scale=kerr_scale,
-            pmd=pmd,
-            on_last_spectrum=on_last,
-        )
-
-    def run(x: ArrayType, on_last: Callable[[ArrayType], None] | None) -> ArrayType:
-        """Propagate one span, replayed from a CUDA graph where possible."""
-        if on_last is not None or not graphs.enabled:
-            return eager(x, on_last)
-        out = graphs.run(_pointer(x), lambda: eager(x))
-        if out is None:  # replayed, in place
-            return x
-        if _pointer(out) != _pointer(x):
-            graphs.disable()  # a replay repeats the captured buffers
-        return out
-
-    return run

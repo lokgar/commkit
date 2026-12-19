@@ -260,25 +260,20 @@ class SCL:
         require_int(s, "list_size", low=1)
 
 
-def _transform(u: ArrayType) -> ArrayType:
-    """``u G_N`` (mod 2) for rows of ``u``, by ``log2 N`` butterfly passes."""
-    x = u.copy()
-    rows, n = x.shape
-    h = 1
-    while h < n:
-        view = x.reshape(rows, n // (2 * h), 2, h)
-        view[:, :, 0, :] ^= view[:, :, 1, :]
-        h *= 2
-    return x
-
-
 def _encode(code: PolarCode, bits: ArrayType) -> ArrayType:
     _, xp, _ = dispatch(bits)
     payload = bits if code.crc is None else _encode_blocks(code.crc, bits)
     u = xp.zeros((bits.shape[0], code.length), dtype=np.int8)
     (pos,) = _device_tables(code, "info_positions", xp, lambda: (code.info_positions,))
     u[:, pos] = payload
-    return _transform(u)
+    # u G_N (mod 2) in place, by log2 N butterfly passes.
+    rows, n = u.shape
+    h = 1
+    while h < n:
+        view = u.reshape(rows, n // (2 * h), 2, h)
+        view[:, :, 0, :] ^= view[:, :, 1, :]
+        h *= 2
+    return u
 
 
 def _decode(code: PolarCode, llrs: ArrayType, method: SC | SCL) -> _Decoded:

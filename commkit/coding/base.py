@@ -218,22 +218,6 @@ def _hard(llrs: ArrayType) -> ArrayType:
     return (llrs < 0).astype(np.int8)
 
 
-def _as_llrs(llrs: Any, function_name: str) -> ArrayType:
-    """float32 LLRs; integer or bool input is read as hard decisions."""
-    x = validate_array(llrs, name="llrs")
-    xp = get_array_module(x)
-    if x.dtype.kind == "c":
-        raise TypeError(f"{function_name}: llrs must be real, got {x.dtype}.")
-    if x.dtype.kind in "biu":
-        # +-1 in place: a where() over the bits took 4x as long.
-        hard = (x != 0).astype(xp.float32)
-        hard *= -2.0 * _HARD_LLR
-        hard += _HARD_LLR
-        return hard
-    warn_if_double(x, function_name, "float32")
-    return x.astype(xp.float32, copy=False)
-
-
 def encode(bits: ArrayType, *, code: Any) -> ArrayType:
     """Encode information bits into the transmitted bits of a code.
 
@@ -279,30 +263,6 @@ def encode(bits: ArrayType, *, code: Any) -> ArrayType:
     return restore_1d(was_1d, out.reshape(x2.shape[0], num_blocks * code.n))
 
 
-def _log_decode(res: _Decoded, code: Any, method: Any, checked: bool) -> None:
-    """Log the decoder's own success check and iterations (INFO level)."""
-    # Up to two (R,) transfers, made only when INFO is enabled.
-    if not logger.isEnabledFor(logging.INFO) or res.valid.size == 0:
-        return
-    iterations = to_device(res.iterations, "cpu")
-    if checked:
-        valid = to_device(res.valid, "cpu")
-        failed = int(valid.size - np.count_nonzero(valid))
-        outcome = f"{failed} failed the decoder's check"
-    else:
-        outcome = "the decoder has no success check"
-    most = int(iterations.max())
-    used = f", iterations mean {float(iterations.mean()):.1f}, max {most}"
-    logger.info(
-        "Decoded %d block(s) of %r with %r: %s%s.",
-        iterations.size,
-        code,
-        method,
-        outcome,
-        used if most > 1 else "",
-    )
-
-
 def decode(llrs: ArrayType, *, code: Any, method: Any = None) -> DecodeResult:
     """Decode LLRs (or hard decisions) of a code's transmitted bits.
 
@@ -344,7 +304,20 @@ def decode(llrs: ArrayType, *, code: Any, method: Any = None) -> DecodeResult:
     encode : The inverse.
     """
     method = _resolve_method(code, method, "decode()")
-    x = _as_llrs(llrs, "decode()")
+    x = validate_array(llrs, name="llrs")
+    xp = get_array_module(x)
+    if x.dtype.kind == "c":
+        raise TypeError(f"decode(): llrs must be real, got {x.dtype}.")
+    if x.dtype.kind in "biu":
+        # Hard decisions to +-_HARD_LLR in place: a where() over the bits
+        # took 4x as long.
+        hard = (x != 0).astype(xp.float32)
+        hard *= -2.0 * _HARD_LLR
+        hard += _HARD_LLR
+        x = hard
+    else:
+        warn_if_double(x, "decode()", "float32")
+        x = x.astype(xp.float32, copy=False)
     x2, was_1d = as_2d(x, name="llrs")
     blocks = _blocks(x2, code.n, "llrs", "decode()")
     logger.debug("Decoding %d block(s) of %r with %r.", blocks.shape[0], code, method)
@@ -358,7 +331,26 @@ def decode(llrs: ArrayType, *, code: Any, method: Any = None) -> DecodeResult:
         return restore_1d(was_1d, a.reshape(x2.shape[0], num_blocks * size))
 
     checked = _checked(code, method)
-    _log_decode(res, code, method, checked)
+    # The decoder's own success check and iterations, at INFO: up to two
+    # (R,) transfers, made only when INFO is enabled.
+    if logger.isEnabledFor(logging.INFO) and res.valid.size:
+        iterations = to_device(res.iterations, "cpu")
+        if checked:
+            valid = to_device(res.valid, "cpu")
+            failed = int(valid.size - np.count_nonzero(valid))
+            outcome = f"{failed} failed the decoder's check"
+        else:
+            outcome = "the decoder has no success check"
+        most = int(iterations.max())
+        used = f", iterations mean {float(iterations.mean()):.1f}, max {most}"
+        logger.info(
+            "Decoded %d block(s) of %r with %r: %s%s.",
+            iterations.size,
+            code,
+            method,
+            outcome,
+            used if most > 1 else "",
+        )
     return DecodeResult(
         bits=shaped(res.bits, code.k),
         llrs=shaped(res.llrs, code.n),

@@ -388,19 +388,6 @@ def _syndrome_table(
     return h.T.astype(np.float32), leaders, found
 
 
-def _decode_syndrome(
-    code: LinearBlockCode, llrs: ArrayType, method: Syndrome
-) -> _Decoded:
-    _, xp, _ = dispatch(llrs)
-    words, valid = _syndrome_words(code, _hard(llrs), method)
-    return _Decoded(
-        _information(code, words),
-        None,
-        valid,
-        xp.ones(llrs.shape[0], dtype=np.int32),
-    )
-
-
 def _decode_ml(
     code: LinearBlockCode, llrs: ArrayType, method: MaximumLikelihood
 ) -> _Decoded:
@@ -623,7 +610,11 @@ def _decode(code: LinearBlockCode, llrs: ArrayType, method: object) -> _Decoded:
     if isinstance(method, MaximumLikelihood):
         return _decode_ml(code, llrs, method)
     assert isinstance(method, Syndrome)
-    return _decode_syndrome(code, llrs, method)
+    _, xp, _ = dispatch(llrs)
+    words, valid = _syndrome_words(code, _hard(llrs), method)
+    return _Decoded(
+        _information(code, words), None, valid, xp.ones(llrs.shape[0], dtype=np.int32)
+    )
 
 
 def _linear_checked(code: LinearBlockCode, method: object) -> bool:

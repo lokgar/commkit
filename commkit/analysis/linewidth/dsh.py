@@ -279,7 +279,7 @@ class DshLorentzian:
 # -----------------------------------------------------------------------------
 
 
-# The beat-line test of ``_not_a_beat``: segment length of the averaged
+# The beat-line test of ``_warn_if_phase_trajectory``: segment length of the averaged
 # periodogram, and how far a beat line must rise above the median PSD on
 # both sides of it, in the bands at 0.4-0.6 and 1.4-1.6 times its frequency.
 # A drift-removed phase residual may rise steeply below its peak (the
@@ -289,8 +289,8 @@ _LINE_NPERSEG = 4096
 _LINE_CONTRAST = 10.0
 
 
-def _not_a_beat(x: ArrayType, f_shift: float | None, fs: float) -> np.ndarray:
-    """Per channel: real input that is not a DSH beat record, ``(C,)`` bool.
+def _warn_if_phase_trajectory(x: ArrayType, f_shift: float | None, fs: float) -> None:
+    """Warn when real input to a DSH method is not a beat record.
 
     A real beat sits away from DC as a spectral line.  A channel fails when
     (a) more than half of its mean-removed power lies below half its carrier
@@ -304,7 +304,7 @@ def _not_a_beat(x: ArrayType, f_shift: float | None, fs: float) -> np.ndarray:
     _, xp, _ = dispatch(x)
     x2, _ = as_2d(x, name="samples")
     if xp.iscomplexobj(x2):
-        return np.zeros(x2.shape[0], dtype=bool)
+        return
     # The first 2^16 samples keep the check at a few percent of an estimate.
     x2 = x2[:, : 1 << 16].astype(xp.float64)
     x2 = x2 - xp.mean(x2, axis=-1, keepdims=True)
@@ -336,12 +336,7 @@ def _not_a_beat(x: ArrayType, f_shift: float | None, fs: float) -> np.ndarray:
         ]
         levels = [float(np.median(side)) for side in sides if side.size]
         flags[c] = not levels or p[k] < _LINE_CONTRAST * max(levels)
-    return flags
-
-
-def _warn_if_phase_trajectory(x: ArrayType, f_shift: float | None, fs: float) -> None:
-    """Warn when real input to a DSH method is not a beat (``_not_a_beat``)."""
-    channels = np.flatnonzero(_not_a_beat(x, f_shift, fs))
+    channels = np.flatnonzero(flags)
     if channels.size:
         logger.warning(
             "estimate_linewidth: channel(s) %s show no DSH beat line - this "

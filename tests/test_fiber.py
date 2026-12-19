@@ -22,9 +22,7 @@ FS = 64e9
 
 def _plain_ops(monkeypatch):
     """Force the unfused CuPy stages (the fused path's reference)."""
-    monkeypatch.setattr(
-        _fiber, "_make_ops", lambda x, xp, *args: _fiber._Ops(xp, x.dtype, *args)
-    )
+    monkeypatch.setattr(_fiber, "_FusedOps", _fiber._Ops)
 
 
 CASES = {

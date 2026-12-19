@@ -4,6 +4,10 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+### Development
+
+- **Helper audit against AGENTS.md:** single-use private helpers are written in place where they were pass-throughs or short stages (square-lattice slicing now has one level index, `_lattice.level_index` and the Numba `nearest_level`, shared by the mapper, BPS, the PLL and the adaptive equalizers' slicers; one `_nearest_index` with an optional prior bias). Outputs are bit-identical to 3.16.0 on CPU and GPU in both precisions (demapping, carrier recovery, the adaptive equalizers, the AWGN closed forms, fiber propagation and DBP, linewidth estimation).
+
 ## [3.16.0] - 2026-12-19
 
 Intensity modulation and direct detection (Mach-Zehnder modulator, avalanche and balanced photodiodes, Kramers-Kronig and SSBI receivers, extinction ratio, Q factor and eye opening), decision-feedback and maximum-likelihood sequence equalization, MAP hard decisions with a GPU kernel, DVB-S2 APSK constellations, and scoring of looped captures over whole frames.
