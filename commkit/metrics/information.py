@@ -18,14 +18,12 @@ from ..mapping import Constellation
 from ..mapping._demap import _noise_variance
 from ..math import _data_aided_gain
 from ._common import (
-    _correlation,
     _log_per_channel,
     _paired,
     _reference,
-    _reference_scaled,
+    _reference_moments,
     _require_points,
     _skip,
-    _warn_if_rotated,
 )
 
 __all__ = ["gmi", "mi", "ngmi"]
@@ -60,9 +58,17 @@ def _gmi_loss(
             raise ValueError(
                 f"{name} needs noise_var or esn0_db to compute LLRs of a Signal."
             )
-        received = _reference_scaled(
-            inp, received, dispatch(received)[1], name, num_skip_symbols
-        )
+        # Divide by the data-aided gain against the reference symbols after
+        # the first num_skip_symbols (none without a reference).
+        reference_symbols = inp.reference_symbols()
+        if reference_symbols is not None:
+            xp = dispatch(received)[1]
+            _, ref = _paired(received, reference_symbols, xp, name)
+            measured = _skip(received, num_skip_symbols, name)
+            ref = _skip(ref, num_skip_symbols, name)
+            corr, ref_pwr = _reference_moments(measured, ref, xp, name)
+            gain = _data_aided_gain(measured, ref, xp, ref_pwr, correlation=corr)
+            received = received / gain
         nv = _noise_variance(noise_var, esn0_db, c, received.dtype.kind != "c", name)
         received = c.llr(received, noise_var=nv, method=method)
     elif noise_var is not None or esn0_db is not None:
@@ -320,9 +326,7 @@ def mi(
         _skip(rx, num_skip_symbols, name),
         _skip(ref, num_skip_symbols, name),
     )
-    corr = _correlation(measured, ref, xp)
-    ref_pwr = xp.mean(xp.abs(ref) ** 2, axis=-1, keepdims=True, dtype=xp.float64)
-    _warn_if_rotated(measured, xp, name, corr, ref_pwr)
+    corr, ref_pwr = _reference_moments(measured, ref, xp, name)
     if inp.signal is not None:
         rx = measured / _data_aided_gain(measured, ref, xp, ref_pwr, correlation=corr)
     else:

@@ -24,13 +24,12 @@ from ..math import _data_aided_gain, linear_to_db
 from ..spectral import _welch
 from ._blind import _blind_relative_error
 from ._common import (
-    _correlation,
     _log_per_channel,
     _paired,
     _reference,
+    _reference_moments,
     _require_points,
     _skip,
-    _warn_if_rotated,
 )
 
 # Below this reference power a channel counts as empty (EVM inf, SNR -inf).
@@ -145,40 +144,11 @@ def _relative_error(
     and inversely with ``s``, and the ratio cancels what remains.  A channel
     without reference power keeps its unscaled error power.
     """
-    ref_pwr = xp.mean(xp.abs(tx) ** 2, axis=-1, keepdims=True, dtype=xp.float64)
-    corr = _correlation(rx, tx, xp)
-    _warn_if_rotated(rx, xp, name, corr, ref_pwr)
+    corr, ref_pwr = _reference_moments(rx, tx, xp, name)
     rx = rx / _data_aided_gain(rx, tx, xp, ref_pwr, correlation=corr)
     error = xp.mean(xp.abs(rx - tx) ** 2, axis=-1, keepdims=True, dtype=xp.float64)
     error = error / xp.where(ref_pwr < _NO_POWER, 1.0, ref_pwr)
     return error[..., 0], ref_pwr[..., 0]
-
-
-def _error_power(
-    inp: SignalInput[Any], reference: Any, num_skip_symbols: int, name: str
-) -> tuple[ArrayType, ArrayType, ArrayType, Any]:
-    """The relative error power and reference power of
-    :func:`_relative_error`, for a Signal or arrays, the reference symbols
-    measured and the array module."""
-    rx, xp, _ = dispatch(inp.symbols())
-    rx, tx = _paired(rx, _reference(inp, reference, "symbols", name), xp, name)
-    rx = _skip(rx, num_skip_symbols, name)
-    tx = _skip(tx, num_skip_symbols, name)
-    error, ref_pwr = _relative_error(rx, tx, xp, name)
-    return error, ref_pwr, tx, xp
-
-
-def _blind_constellation(
-    inp: SignalInput[Any], reference: Any, constellation: Any, name: str
-) -> Constellation:
-    """The constellation of a blind metric; a reference passed with
-    ``blind=True`` raises."""
-    if reference is not None:
-        raise ValueError(
-            f"{name}: blind=True fits the symbols to the constellation; drop "
-            "reference=."
-        )
-    return inp.constellation(constellation, required=True, purpose=" for blind=True")
 
 
 def _blind_or_reference(
@@ -195,11 +165,19 @@ def _blind_or_reference(
     module."""
     if not isinstance(blind, bool):
         raise TypeError(f"{name}: blind must be a bool, got {type(blind).__name__}.")
-    if not blind:
-        error, ref_pwr, tx, xp = _error_power(inp, reference, num_skip_symbols, name)
-        return error, ref_pwr, tx, inp.constellation(constellation), xp
-    c = _blind_constellation(inp, reference, constellation, name)
     rx, xp, _ = dispatch(inp.symbols())
+    if not blind:
+        rx, tx = _paired(rx, _reference(inp, reference, "symbols", name), xp, name)
+        rx = _skip(rx, num_skip_symbols, name)
+        tx = _skip(tx, num_skip_symbols, name)
+        error, ref_pwr = _relative_error(rx, tx, xp, name)
+        return error, ref_pwr, tx, inp.constellation(constellation), xp
+    if reference is not None:
+        raise ValueError(
+            f"{name}: blind=True fits the symbols to the constellation; drop "
+            "reference=."
+        )
+    c = inp.constellation(constellation, required=True, purpose=" for blind=True")
     rx = _skip(rx, num_skip_symbols, name)
     error = xp.asarray(_blind_relative_error(rx, c, xp, name))
     if rx.ndim == 1:

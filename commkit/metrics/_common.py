@@ -19,7 +19,6 @@ from ..core._signal_input import SignalInput, reference_of
 from ..core.signal import Reference
 from ..logger import logger
 from ..mapping import Constellation
-from ..math import _data_aided_gain
 lazy from ..coding import DecodeResult
 
 
@@ -56,19 +55,12 @@ _ROTATION_SIGNIFICANCE = 5.0
 _SIGNAL_PRESENT = 30.0
 
 
-def _correlation(rx: ArrayType, tx: ArrayType, xp: Any) -> ArrayType:
-    """``<r s*>`` per channel, ``(..., 1)`` complex128 on the device."""
-    return xp.mean(rx * xp.conj(tx), axis=-1, keepdims=True, dtype=xp.complex128)
-
-
-def _warn_if_rotated(
-    rx: ArrayType,
-    xp: Any,
-    name: str,
-    correlation: ArrayType,
-    tx_power: ArrayType,
-) -> None:
-    """Log a WARNING for channels whose symbols are rotated against the reference.
+def _reference_moments(
+    rx: ArrayType, tx: ArrayType, xp: Any, name: str
+) -> tuple[ArrayType, ArrayType]:
+    """``<r s*>`` (complex128) and ``<|s|²>`` (float64) per channel,
+    ``(..., 1)`` on the device, with a WARNING for channels whose symbols are
+    rotated against the reference.
 
     The data-aided metrics fit only the magnitude of the gain, so a common
     rotation ``θ = arg <r s*>`` counts as error and caps the SNR at
@@ -80,12 +72,13 @@ def _warn_if_rotated(
     whose deviation is estimated from that same correlation), and ``θ`` must
     exceed 5 standard deviations of its noise, ``sqrt((1/ρ² - 1) / 2N)``
     with ``1/ρ² - 1`` the noise-to-signal ratio left after a complex gain
-    fit.  ``correlation`` and ``tx_power`` are ``<r s*>`` and ``<|s|²>``,
-    ``(..., 1)``.  One reduction and one small host transfer; none when
-    WARNING logging is off.
+    fit.  The check adds one reduction and one small host transfer, none
+    when WARNING logging is off.
     """
+    correlation = xp.mean(rx * xp.conj(tx), axis=-1, keepdims=True, dtype=xp.complex128)
+    tx_power = xp.mean(xp.abs(tx) ** 2, axis=-1, keepdims=True, dtype=xp.float64)
     if not logger.isEnabledFor(logging.WARNING):
-        return
+        return correlation, tx_power
     rx_power = xp.mean(xp.abs(rx) ** 2, axis=-1, keepdims=True, dtype=xp.float64)
     theta = xp.angle(correlation)
     # NaN for a channel without power on either side: never flagged.
@@ -101,7 +94,7 @@ def _warn_if_rotated(
     degrees = to_device(xp.where(flagged, xp.rad2deg(theta), xp.nan), "cpu")
     degrees = degrees.reshape(-1)
     if not np.any(np.isfinite(degrees)):
-        return
+        return correlation, tx_power
     if rx.ndim == 1:
         where = f"{degrees[0]:.1f}°"
     else:
@@ -116,6 +109,7 @@ def _warn_if_rotated(
         name,
         where,
     )
+    return correlation, tx_power
 
 
 # -----------------------------------------------------------------------------
@@ -221,26 +215,6 @@ def _paired(
         base = np.complex64 if ref.dtype.kind == "c" else np.float32
         ref = ref.astype(np.result_type(base, rx.real.dtype), copy=False)
     return rx, ref
-
-
-def _reference_scaled(
-    inp: SignalInput[Any], rx: ArrayType, xp: Any, name: str, num_skip: int
-) -> ArrayType:
-    """Divide a Signal's symbols by their data-aided gain.
-
-    The gain is estimated against the reference symbols after the first
-    ``num_skip``, warning on a rotation against them.  Arrays and Signals
-    without a reference are returned as given.
-    """
-    reference = inp.reference_symbols()
-    if reference is None:
-        return rx
-    _, ref = _paired(rx, reference, xp, name)
-    measured, ref = _skip(rx, num_skip, name), _skip(ref, num_skip, name)
-    corr = _correlation(measured, ref, xp)
-    ref_pwr = xp.mean(xp.abs(ref) ** 2, axis=-1, keepdims=True, dtype=xp.float64)
-    _warn_if_rotated(measured, xp, name, corr, ref_pwr)
-    return rx / _data_aided_gain(measured, ref, xp, ref_pwr, correlation=corr)
 
 
 def _skip(x: ArrayType, n: int, name: str) -> ArrayType:

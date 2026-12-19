@@ -38,6 +38,7 @@ lazy from scipy.special import erfc
 from ..logger import logger
 from ..mapping import Constellation
 from ..mapping.shaping import _entropy_bits
+from ..math import db_to_linear
 
 __all__ = ["awgn_ber", "awgn_gmi", "awgn_mi", "awgn_ser"]
 
@@ -75,7 +76,12 @@ class _Geometry:
     the general computations.
     """
 
-    def __init__(self, c: Constellation) -> None:
+    def __init__(self, c: Constellation, name: str) -> None:
+        if not isinstance(c, Constellation):
+            raise TypeError(
+                f"{name}: constellation must be a Constellation, got "
+                f"{type(c).__name__}."
+            )
         self.c = c
         self.k = c.bits_per_symbol
         self.pmf = c.pmf if c.pmf is not None else np.full(c.order, 1.0 / c.order)
@@ -85,12 +91,20 @@ class _Geometry:
     def _axes(self) -> list[Any] | None:
         c = self.c
         all_bits = np.arange(self.k)
-        line = _line_angle(self.points)
-        if line is not None:
-            levels = (self.points * np.exp(-1j * line)).real
-            return [(levels, c.bit_labels, self.pmf, all_bits)]
+        # On a line through the origin: one axis along it.
+        ref = self.points[np.argmax(np.abs(self.points))]
+        line = float(np.angle(ref))
+        along = self.points * np.exp(-1j * line)
+        if np.max(np.abs(along.imag)) <= _COLLINEAR_TOL * float(np.abs(ref)):
+            return [(along.real, c.bit_labels, self.pmf, all_bits)]
         for angle in (0.0, math.pi / 4):
-            rotated = c if angle == 0.0 else _rotated(c, angle)
+            rotated = c
+            if angle != 0.0:
+                pts = c.points.astype(np.complex128) * np.exp(-1j * angle)
+                # Snap the rotated lattice's rounding so the grid test sees
+                # exact levels.
+                pts = np.round(pts.real, 12) + 1j * np.round(pts.imag, 12)
+                rotated = Constellation(points=pts, bit_labels=c.bit_labels, pmf=c.pmf)
             axes = rotated._axes
             if axes is not None:
                 return [
@@ -106,53 +120,28 @@ class _Geometry:
                 ]
         return None
 
-
-def _line_angle(points: np.ndarray) -> float | None:
-    """Angle of the line through the origin holding every point, or None."""
-    scale = float(np.max(np.abs(points)))
-    ref = points[np.argmax(np.abs(points))]
-    angle = float(np.angle(ref))
-    off = (points * np.exp(-1j * angle)).imag
-    if np.max(np.abs(off)) <= _COLLINEAR_TOL * scale:
-        return angle
-    return None
-
-
-def _rotated(c: Constellation, angle: float) -> Constellation:
-    pts = c.points.astype(np.complex128) * np.exp(-1j * angle)
-    # Snap the rotated lattice's rounding so the grid test sees exact levels.
-    pts = np.round(pts.real, 12) + 1j * np.round(pts.imag, 12)
-    return Constellation(points=pts, bit_labels=c.bit_labels, pmf=c.pmf)
-
-
-def _interval_probabilities(levels: np.ndarray, sigma: np.ndarray) -> np.ndarray:
-    """``P[e, i, j]``: probability that level ``i`` sent is decided as ``j``
-    (nearest level), noise std ``sigma[e]``."""
-    order = np.argsort(levels)
-    a = levels[order]
-    bounds = np.concatenate(([-np.inf], (a[1:] + a[:-1]) / 2, [np.inf]))
-    s = sigma[:, None, None]
-    upper = (bounds[None, None, 1:] - a[None, :, None]) / s
-    lower = (bounds[None, None, :-1] - a[None, :, None]) / s
-    p_sorted = _q(lower) - _q(upper)  # P(lower < n < upper)
-    inv = np.argsort(order)
-    probabilities: np.ndarray = p_sorted[:, inv][:, :, inv]
-    return probabilities
-
-
-def _n0(geom: _Geometry, esn0: np.ndarray) -> np.ndarray:
-    res: np.ndarray = geom.c.power() / 10 ** (esn0 / 10)
-    return res
+    def n0(self, esn0_db: np.ndarray) -> np.ndarray:
+        """``N0`` on the constellation's scale at Es/N0 ``esn0_db``."""
+        return np.asarray(self.c.power() / db_to_linear(esn0_db))
 
 
 def _exact_rates(geom: _Geometry, esn0: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Exact SER and BER for one-dimensional and separable constellations."""
     assert geom.axes is not None
-    sigma = np.sqrt(_n0(geom, esn0) / 2)
+    sigma = np.sqrt(geom.n0(esn0) / 2)
     correct = np.ones_like(esn0)
     bit_errors = np.zeros_like(esn0)
     for levels, labels, pmf, _bits in geom.axes:
-        p = _interval_probabilities(levels, sigma)
+        # p[e, i, j]: level i sent and decided as level j (the nearest), from
+        # the decision intervals of the sorted levels.
+        order = np.argsort(levels)
+        a = levels[order]
+        bounds = np.concatenate(([-np.inf], (a[1:] + a[:-1]) / 2, [np.inf]))
+        s = sigma[:, None, None]
+        upper = (bounds[None, None, 1:] - a[None, :, None]) / s
+        lower = (bounds[None, None, :-1] - a[None, :, None]) / s
+        inv = np.argsort(order)
+        p = (_q(lower) - _q(upper))[:, inv][:, :, inv]  # P(lower < n < upper)
         hamming = np.sum(labels[:, None, :] != labels[None, :, :], axis=-1)
         correct = correct * np.einsum("i,eii->e", pmf, p)
         bit_errors = bit_errors + np.einsum("i,eij,ij->e", pmf, p, hamming)
@@ -161,7 +150,7 @@ def _exact_rates(geom: _Geometry, esn0: np.ndarray) -> tuple[np.ndarray, np.ndar
 
 def _union_rates(geom: _Geometry, esn0: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Union bounds on SER and BER over all pairs of points."""
-    sigma = np.sqrt(_n0(geom, esn0) / 2)
+    sigma = np.sqrt(geom.n0(esn0) / 2)
     d = np.abs(geom.points[:, None] - geom.points[None, :])
     labels = geom.c.bit_labels
     hamming = np.sum(labels[:, None, :] != labels[None, :, :], axis=-1)
@@ -173,13 +162,8 @@ def _union_rates(geom: _Geometry, esn0: np.ndarray) -> tuple[np.ndarray, np.ndar
 
 
 def _rates(constellation: Constellation, esn0_db: Any, name: str) -> tuple[Any, ...]:
-    if not isinstance(constellation, Constellation):
-        raise TypeError(
-            f"{name}: constellation must be a Constellation, got "
-            f"{type(constellation).__name__}."
-        )
+    geom = _Geometry(constellation, name)
     esn0, scalar = _esn0(esn0_db, name)
-    geom = _Geometry(constellation)
     if geom.axes is not None:
         logger.debug("%s exact, %d axis/axes.", name, len(geom.axes))
         ser, ber = _exact_rates(geom, esn0)
@@ -300,14 +284,6 @@ def _nodes(order: int, n0: float) -> tuple[np.ndarray, np.ndarray]:
     return math.sqrt(n0) * t, w
 
 
-def _axis_terms(levels: np.ndarray, n0: float) -> np.ndarray:
-    """``-(|x_i - x_j + n|² - |n|²)/N0`` on one axis, ``(L, L, K)``."""
-    n, _ = _nodes(_ORDER_1D, n0)
-    d = levels[:, None, None] - levels[None, :, None]
-    terms: np.ndarray = -(d * d + 2.0 * d * n[None, None, :]) / n0
-    return terms
-
-
 def _plane_rate(
     points: np.ndarray, pmf: np.ndarray, labels: np.ndarray | None, n0: float
 ) -> float:
@@ -394,13 +370,8 @@ def _gmi_loss(
 def _information(
     constellation: Constellation, esn0_db: Any, name: str, generalized: bool
 ) -> float | np.ndarray:
-    if not isinstance(constellation, Constellation):
-        raise TypeError(
-            f"{name}: constellation must be a Constellation, got "
-            f"{type(constellation).__name__}."
-        )
+    geom = _Geometry(constellation, name)
     esn0, scalar = _esn0(esn0_db, name)
-    geom = _Geometry(constellation)
     out = np.empty_like(esn0)
     logger.debug(
         "%s Gauss-Hermite, %s.",
@@ -421,12 +392,14 @@ def _information(
     keep = geom.pmf > 0
     points, pmf_2d = geom.points[keep], geom.pmf[keep]
     bit_labels = constellation.bit_labels[keep]
-    for e, n0 in enumerate(_n0(geom, esn0)):
+    for e, n0 in enumerate(geom.n0(esn0)):
         if axes is not None:
             value = 0.0
+            n, weights = _nodes(_ORDER_1D, float(n0))
             for levels, labels, pmf in axes:
-                terms = _axis_terms(levels, float(n0))
-                weights = _nodes(_ORDER_1D, float(n0))[1]
+                # -(|x_i - x_j + n|² - |n|²)/N0 on one axis, (L, L, K).
+                d = levels[:, None, None] - levels[None, :, None]
+                terms = -(d * d + 2.0 * d * n[None, None, :]) / float(n0)
                 if generalized:
                     value += _entropy_bits(pmf) - _gmi_loss(terms, weights, pmf, labels)
                 else:

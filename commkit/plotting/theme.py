@@ -593,12 +593,9 @@ class _SIAxisFormatter(mpl.ticker.Formatter):
         super().set_axis(axis)
         self._eng.set_axis(axis)
 
-    def _label(self) -> Any:
-        return getattr(self.axis, "label", None)  # colorbar axes have none
-
     def _relabel(self, prefix: str) -> bool:
         """Write ``prefix`` into the label's unit; False without a unit."""
-        label = self._label()
+        label = getattr(self.axis, "label", None)  # colorbar axes have none
         if label is None:
             return False
         text = label.get_text()

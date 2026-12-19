@@ -210,17 +210,6 @@ def _standard_error_db(theta: np.ndarray, args: _Args) -> float:
     return float(10.0 / np.log(10.0) * np.sqrt(max(variance, 0.0)))
 
 
-def _noise_alone_margin(theta: np.ndarray, args: _Args) -> float:
-    """Log-likelihood of the fit ``theta`` minus that of Gaussian noise alone.
-
-    The noise-only model is the mixture with a vanishing gain, whose EM
-    update gives the maximum-likelihood variance, the mean power.
-    """
-    tiny = np.log(1e-12)
-    var = _em_step(np.array([tiny, 0.0]), *args)[0][1]
-    return _em_step(theta, *args)[1] - _em_step(np.array([tiny, var]), *args)[1]
-
-
 def _histogram(
     values: ArrayType,
     lo: np.ndarray,
@@ -370,7 +359,14 @@ def _blind_relative_error(
             # constellation, and the likelihood's curvature is not finite.
             continue
         error_db = _standard_error_db(theta, args)
-        margin = _noise_alone_margin(theta, args)
+        # Log-likelihood of the fit over Gaussian noise alone: the mixture
+        # with a vanishing gain, whose EM update gives the maximum-likelihood
+        # variance, the mean power.
+        tiny = np.log(1e-12)
+        alone_var = _em_step(np.array([tiny, 0.0]), *args)[0][1]
+        margin = (
+            _em_step(theta, *args)[1] - _em_step(np.array([tiny, alone_var]), *args)[1]
+        )
         if (
             not converged
             or error_db > _MAX_STANDARD_ERROR_DB
