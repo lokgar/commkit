@@ -16,6 +16,7 @@ from .._array import as_2d, require_int, restore_1d
 from ..backend import ArrayType, dispatch, to_device
 from ..core._signal_input import S, SignalInput
 from ..logger import logger
+lazy from ..timing.synchronization import cross_correlate
 lazy from . import _numba_mlse
 
 __all__ = ["mlse", "prediction_error_filter"]
@@ -143,9 +144,8 @@ def mlse(
     survivors = np.empty((n_sym if memory else 0, num_states), dtype=np.uint8)
     for ch in range(num_ch):
         h = taps[ch]
-        if memory == 0:  # no trellis: the nearest point of the scaled constellation
-            dist = np.abs(host[ch][:, None] - h[0] * points[None, :])
-            decided[ch] = np.argmin(dist, axis=1)
+        if memory == 0:  # no trellis: |r - h s| = |h| |r / h - s|, the nearest point
+            decided[ch] = c._nearest(host[ch] / h[0])
             continue
         # Noiseless output of the branch into state t dropping symbol q.
         expected = (points[digits] @ h[:memory])[:, None] + h[memory] * points[None, :]
@@ -221,12 +221,11 @@ def prediction_error_filter(noise: ArrayType, *, num_taps: int) -> ArrayType:
     n = x.shape[-1]
     taps = require_int(num_taps, f"{name}: num_taps", low=1, high=max(1, n - 1))
     order = taps - 1
-    # rho(k) = mean(x_n conj(x_(n-k))), k = 0 ... P, reduced on the device.
-    rho = xp.stack(
-        [xp.mean(x[:, k:] * xp.conj(x[:, : n - k]), axis=-1) * ((n - k) / n)
-         for k in range(order + 1)],
-        axis=-1,
-    )  # fmt: skip
+    # The biased autocorrelation rho(k) = sum(x_n conj(x_(n-k))) / N,
+    # k = 0 ... P, on the device (one FFT on a grid with no wrap-around).
+    rho = cross_correlate(x, x, mode="positive_lags")[:, : order + 1] / n
+    if x.dtype.kind != "c":
+        rho = rho.real
     rho = np.asarray(to_device(rho, "cpu"), dtype=np.complex128)
     if np.any(rho[:, 0].real == 0):
         raise ValueError(f"{name}: a channel's noise is all zeros.")

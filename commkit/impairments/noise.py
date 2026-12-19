@@ -27,8 +27,7 @@ from ..backend import ArrayType, _to_host, dispatch
 from ..core._signal_input import S, SignalInput
 from ..core.signal import Signal
 from ..logger import logger
-from ..math import db_to_linear
-from .frontend import _delay_real
+from ..math import _fractional_delay, db_to_linear
 
 __all__ = [
     "apply_ase",
@@ -831,7 +830,7 @@ def apply_balanced_photodetection(
     if total == 0:
         raise ValueError(f"{function_name}: both ports are all zeros.")
     if skew:
-        i_b = _delay_real(i_b, xp, skew * fs)
+        i_b = _fractional_delay(i_b, skew * fs)
     p_rx = _received_watts(received_power_dbm, function_name)
     to_amps = responsivity * p_rx / total
     current = _photocurrent(

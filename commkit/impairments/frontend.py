@@ -17,18 +17,16 @@ ADC's quantizer.
 
 import logging
 import math
-from types import ModuleType
 
 import numpy as np
 
-from .. import _fft
 from .._array import as_2d, require_complex, require_finite, require_int, restore_1d
 from .._interpolation import interpolate_at, interpolate_piecewise
 from .._random import RNG, as_generator, complex_normal, standard_normal
 from ..backend import ArrayType, dispatch
 from ..core._signal_input import S, SignalInput
 from ..logger import logger
-from ..math import _derotate, db_to_linear
+from ..math import _fractional_delay, db_to_linear
 
 __all__ = [
     "apply_intensity_modulation",
@@ -122,7 +120,9 @@ def apply_iq_imbalance(
     require_complex(x, xp, "apply_iq_imbalance()")
     if skew != 0.0:
         assert sampling_rate is not None
-        x = _delay_quadrature(x, xp, skew * sampling_rate)
+        # The Q branch late by the skew: I + j Q(t - skew).
+        q = _fractional_delay(x.imag, skew * sampling_rate)
+        x = (x.real + 1j * q).astype(x.dtype, copy=False)
 
     g = db_to_linear(amplitude_imbalance_db, power=False)
     phi = math.radians(phase_imbalance_deg)
@@ -137,23 +137,6 @@ def apply_iq_imbalance(
         result = result.astype(x.dtype)
 
     return inp.wrap(result)
-
-
-def _delay_quadrature(x: ArrayType, xp: ModuleType, delay: float) -> ArrayType:
-    """``I + j·Q(n - delay)``: the Q branch delayed by ``delay`` samples
-    through a linear phase on its real spectrum, in the precision of ``x``
-    (the phase in float64)."""
-    return (x.real + 1j * _delay_real(x.imag, xp, delay)).astype(x.dtype, copy=False)
-
-
-def _delay_real(x: ArrayType, xp: ModuleType, delay: float) -> ArrayType:
-    """Real ``x(n - delay)`` along the last axis, ``delay`` in samples,
-    through a linear phase on its spectrum (circular), in the precision of
-    ``x`` (the phase in float64)."""
-    n = x.shape[-1]
-    spec = _fft.rfft(x, axis=-1)
-    freqs = xp.fft.rfftfreq(n, d=1.0)
-    return _fft.irfft(_derotate(spec, 2.0 * math.pi * delay * freqs), n=n, axis=-1)
 
 
 def apply_intensity_modulation(

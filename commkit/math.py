@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 lazy import cupy as cp
 
+from . import _fft
 from .backend import ArrayType, dispatch
 from .logger import logger
 
@@ -541,6 +542,23 @@ def _cupy_derotate() -> Any:
         """,
         "commkit_phase_rotate",
     )
+
+
+def _fractional_delay(x: ArrayType, delay: Any) -> ArrayType:
+    """``x(n - delay)`` along the last axis by a linear phase on its spectrum.
+
+    Circular (one period), ``delay`` in samples, any real value, broadcasting
+    against ``x`` without its last axis (a scalar, or ``(C, 1)`` per
+    channel).  Real ``x`` stays real through the half spectrum; the phase is
+    float64 and the data keeps the FFT's precision of ``x``.
+    """
+    x, xp, _ = dispatch(x)
+    n = x.shape[-1]
+    if x.dtype.kind == "c":
+        phase = 2.0 * np.pi * xp.fft.fftfreq(n, d=1.0) * delay
+        return _fft.ifft(_derotate(_fft.fft(x, axis=-1), phase), axis=-1)
+    phase = 2.0 * np.pi * xp.fft.rfftfreq(n, d=1.0) * delay
+    return _fft.irfft(_derotate(_fft.rfft(x, axis=-1), phase), n=n, axis=-1)
 
 
 def _derotate(x: ArrayType, phase: Any) -> ArrayType:

@@ -204,6 +204,25 @@ class TestPeriodicResampling:
         assert out.dtype == xp.complex64
         np.testing.assert_allclose(to_numpy(out), expected, atol=1e-4)
 
+    @pytest.mark.parametrize("n", [16, 17])
+    def test_real_record_and_nyquist_tone(self, xp: Any, n: int) -> None:
+        """A real record is interpolated exactly, a tone at the Nyquist
+        frequency of an even record included (its bin splits between
+        ``±fs/2``), and a complex record inside the band returns to the
+        input's rate exactly: the Kramers-Kronig receiver's round trip."""
+        k = np.arange(n)
+        nyquist = n % 2 == 0
+        real = 2.0 + np.cos(np.pi * k) * nyquist + np.sin(2 * np.pi * 3 * k / n)
+        t = np.arange(4 * n) / 4
+        expected = 2.0 + np.cos(np.pi * t) * nyquist + np.sin(2 * np.pi * 3 * t / n)
+        dense = multirate.upsample(xp.asarray(real), factor=4, periodic=True)
+        np.testing.assert_allclose(to_numpy(dense), expected, atol=1e-12)
+        field = xp.asarray(2.0 + np.exp(2j * np.pi * 3 * t / n))
+        back = multirate.resample(field, up=1, down=4, periodic=True)
+        np.testing.assert_allclose(
+            to_numpy(back), 2.0 + np.exp(2j * np.pi * 3 * k / n), atol=1e-12
+        )
+
     def test_upsample_matches_resample(self, xp: Any) -> None:
         x = xp.asarray(_tones(64, [3, -9], [0.0, 0.5]).reshape(1, -1).repeat(2, 0))
         up = multirate.upsample(x, factor=3, periodic=True)

@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from .._array import as_2d
+from .._array import as_2d, to_report_scalar
 from ..backend import ArrayType, dispatch, to_device
 from ..core._signal_input import SignalInput
 from ..core.signal import Signal
@@ -91,11 +91,11 @@ def _report(
     value: np.ndarray, was_1d: bool, label: str, fmt: str
 ) -> float | np.ndarray:
     """A float for 1-D input, else the ``(C,)`` array, logged at INFO."""
-    if not was_1d:
-        _log_per_channel(label, fmt, value)
-        return value
-    out = float(value[0])
-    logger.info("%s: %s", label, fmt % out)
+    out = to_report_scalar(value, was_1d=was_1d)
+    if isinstance(out, float):
+        logger.info("%s: %s", label, fmt % out)
+    else:
+        _log_per_channel(label, fmt, out)
     return out
 
 

@@ -29,7 +29,7 @@ from ..core._signal_input import (
 )
 from ..filtering.pulses import Pulse
 from ..logger import logger
-from ..math import _derotate, _next_pow2
+from ..math import _fractional_delay, _next_pow2
 
 __all__ = [
     "TimingEstimate",
@@ -382,26 +382,10 @@ def apply_delay(samples: S, *, delay: float | ArrayType) -> S:
     if N == 0:
         return inp.wrap(restore_1d(was_1d, x.copy()))
 
-    if not xp.iscomplexobj(x):
-        # Real input: half-spectrum rfft/irfft keeps the output real with half
-        # the FFT work and spectrum memory.
-        spec = _fft.rfft(x, axis=-1)
-        freqs = xp.fft.rfftfreq(N, d=1.0)
-        spec_delayed = _derotate(
-            spec, 2.0 * np.pi * freqs[None, :] * delay_arr[:, None]
-        )
-        result = _fft.irfft(spec_delayed, n=N, axis=-1)
-        if x.dtype.kind == "f" and result.dtype != x.dtype:
-            result = result.astype(x.dtype)
-    else:
-        spec = _fft.fft(x, axis=-1)
-        freqs = xp.fft.fftfreq(N, d=1.0)
-        spec_delayed = _derotate(
-            spec, 2.0 * np.pi * freqs[None, :] * delay_arr[:, None]
-        )
-        result = _fft.ifft(spec_delayed, axis=-1)
-        if result.dtype != x.dtype:
-            result = result.astype(x.dtype)
+    # Real input stays real (half spectrum); integer input comes out float64.
+    result = _fractional_delay(x, delay_arr[:, None])
+    if x.dtype.kind in "fc" and result.dtype != x.dtype:
+        result = result.astype(x.dtype)
 
     return inp.wrap(restore_1d(was_1d, result))
 

@@ -8,13 +8,13 @@ signal-signal beat interference (:class:`SSBICancellation`).
 """
 
 from dataclasses import dataclass
-from typing import Any
 
 from .. import _fft
 from .._array import as_2d, require_int, restore_1d
-from ..backend import ArrayType, dispatch
+from ..backend import dispatch
 from ..core._signal_input import S, SignalInput
 from ..logger import logger
+from ..multirate import _resample_periodic
 
 __all__ = ["KramersKronig", "SSBICancellation", "correct_square_law"]
 
@@ -144,7 +144,7 @@ def correct_square_law(
             f"{name}: sideband must be 'upper' or 'lower', got {sideband!r}."
         )
     inp = SignalInput(samples, name)
-    x, xp, _ = dispatch(inp.samples)
+    x, xp, sp = dispatch(inp.samples)
     if x.dtype.kind == "c":
         raise TypeError(f"{name}: needs the real intensity, got complex samples.")
     if x.dtype.kind != "f":
@@ -157,14 +157,17 @@ def correct_square_law(
     # conjugate, so it takes the conjugate Hilbert pair.
     sign = 1.0 if sideband == "upper" else -1.0
     if isinstance(how, KramersKronig):
-        n, up = x.shape[-1], how.upsampling
-        dense = _interpolate(x, up) if up > 1 else x
+        up = how.upsampling
+        # The intensity is band-limited but its logarithm is not: Fourier
+        # interpolation (circular, one period) before the log keeps its
+        # spectrum from aliasing, and the field returns to the input's band.
+        dense = _resample_periodic(x, up, 1, sp, name) if up > 1 else x
         floor = 1e-12 * mean
         log_amplitude = 0.5 * xp.log(xp.maximum(dense, floor))
         phase = sign * _fft.analytic_signal(log_amplitude).imag
         field = xp.exp(log_amplitude + 1j * phase)
         if up > 1:
-            field = _decimate(field, n, up, xp)
+            field = _resample_periodic(field, 1, up, sp, name)
         out = field - xp.mean(field, axis=-1, keepdims=True)
     else:
         out = xp.zeros(x.shape, dtype=xp.result_type(x.dtype, xp.complex64))
@@ -179,24 +182,3 @@ def correct_square_law(
         "Square-law correction (%s, %s sideband).", type(how).__name__, sideband
     )
     return inp.wrap(restore_1d(was_1d, out))
-
-
-def _interpolate(x: ArrayType, up: int) -> ArrayType:
-    """Real ``x`` at ``up`` times its rate by Fourier interpolation (circular)."""
-    n = x.shape[-1]
-    spectrum = _fft.rfft(x, axis=-1)
-    if n % 2 == 0:  # the Nyquist bin splits between +fs/2 and -fs/2
-        spectrum[..., -1] *= 0.5
-    return _fft.irfft(spectrum, n=n * up, axis=-1) * up
-
-
-def _decimate(field: ArrayType, n: int, up: int, xp: Any) -> ArrayType:
-    """Complex ``field`` back to ``n`` samples, keeping the bins of the
-    input's band (the inverse of :func:`_interpolate`)."""
-    spectrum = _fft.fft(field, axis=-1)
-    positive, negative = n - n // 2, n // 2
-    kept = xp.concatenate(
-        [spectrum[..., :positive], spectrum[..., spectrum.shape[-1] - negative :]],
-        axis=-1,
-    )
-    return _fft.ifft(kept, axis=-1) / up

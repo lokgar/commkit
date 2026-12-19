@@ -71,30 +71,6 @@ class TestKramersKronig:
         assert _error_db(correct_square_law(intensity, method), s) > 0
 
 
-class TestInterpolation:
-    @pytest.mark.parametrize("n", [16, 17])
-    def test_fourier_interpolation_is_exact(self, xp, xpt, n):
-        """The intensity's interpolation before the logarithm reproduces a
-        band-limited periodic record between its samples, a tone at the
-        Nyquist frequency of an even record included (its bin splits
-        between ``±fs/2``), and the return to the input's rate inverts it
-        for a field without a Nyquist component (the KK field lies inside
-        the band)."""
-        from commkit.equalization.square_law import _decimate, _interpolate
-
-        k = np.arange(n)
-        tone = 2.0 + np.cos(np.pi * k) * (n % 2 == 0) + np.sin(2 * np.pi * 3 * k / n)
-        dense = _interpolate(xp.asarray(tone), 4)
-        t = np.arange(4 * n) / 4
-        expected = (2.0 + np.cos(np.pi * t) * (n % 2 == 0)
-                    + np.sin(2 * np.pi * 3 * t / n))  # fmt: skip
-        xpt.assert_allclose(dense, xp.asarray(expected), atol=1e-12)
-        inside = 2.0 + np.exp(2j * np.pi * 3 * k / n)
-        dense_field = xp.asarray(2.0 + np.exp(2j * np.pi * 3 * t / n))
-        xpt.assert_allclose(_decimate(dense_field, n, 4, xp), xp.asarray(inside),
-                            atol=1e-12)  # fmt: skip
-
-
 class TestSSBICancellation:
     def test_converges_where_the_carrier_dominates(self, xp):
         """16 dB carrier, 4 times the band.  The linear receiver
