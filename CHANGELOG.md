@@ -4,6 +4,8 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+## [3.16.2] - 2026-12-19
+
 ### Fixed
 
 - **`apply_photodetection` and `apply_balanced_photodetection` promote integer inputs to `float64`** instead of truncating the noisy photocurrent back to integer dtype, and validate `port_b`'s `sampling_rate` against `port_a`'s when `port_b` is a `Signal`. `apply_balanced_photodetection` uses `math.db_to_linear` for `cmrr_db`.
@@ -1035,7 +1037,8 @@ See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.1.0) 
 
 First release. See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.0.0).
 
-[Unreleased]: https://github.com/lokgar/commkit/compare/v3.16.1...HEAD
+[Unreleased]: https://github.com/lokgar/commkit/compare/v3.16.2...HEAD
+[3.16.2]: https://github.com/lokgar/commkit/compare/v3.16.1...v3.16.2
 [3.16.1]: https://github.com/lokgar/commkit/compare/v3.16.0...v3.16.1
 [3.16.0]: https://github.com/lokgar/commkit/compare/v3.15.0...v3.16.0
 [3.15.0]: https://github.com/lokgar/commkit/compare/v3.14.1...v3.15.0
