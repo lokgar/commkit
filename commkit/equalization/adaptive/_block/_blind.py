@@ -1,7 +1,7 @@
 """Blind frequency-domain block equalizers (private): ``block_cma`` and ``block_rde``.
 
-The frequency-domain block versions of ``cma`` and ``rde`` and the FDAF loop
-behind them, :func:`_block_fdaf_blind`; re-exported by
+The frequency-domain block versions of ``cma`` and ``rde`` and their
+shared overlap-save FDAF loop; re-exported by
 :mod:`commkit.equalization`.
 """
 
@@ -33,6 +33,7 @@ from ..result import (
 from ._engine import (
     _Block,
     _block_loop,
+    _block_result,
     _block_state,
     _fdaf_forward,
     _fdaf_gradient_update,
@@ -133,41 +134,57 @@ class _BlockBlindRun:
         self.snap.append(to_device(self.run.h, "cpu").copy())
 
 
-def _block_fdaf_blind(
+# -----------------------------------------------------------------------------
+# BLOCK BLIND EQUALIZERS (Signal-aware)
+# -----------------------------------------------------------------------------
+
+
+def _block_blind(
     kind: str,
-    samples: Any,
+    samples: ArrayType | Signal,
     *,
     num_taps: int,
-    sps: int,
+    sps: int | None,
     step_size: float | None,
-    base_step: float,
     block_size: int,
-    r2: float,
-    radii_np: np.ndarray | None,
-    initial_taps: Any,
-    state: Any,
+    constellation: Any,
+    initial_taps: ArrayType | None,
+    pilots: EqualizerPilots | None,
     pad_mode: str,
-    pilot_ref: Any,
-    pilot_mask: np.ndarray | None,
-    pilot_gain_db: float,
-    pilots_only: bool,
+    state: EqualizerState | None,
     cuda_graph: bool,
-    name: str,
 ) -> EqualizerResult:
-    """Shared overlap-save FDAF engine for ``block_cma``/``block_rde``.
-
-    Blind, phase-directed adaptation with no CPR - the per-block error is the
-    Godard (``kind='cma'``) or nearest-ring (``kind='rde'``) gradient, with
-    pilot positions overridden by the LMS residual.  ``r2`` is the Godard radius
-    (CMA) and ``radii_np`` the unique ring radii (RDE), decided by their
-    squared midpoints (``_rde_rings``).  ``step_size=None`` is the default
-    of both, ``min(base_step, 0.5 / block_size) / sps``, with ``base_step``
-    the per-symbol default of :func:`cma` or :func:`rde`.
-    """
+    """The body of :func:`block_cma` and :func:`block_rde` (``kind``)."""
+    name = f"block_{kind}()"
+    inp = SignalInput(samples, name)
+    x = inp.samples
+    sps = inp.integer_sps(sps)
+    constellation = inp.constellation(constellation)
+    pilot_ref, pilot_mask, pilot_gain_db, pilots_only = _check_pilots(
+        inp.samples, sps, pilots, name, state
+    )
+    if kind == "cma":
+        r2, radii_np = _godard_radius(constellation), None
+        if pilots_only:
+            base_step = 1e-3
+        else:
+            kurtosis, gaussian, step_scale = _cma_profile(constellation)
+            _check_cma_kurtosis(kurtosis, gaussian, name)
+            base_step = 1e-3 * step_scale
+    else:
+        r2, radii_np = 1.0, _rde_ring_radii(constellation)
+        base_step = 1e-3
+    label = f"Block-{kind.upper()}"
+    if pilot_ref is not None:
+        label += "(PA)"
+    # Blind, phase-directed adaptation with no CPR: the per-block error is
+    # the Godard (CMA) or nearest-ring (RDE) gradient, with pilot positions
+    # overridden by the LMS residual. r2 is the Godard radius and radii_np
+    # the unique ring radii, decided by their squared midpoints (_rde_rings).
     use_pilots = pilot_ref is not None and pilot_mask is not None
     equalizer = f"block_{kind}"
     run = _prepare_block(
-        samples,
+        x,
         equalizer=equalizer,
         sps=sps,
         num_taps=num_taps,
@@ -175,7 +192,7 @@ def _block_fdaf_blind(
         initial_taps=initial_taps,
         state=state,
         pad_mode=pad_mode,
-        name=name,
+        name=label,
         cpu_hint=f"{kind}()",
         pilot_mask=pilot_mask if use_pilots else None,
         pilot_gain_db=pilot_gain_db,
@@ -188,7 +205,7 @@ def _block_fdaf_blind(
     logger.info(
         "%s: C=%s, num_taps=%s, sps=%s, block_size=%s, fftsize=%s, mu=%s, "
         "n_sym=%s, pilot_aided=%s, pilots_only=%s",
-        name,
+        label,
         C,
         run.num_taps,
         sps,
@@ -236,7 +253,7 @@ def _block_fdaf_blind(
             and xp is not np
             and n_sym // run.block_size >= 2  # >= 1 warmup + 1 captured block
         ),
-        name=name,
+        name=label,
         at_resume=loop.at_resume,
         prepare=loop.prepare if use_pilots else None,
     )
@@ -245,90 +262,16 @@ def _block_fdaf_blind(
     h = run.h
     if not bool(xp.isfinite(h).all()):
         raise RuntimeError(
-            f"{name} diverged (step_size={mu}, block_size={block_size}). "
+            f"{label} diverged (step_size={mu}, block_size={block_size}). "
             f"step_size is on the same scale as {kind}(); because the weights are "
             f"frozen across the block the stability ceiling is ~{block_size}x lower. "
             f"Reduce step_size (e.g. {mu / 2:.2e}, then keep halving)."
         )
-    if run.was_1d:
-        y_out, e_out, W_out = y_all[0], e_all[0], h[0, 0]
-    else:
-        y_out, e_out, W_out = y_all, e_all, h
-    result = EqualizerResult(
-        y_hat=y_out,
-        weights=W_out,
-        error=e_out,
-        weights_history=None,
-        num_train_symbols=0,
-        input_norm_factor=run.eq_norm,
-        state=_block_state(
-            run, equalizer=equalizer, cpr=None, weights=loop.snap[0], carrier=None
-        ),
+    state_out = _block_state(
+        run, equalizer=equalizer, cpr=None, weights=loop.snap[0], carrier=None
     )
-    return _log_equalizer_exit(result, name=name)
-
-
-# -----------------------------------------------------------------------------
-# BLOCK BLIND EQUALIZERS (Signal-aware)
-# -----------------------------------------------------------------------------
-
-
-def _block_blind(
-    kind: str,
-    samples: ArrayType | Signal,
-    *,
-    num_taps: int,
-    sps: int | None,
-    step_size: float | None,
-    block_size: int,
-    constellation: Any,
-    initial_taps: ArrayType | None,
-    pilots: EqualizerPilots | None,
-    pad_mode: str,
-    state: EqualizerState | None,
-    cuda_graph: bool,
-) -> EqualizerResult:
-    """The body of :func:`block_cma` and :func:`block_rde` (``kind``)."""
-    name = f"block_{kind}()"
-    inp = SignalInput(samples, name)
-    x = inp.samples
-    sps = inp.integer_sps(sps)
-    constellation = inp.constellation(constellation)
-    pilot_ref, pilot_mask, pilot_gain_db, pilots_only = _check_pilots(
-        inp.samples, sps, pilots, name, state
-    )
-    if kind == "cma":
-        r2, radii_np = _godard_radius(constellation), None
-        if pilots_only:
-            base_step = 1e-3
-        else:
-            kurtosis, gaussian, step_scale = _cma_profile(constellation)
-            _check_cma_kurtosis(kurtosis, gaussian, name)
-            base_step = 1e-3 * step_scale
-    else:
-        r2, radii_np = 1.0, _rde_ring_radii(constellation)
-        base_step = 1e-3
-    label = f"Block-{kind.upper()}"
-    result = _block_fdaf_blind(
-        kind,
-        x,
-        num_taps=num_taps,
-        sps=sps,
-        step_size=step_size,
-        base_step=base_step,
-        block_size=block_size,
-        r2=r2,
-        radii_np=radii_np,
-        initial_taps=initial_taps,
-        state=state,
-        pad_mode=pad_mode,
-        pilot_ref=pilot_ref,
-        pilot_mask=pilot_mask,
-        pilot_gain_db=pilot_gain_db,
-        pilots_only=pilots_only,
-        cuda_graph=cuda_graph,
-        name=label if pilot_ref is None else f"{label}(PA)",
-    )
+    result = _block_result(run, y_all, e_all, state_out)
+    result = _log_equalizer_exit(result, name=label)
     return _attach_equalized_signal(result, inp.signal, state)
 
 

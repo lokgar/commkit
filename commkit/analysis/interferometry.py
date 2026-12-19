@@ -134,57 +134,50 @@ def _analytic_beat(
                 "combine_polarizations=True needs the polarization channels as "
                 f"a (C, N) record with C >= 2, got {z2.shape[0]} channel(s)."
             )
-        return _combine_polarizations(z2, sampling_rate, xp), True, xp
-    return z2, was_1d, xp
-
-
-def _combine_polarizations(z2: ArrayType, sampling_rate: float, xp: Any) -> ArrayType:
-    """Maximum-ratio combination of the polarization channels of one beat.
-
-    ``(C, N)`` complex in, ``(1, N)`` out: block coherency matrices, their
-    dominant eigenvectors (the Jones vector up to a phase), parallel
-    transport of that phase, linear interpolation to the sample rate and
-    ``y = vᴴz``.  See the module docstring.  The per-block vectors are small
-    and may be double; the sample-rate weights and output stay in the beat's
-    precision.
-    """
-    c, n = z2.shape
-    block = min(max(256, int(round(1e-6 * sampling_rate))), n)
-    g = max(n // block, 1)
-    zb = z2[:, : g * block].reshape(c, g, block)
-    coherency = xp.einsum("pgk,qgk->gpq", zb, xp.conj(zb))  # (G, C, C)
-    # Average a few neighboring blocks: noise in R averages down while the
-    # SOP is still tracked block by block.
-    kernel = 5 if g >= 5 else 1
-    if kernel > 1:
-        pad = xp.concatenate(
-            [coherency[:1].repeat(2, 0), coherency, coherency[-1:].repeat(2, 0)], 0
+        # Maximum-ratio combination of the polarization channels, (C, N) to
+        # (1, N): block coherency matrices, their dominant eigenvectors (the Jones
+        # vector up to a phase), parallel transport of that phase, linear
+        # interpolation to the sample rate and y = vᴴz (see the module docstring).
+        # The per-block vectors are small and may be double; the sample-rate
+        # weights and output stay in the beat's precision.
+        c, n = z2.shape
+        block = min(max(256, int(round(1e-6 * sampling_rate))), n)
+        g = max(n // block, 1)
+        zb = z2[:, : g * block].reshape(c, g, block)
+        coherency = xp.einsum("pgk,qgk->gpq", zb, xp.conj(zb))  # (G, C, C)
+        # Average a few neighboring blocks: noise in R averages down while the
+        # SOP is still tracked block by block.
+        kernel = 5 if g >= 5 else 1
+        if kernel > 1:
+            pad = xp.concatenate(
+                [coherency[:1].repeat(2, 0), coherency, coherency[-1:].repeat(2, 0)], 0
+            )
+            coherency = sum(pad[i : i + g] for i in range(kernel)) / kernel
+        _, vecs = xp.linalg.eigh(coherency)
+        v = vecs[:, :, -1]  # (G, C): dominant eigenvector per block
+        # Parallel transport: rotate each block's vector into phase with the
+        # previous one, so the weights (and the combined phase) stay continuous.
+        step = xp.angle(xp.sum(xp.conj(v[:-1]) * v[1:], axis=-1))
+        turn = xp.concatenate(
+            [xp.zeros(1, dtype=xp.float64), xp.cumsum(step, dtype=xp.float64)]
         )
-        coherency = sum(pad[i : i + g] for i in range(kernel)) / kernel
-    _, vecs = xp.linalg.eigh(coherency)
-    v = vecs[:, :, -1]  # (G, C): dominant eigenvector per block
-    # Parallel transport: rotate each block's vector into phase with the
-    # previous one, so the weights (and the combined phase) stay continuous.
-    step = xp.angle(xp.sum(xp.conj(v[:-1]) * v[1:], axis=-1))
-    turn = xp.concatenate(
-        [xp.zeros(1, dtype=xp.float64), xp.cumsum(step, dtype=xp.float64)]
-    )
-    v = v * xp.exp(-1j * turn)[:, None]
+        v = v * xp.exp(-1j * turn)[:, None]
 
-    # Linear interpolation between the block centers (k + 1/2)·block, held
-    # constant beyond the first and last, as np.interp.  Sample t sits at
-    # (2t - block) / (2·block) block centers: its index and remainder are
-    # integers, so the fraction is exact in the beat's precision.
-    v = v.astype(z2.dtype, copy=False)
-    if g == 1:
-        w = xp.broadcast_to(v[0][:, None], (c, n))
-    else:
-        num = 2 * xp.arange(n, dtype=xp.int64) - block
-        i0 = xp.clip(num // (2 * block), 0, g - 2)
-        rem = xp.clip(num - i0 * (2 * block), 0, 2 * block)
-        frac = rem.astype(z2.real.dtype) / (2 * block)
-        w = v[i0].T * (1 - frac) + v[i0 + 1].T * frac  # (C, N)
-    return xp.sum(xp.conj(w) * z2, axis=0)[None, :]
+        # Linear interpolation between the block centers (k + 1/2)·block, held
+        # constant beyond the first and last, as np.interp.  Sample t sits at
+        # (2t - block) / (2·block) block centers: its index and remainder are
+        # integers, so the fraction is exact in the beat's precision.
+        v = v.astype(z2.dtype, copy=False)
+        if g == 1:
+            w = xp.broadcast_to(v[0][:, None], (c, n))
+        else:
+            num = 2 * xp.arange(n, dtype=xp.int64) - block
+            i0 = xp.clip(num // (2 * block), 0, g - 2)
+            rem = xp.clip(num - i0 * (2 * block), 0, 2 * block)
+            frac = rem.astype(z2.real.dtype) / (2 * block)
+            w = v[i0].T * (1 - frac) + v[i0 + 1].T * frac  # (C, N)
+        return xp.sum(xp.conj(w) * z2, axis=0)[None, :], True, xp
+    return z2, was_1d, xp
 
 
 def dsh_beat(

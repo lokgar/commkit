@@ -286,8 +286,24 @@ class SingleCarrierFrame:
                     "SingleCarrierFrame(): give the payload length, "
                     "payload_num_symbols= or (with a payload_code) payload_blocks=."
                 )
-            num_symbols = self._blocks_num_symbols(per_period)
-            object.__setattr__(self, "payload_num_symbols", num_symbols)
+            # payload_blocks codewords fill payload_num_symbols, which must be
+            # whole symbols and whole pilot periods.
+            assert self.payload_code is not None and self.payload_blocks is not None
+            m = self.payload_constellation.bits_per_symbol
+            n = self.payload_code.n
+            blocks = self.payload_blocks
+            bits = blocks * n
+            if bits % (m * per_period):
+                unit = m * per_period  # bits of the shortest valid payload
+                step = unit // math.gcd(n, unit)
+                low = blocks // step * step
+                valid = f"{low} or {low + step}" if low else f"{step}"
+                raise ValueError(
+                    f"payload_blocks={blocks} codewords of {n} bits do not fill whole "
+                    f"payload symbols{' and pilot periods' if per_period > 1 else ''}; "
+                    f"use payload_blocks={valid}, or payload_num_symbols= with payload_pad=True."
+                )
+            object.__setattr__(self, "payload_num_symbols", int(bits // m))
         assert self.payload_num_symbols is not None
 
         if self.payload_num_symbols % per_period:
@@ -298,59 +314,33 @@ class SingleCarrierFrame:
                 f"({per_period} payload symbols each); use {valid}."
             )
         if self.payload_code is not None:
-            self._check_codewords(per_period)
-
-    def _blocks_num_symbols(self, per_period: int) -> int:
-        """``payload_num_symbols`` of ``payload_blocks`` codewords: the symbols they fill,
-        which must be whole symbols and whole pilot periods."""
-        assert self.payload_code is not None and self.payload_blocks is not None
-        m = self.payload_constellation.bits_per_symbol
-        n = self.payload_code.n
-        blocks = self.payload_blocks
-        bits = blocks * n
-        num_symbols = bits // m
-        if bits % (m * per_period):
-            unit = m * per_period  # bits of the shortest valid payload
-            step = unit // math.gcd(n, unit)
-            low = blocks // step * step
-            valid = f"{low} or {low + step}" if low else f"{step}"
-            raise ValueError(
-                f"payload_blocks={blocks} codewords of {n} bits do not fill whole "
-                f"payload symbols{' and pilot periods' if per_period > 1 else ''}; "
-                f"use payload_blocks={valid}, or payload_num_symbols= with payload_pad=True."
-            )
-        return int(num_symbols)
-
-    def _check_codewords(self, per_period: int) -> None:
-        """Whole codewords in ``payload_num_symbols``, or filler with ``payload_pad``."""
-        assert self.payload_code is not None and self.payload_num_symbols is not None
-        m = self.payload_constellation.bits_per_symbol
-        n = self.payload_code.n
-        bits = self.payload_num_symbols * m
-        if bits < n:
-            raise ValueError(
-                f"payload_num_symbols={self.payload_num_symbols} carries {bits} bits, fewer than "
-                f"one codeword of payload_code.n={n}."
-            )
-        if self.payload_blocks is not None:
-            if self.payload_blocks * n != bits:
+            # Whole codewords in payload_num_symbols, or filler with payload_pad.
+            m = self.payload_constellation.bits_per_symbol
+            n = self.payload_code.n
+            bits = self.payload_num_symbols * m
+            if bits < n:
                 raise ValueError(
-                    f"payload_num_symbols={self.payload_num_symbols} and payload_blocks="
-                    f"{self.payload_blocks} disagree ({bits} bits against "
-                    f"{self.payload_blocks * n}); give one of them."
+                    f"payload_num_symbols={self.payload_num_symbols} carries {bits} bits, fewer than "
+                    f"one codeword of payload_code.n={n}."
                 )
-            return
-        if bits % n and not self.payload_pad:
-            # Whole codewords, and whole pilot periods.
-            step = math.lcm(n // math.gcd(n, m), per_period)
-            low = self.payload_num_symbols // step * step
-            valid = f"{low} or {low + step}" if low else f"{step}"
-            raise ValueError(
-                f"payload_num_symbols={self.payload_num_symbols} carries {bits} bits, not a "
-                f"multiple of payload_code.n={n}; use payload_num_symbols={valid}, "
-                "payload_blocks= to size the payload in codewords, or "
-                "payload_pad=True to fill the rest with random bits."
-            )
+            if self.payload_blocks is not None:
+                if self.payload_blocks * n != bits:
+                    raise ValueError(
+                        f"payload_num_symbols={self.payload_num_symbols} and payload_blocks="
+                        f"{self.payload_blocks} disagree ({bits} bits against "
+                        f"{self.payload_blocks * n}); give one of them."
+                    )
+            elif bits % n and not self.payload_pad:
+                # Whole codewords, and whole pilot periods.
+                step = math.lcm(n // math.gcd(n, m), per_period)
+                low = self.payload_num_symbols // step * step
+                valid = f"{low} or {low + step}" if low else f"{step}"
+                raise ValueError(
+                    f"payload_num_symbols={self.payload_num_symbols} carries {bits} bits, not a "
+                    f"multiple of payload_code.n={n}; use payload_num_symbols={valid}, "
+                    "payload_blocks= to size the payload in codewords, or "
+                    "payload_pad=True to fill the rest with random bits."
+                )
 
     # -------------------------------------------------------------------------
     # Mask Generation and Internal Data Preparation Methods

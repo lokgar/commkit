@@ -38,78 +38,6 @@ __all__ = [
 # Interpolate-and-apply core of correct_polarization().
 
 
-def _apply_interpolated_matrix(
-    samples: ArrayType,
-    matrix_grid: ArrayType,
-    grid_positions: ArrayType,
-) -> ArrayType:
-    r"""Apply a time-varying matrix ``M(n)`` to ``samples``, interpolated from a grid.
-
-    Output sample ``n`` is ``M(n) · samples[:, n]``, where ``M(n)`` is the exact
-    linear blend ``M[g] + (M[g+1]-M[g])·t`` inside grid cell ``g`` (``t`` ramps
-    from 0 to 1 across the cell).
-
-    Within each uniform cell the product reduces to two batched ``(K, C)``
-    matrix products, ``M[g]·X`` and ``dM·(X·t)``, instead of building a per-sample
-    ``(L, K, C)`` matrix and an einsum mat-vec, so the cost is a handful of batched
-    kernels rather than an ``O(N)`` Python/launch-bound loop.  The data path
-    runs in the samples' precision (complex64 for single-precision input): the
-    matrices, typically from a double-precision inverse or SVD, are cast to it.
-
-    Parameters
-    ----------
-    samples : array_like
-        Input channels, ``(C, N)``.
-    matrix_grid : array_like
-        ``(G, K, C)`` matrices at the grid points, ``G >= 2``, mapping the
-        ``C`` inputs to ``K`` outputs.
-    grid_positions : array_like
-        ``(G,)`` sample indices at which ``matrix_grid`` was evaluated; the
-        interior must be uniformly spaced (the last point may be pinned to
-        ``N - 1``).
-
-    Returns
-    -------
-    ndarray
-        ``M(n) · samples[:, n]``, ``(K, N)``, same dtype and device as
-        ``samples``.
-    """
-    samples, xp, _ = dispatch(samples)
-    C, N = samples.shape
-    cdtype = xp.result_type(samples.dtype, xp.complex64)
-    rdtype = xp.empty(0, dtype=cdtype).real.dtype
-    M = xp.asarray(matrix_grid).astype(cdtype, copy=False)  # (G, K, C)
-    gp = xp.asarray(grid_positions, dtype=xp.float64)  # (G,)
-    G, K = int(M.shape[0]), int(M.shape[1])
-    xc = samples.astype(cdtype, copy=False)
-    step = int(round(float(gp[1] - gp[0]))) if G > 1 else N
-    out = xp.empty((K, N), dtype=cdtype)
-
-    nblk = (N - 1) // step if step > 0 else 0  # full uniform cells over [0, nblk·step)
-    bulk = nblk * step
-    if nblk > 0:
-        Xb = xc[:, :bulk].reshape(C, nblk, step).transpose(1, 0, 2)  # (nblk, C, step)
-        M0 = M[:nblk]  # (nblk, K, C)
-        dM = M[1 : nblk + 1] - M0
-        t = (xp.arange(step, dtype=rdtype) / step).astype(cdtype)
-        # Diagonal scaling on the sample axis commutes through the left matmul
-        # (dM @ (Xb·diag(t)) == (dM @ Xb)·diag(t)), so stacking [M0; dM] turns the
-        # two batched GEMMs into one and moves the ramp multiply from the
-        # input-sized (nblk, C, step) to the output-sized (nblk, K, step) array.
-        Y = xp.concatenate([M0, dM], axis=1) @ Xb  # (nblk, 2K, step)
-        y = Y[:, K:, :]
-        y *= t[None, None, :]
-        y += Y[:, :K, :]
-        out[:, :bulk] = y.transpose(1, 0, 2).reshape(K, bulk)
-    if bulk < N:  # tail (< step; spans the pinned last cell) - per-sample blend
-        nn = xp.arange(bulk, N, dtype=xp.float64)
-        lo = xp.clip(xp.searchsorted(gp, nn, side="right") - 1, 0, G - 2)
-        frac = ((nn - gp[lo]) / (gp[lo + 1] - gp[lo])).astype(cdtype)
-        M_full = M[lo] + (M[lo + 1] - M[lo]) * frac[:, None, None]  # (L, K, C)
-        out[:, bulk:] = xp.einsum("lkc,cl->kl", M_full, xc[:, bulk:])
-    return out.astype(samples.dtype, copy=False)
-
-
 # -----------------------------------------------------------------------------
 # TONE-BASED POLARIZATION DEMULTIPLEXING (Signal-aware)
 # -----------------------------------------------------------------------------
@@ -217,43 +145,6 @@ def _tone_phasor_matrix(xw: ArrayType, freqs: Any, sampling_rate: float) -> Arra
     return T / N
 
 
-def _refine_tone_frequencies(
-    xw: ArrayType,
-    freqs: Any,
-    sampling_rate: float,
-    search_band: float,
-) -> list[float]:
-    """Refine each tone frequency from total cross-channel power.
-
-    Two stages replace one ``SpectralPeak`` estimate per tone:
-
-    1. Coarse: one batched FFT across all receive channels in the working
-       precision and a three-bin log-parabolic fit on the combined RSS spectrum
-       (avoids Dirichlet nulls if any single channel has zero power or a 1-bin
-       offset at the nominal tone frequency).
-    2. Fine: phase slope between two half-records combined across channels by
-       matched-ratio coherent inner product ``Σ_c Z_b · conj(Z_a)``.
-    """
-
-    xw, xp, _ = dispatch(xw)
-    N = int(xw.shape[-1])
-    K = len(list(freqs))
-    X = _fft.fft(xw, axis=-1)
-    rss = xp.sqrt(xp.sum(xp.abs(X) ** 2, axis=0, keepdims=True))
-    f_coarse = refine_tones(rss, sampling_rate, freqs, search_band, rows=[0] * K)
-
-    # Two-segment phase slope, combined coherently across channels.
-    N2 = N // 2
-    Za = _tone_phasor_matrix(xw[:, :N2], f_coarse, sampling_rate)  # (C, K)
-    Zb = _tone_phasor_matrix(xw[:, N2:], f_coarse, sampling_rate)  # (C, K)
-    turns = f_coarse * N2 / sampling_rate
-    corr = xp.asarray(np.exp(-2j * np.pi * (turns - np.round(turns))))  # (K,)
-    dphi = to_device(xp.angle(xp.sum(Zb * xp.conj(Za), axis=0) * corr), "cpu")
-    dc = N2 + 0.5 * (N % 2)  # exact centroid spacing of the two segments
-    delta_f = dphi * sampling_rate / (2.0 * np.pi * dc)
-    return [float(f) for f in f_coarse + delta_f]
-
-
 def _jones_at_grid_points(
     xw: ArrayType,
     h: np.ndarray,
@@ -356,38 +247,6 @@ def _jones_at_grid_points(
 
     Tg_work *= rot[None, :, :]
     return xp.moveaxis(Tg_work, 0, 1).astype(xp.complex128)  # (G, C, K)
-
-
-def _check_tone_inputs(
-    samples: ArrayType, tone_frequencies: Any, sampling_rate: float, name: str
-) -> list[float]:
-    """Validate the input of the tone demultiplexers; return the tone list.
-
-    ``samples`` must be ``(C, N)``, with between 1 and C tones, each strictly
-    inside ``(-fs/2, fs/2)``.
-    """
-    if samples.ndim != 2:
-        raise ValueError(
-            f"{name} requires a 2-D (C, N) MIMO input; got ndim={samples.ndim}."
-        )
-    C = samples.shape[0]
-    f_tones = [float(f) for f in tone_frequencies]
-    K = len(f_tones)
-    if K == 0:
-        raise ValueError("tone_frequencies must contain at least one frequency.")
-    if K > C:
-        raise ValueError(
-            f"got K={K} tones but only C={C} receive channels; need K <= C to "
-            "unmix (one tone per transmitted stream)."
-        )
-    nyq = sampling_rate / 2.0
-    for f in f_tones:
-        if not (-nyq < f < nyq):
-            raise ValueError(
-                f"tone_frequencies entry {f} must lie in (-fs/2, fs/2) = "
-                f"(±{nyq:.3g}) Hz."
-            )
-    return f_tones
 
 
 @dataclass(frozen=True)
@@ -582,14 +441,32 @@ def _estimate_tones(
     track_bandwidth = method.track_bandwidth
     num_taps = method.num_taps
     grid_step = method.grid_step
-    refine_tones = method.refine_tones
     search_band = method.search_band
     _, xp, _ = dispatch(samples)
-    f_tones = _check_tone_inputs(
-        samples, tone_frequencies, sampling_rate, "estimate_polarization"
-    )
+    # (C, N) samples with between 1 and C tones, each strictly inside
+    # (-fs/2, fs/2).
+    if samples.ndim != 2:
+        raise ValueError(
+            "estimate_polarization requires a 2-D (C, N) MIMO input; got "
+            f"ndim={samples.ndim}."
+        )
     C, N = samples.shape
+    f_tones = [float(f) for f in tone_frequencies]
     K = len(f_tones)
+    if K == 0:
+        raise ValueError("tone_frequencies must contain at least one frequency.")
+    if K > C:
+        raise ValueError(
+            f"got K={K} tones but only C={C} receive channels; need K <= C to "
+            "unmix (one tone per transmitted stream)."
+        )
+    nyq = sampling_rate / 2.0
+    for f in f_tones:
+        if not (-nyq < f < nyq):
+            raise ValueError(
+                f"tone_frequencies entry {f} must lie in (-fs/2, fs/2) = "
+                f"(±{nyq:.3g}) Hz."
+            )
 
     # Every O(N) pass runs in the signal's working precision (complex64 unless
     # the caller supplied complex128): the tone phasors are accumulated
@@ -601,10 +478,29 @@ def _estimate_tones(
         else samples.astype(xp.complex64, copy=False)
     )
     df = sampling_rate / N
-    if refine_tones:
+    if method.refine_tones:
         if search_band is None:
             search_band = 4.0 * df
-        f_used = _refine_tone_frequencies(xw, f_tones, sampling_rate, search_band)
+        # Each tone frequency refined from the total cross-channel power, in two
+        # stages: a coarse three-bin log-parabolic fit on the root-sum-square
+        # spectrum of one batched FFT across the channels (no Dirichlet null when
+        # one channel has no power or a one-bin offset at the nominal tone), then
+        # the phase slope between the two half-records, combined across channels
+        # by the coherent inner product Σ_c Z_b · conj(Z_a).
+        X = _fft.fft(xw, axis=-1)
+        rss = xp.sqrt(xp.sum(xp.abs(X) ** 2, axis=0, keepdims=True))
+        f_coarse = refine_tones(rss, sampling_rate, f_tones, search_band, rows=[0] * K)
+
+        # Two-segment phase slope, combined coherently across channels.
+        N2 = N // 2
+        Za = _tone_phasor_matrix(xw[:, :N2], f_coarse, sampling_rate)  # (C, K)
+        Zb = _tone_phasor_matrix(xw[:, N2:], f_coarse, sampling_rate)  # (C, K)
+        turns = f_coarse * N2 / sampling_rate
+        corr = xp.asarray(np.exp(-2j * np.pi * (turns - np.round(turns))))  # (K,)
+        dphi = to_device(xp.angle(xp.sum(Zb * xp.conj(Za), axis=0) * corr), "cpu")
+        dc = N2 + 0.5 * (N % 2)  # exact centroid spacing of the two segments
+        delta_f = dphi * sampling_rate / (2.0 * np.pi * dc)
+        f_used = [float(f) for f in f_coarse + delta_f]
     else:
         f_used = f_tones
 
@@ -617,7 +513,7 @@ def _estimate_tones(
             "estimate_polarization (tones, static): f_tones=%s Hz, refine=%s "
             "[C=%d, K=%d, N=%d]",
             [f"{f:.3g}" for f in f_used],
-            refine_tones,
+            method.refine_tones,
             C,
             K,
             N,
@@ -629,7 +525,36 @@ def _estimate_tones(
             tone_frequencies=tuple(map(float, f_used)),
         )
 
-    h, num_taps = _tracking_filter(num_taps, track_bandwidth, sampling_rate, N, f_tones)
+    # The tracking low-pass of the tone mix-downs: a Hamming FIR whose
+    # transition width (about 3.3 fs / num_taps) resolves track_bandwidth, odd,
+    # at least 3 taps and shorter than the record. It warns when the passband
+    # and transition approach the nearest tone spacing, where neighbouring
+    # tones leak into the Jones estimate.
+    if num_taps is None:
+        num_taps = int(round(3.3 * sampling_rate / track_bandwidth))
+        num_taps += 1 - (num_taps % 2)  # nearest odd >= value
+        num_taps = max(num_taps, 3)
+    num_taps = min(int(num_taps), (N // 2) * 2 - 1)
+    h = fir_taps(
+        sampling_rate=sampling_rate,
+        num_taps=num_taps,
+        cutoff=track_bandwidth,
+        btype="low",
+    )
+    if len(f_tones) > 1:
+        sorted_f = sorted(f_tones)
+        d_min = min(b - a for a, b in zip(sorted_f, sorted_f[1:]))
+        transition = 3.3 * sampling_rate / num_taps
+        if 2.0 * track_bandwidth + transition >= d_min:
+            logger.warning(
+                "estimate_polarization: tracking bandwidth "
+                "(%.3g Hz, FIR transition %.3g Hz) approaches the nearest tone "
+                "spacing %.3g Hz - neighboring tones may leak into the Jones "
+                "estimate. Reduce track_bandwidth or widen the tone spacing.",
+                track_bandwidth,
+                transition,
+                d_min,
+            )
     # The Jones matrix is inverted every grid_step samples (by default four
     # per period of the tracking bandwidth) with the last sample pinned, on
     # the host and on the data's device.
@@ -656,7 +581,7 @@ def _estimate_tones(
         "estimate_polarization (tones, tracked): f_tones=%s Hz, refine=%s, "
         "track_bw=%.3g Hz, taps=%d, grid_step=%d, G=%d [C=%d, K=%d, N=%d]",
         [f"{f:.3g}" for f in f_used],
-        refine_tones,
+        method.refine_tones,
         track_bandwidth,
         num_taps,
         grid_step,
@@ -673,48 +598,6 @@ def _estimate_tones(
         num_taps // 2,
         tone_frequencies=tuple(map(float, f_used)),
     )
-
-
-def _tracking_filter(
-    num_taps: int | None,
-    track_bandwidth: float,
-    sampling_rate: float,
-    N: int,
-    f_tones: Any,
-) -> tuple[ArrayType, int]:
-    """The tracking low-pass of the tone mix-downs, and its length.
-
-    A Hamming FIR whose transition width (about ``3.3 fs / num_taps``)
-    resolves ``track_bandwidth``: odd, at least 3 taps and shorter than the
-    record.  Warns when the passband and transition approach the nearest
-    tone spacing, where neighbouring tones leak into the Jones estimate.
-    """
-    if num_taps is None:
-        num_taps = int(round(3.3 * sampling_rate / track_bandwidth))
-        num_taps += 1 - (num_taps % 2)  # nearest odd >= value
-        num_taps = max(num_taps, 3)
-    num_taps = min(int(num_taps), (N // 2) * 2 - 1)
-    h = fir_taps(
-        sampling_rate=sampling_rate,
-        num_taps=num_taps,
-        cutoff=track_bandwidth,
-        btype="low",
-    )
-    if len(f_tones) > 1:
-        sorted_f = sorted(f_tones)
-        d_min = min(b - a for a, b in zip(sorted_f, sorted_f[1:]))
-        transition = 3.3 * sampling_rate / num_taps
-        if 2.0 * track_bandwidth + transition >= d_min:
-            logger.warning(
-                "estimate_polarization: tracking bandwidth "
-                "(%.3g Hz, FIR transition %.3g Hz) approaches the nearest tone "
-                "spacing %.3g Hz - neighboring tones may leak into the Jones "
-                "estimate. Reduce track_bandwidth or widen the tone spacing.",
-                track_bandwidth,
-                transition,
-                d_min,
-            )
-    return h, num_taps
 
 
 def _tracked_jones(
@@ -852,7 +735,47 @@ def correct_polarization(
         xw = x if x.dtype == xp.complex128 else x.astype(xp.complex64, copy=False)
         demuxed = M[0].astype(xw.dtype) @ xw  # (K, N)
     else:
-        demuxed = _apply_interpolated_matrix(x, M, track.grid_positions)
+        # M(n) blended linearly between the grid matrices, M[g] + (M[g+1] -
+        # M[g])·t inside cell g. In each uniform cell the product is two
+        # batched (K, C) products, M[g]·X and dM·(X·t), not a per-sample
+        # (L, K, C) matrix, and it runs in the samples' precision (the
+        # matrices, typically from a double-precision inverse, are cast to
+        # it). The interior of the grid is uniform; its last point may be
+        # pinned to N - 1.
+        C = x.shape[0]
+        cdtype = xp.result_type(x.dtype, xp.complex64)
+        rdtype = xp.empty(0, dtype=cdtype).real.dtype
+        Mc = M.astype(cdtype, copy=False)  # (G, K, C)
+        gp = xp.asarray(track.grid_positions, dtype=xp.float64)  # (G,)
+        G, K = int(Mc.shape[0]), int(Mc.shape[1])
+        xc = x.astype(cdtype, copy=False)
+        step = int(round(float(gp[1] - gp[0]))) if G > 1 else N
+        demuxed = xp.empty((K, N), dtype=cdtype)
+        # Full uniform cells over [0, nblk·step).
+        nblk = (N - 1) // step if step > 0 else 0
+        bulk = nblk * step
+        if nblk > 0:
+            # (nblk, C, step)
+            Xb = xc[:, :bulk].reshape(C, nblk, step).transpose(1, 0, 2)
+            M0 = Mc[:nblk]  # (nblk, K, C)
+            dM = Mc[1 : nblk + 1] - M0
+            t = (xp.arange(step, dtype=rdtype) / step).astype(cdtype)
+            # Diagonal scaling on the sample axis commutes through the left
+            # matmul (dM @ (Xb·diag(t)) == (dM @ Xb)·diag(t)), so stacking
+            # [M0; dM] turns the two batched GEMMs into one and moves the ramp
+            # multiply from the input-sized (nblk, C, step) to the output-sized
+            # (nblk, K, step) array.
+            Y = xp.concatenate([M0, dM], axis=1) @ Xb  # (nblk, 2K, step)
+            y = Y[:, K:, :]
+            y *= t[None, None, :]
+            y += Y[:, :K, :]
+            demuxed[:, :bulk] = y.transpose(1, 0, 2).reshape(K, bulk)
+        if bulk < N:  # tail (< step; spans the pinned last cell) - per-sample blend
+            nn = xp.arange(bulk, N, dtype=xp.float64)
+            lo = xp.clip(xp.searchsorted(gp, nn, side="right") - 1, 0, G - 2)
+            frac = ((nn - gp[lo]) / (gp[lo + 1] - gp[lo])).astype(cdtype)
+            M_full = Mc[lo] + (Mc[lo + 1] - Mc[lo]) * frac[:, None, None]  # (L, K, C)
+            demuxed[:, bulk:] = xp.einsum("lkc,cl->kl", M_full, xc[:, bulk:])
     guard = track.edge if trim_edges else 0
     if 2 * guard >= N:
         raise ValueError(

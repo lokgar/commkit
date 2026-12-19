@@ -491,7 +491,32 @@ def estimate_timing(
     inp = SignalInput(samples, "estimate_timing()")
     x, xp, _ = dispatch(inp.samples)
     x, was_1d = as_2d(x, name="samples")
-    ref = _timing_template(inp, template, sps, pulse, xp)  # (C_tx, L)
+    # The template, (C_tx, L) on the data's device: the argument, else the
+    # preamble of the Signal's frame, a Preamble shaped at the resolved sps
+    # with the resolved pulse.
+    sig = inp.signal
+    if template is None and sig is not None and sig.frame is not None:
+        template = sig.frame.preamble
+    if template is None:
+        raise ValueError(
+            "estimate_timing() needs a template: pass template= (array or "
+            "Preamble) or a Signal whose frame has a preamble."
+        )
+    if isinstance(template, Preamble):
+        if sig is None and sps is None:
+            raise ValueError("SPS must be provided when using a Preamble template.")
+        sps_int = inp.integer_sps(sps)
+        pulse = inp.pulse(pulse)
+        ref = xp.asarray(
+            template.to_signal(sps=sps_int, symbol_rate=1.0, pulse=pulse).samples
+        )
+    else:
+        if sig is not None and sps is not None:
+            inp.integer_sps(sps)
+        ref = xp.asarray(template)
+    ref = to_device(
+        as_2d(ref, name="template")[0], "cpu" if xp is np else "gpu"
+    )  # (C_tx, L)
 
     offset = 0
     if search_range is not None:
@@ -508,12 +533,87 @@ def estimate_timing(
             )
         offset = int(start)
 
-    corr, corr_mag, best_tx = _timing_correlation(x, ref, xp)
+    # The correlation with the template, its magnitude and the winning TX
+    # stream (C,) per RX channel. A multi-stream template correlates every
+    # stream with every channel, and each channel keeps the stream of its
+    # strongest peak: the lag stays an independent per-channel argmax, so
+    # hardware skew is preserved, and the stream only selects which peak
+    # height is read (all streams share the symbol clock). Robust to a
+    # polarization swap, mixing, or a missing or weak stream; polarization
+    # identity is resolved elsewhere (resolve_channel_permutation).
+    if ref.shape[0] == 1:
+        corr = cross_correlate(x, ref, mode="positive_lags")
+        corr_mag = xp.abs(corr)
+        best_tx = xp.zeros(x.shape[0], dtype=xp.int64)
+    else:
+        # One transform of the signal: corr_all[rx, tx, lag], (C_rx, C_tx,
+        # N_lag), the positive lags of cross_correlate.
+        N_lag, L = x.shape[-1], ref.shape[-1]
+        n_fft = _next_pow2(N_lag + L - 1)
+        SIG = _fft.fft(x, n_fft, axis=-1)[:, None, :]
+        TPL = _fft.fft(ref, n_fft, axis=-1)[None, :, :]
+        corr_all = _fft.ifft(SIG * xp.conj(TPL), axis=-1)[..., :N_lag]
+        corr_all_mag = xp.abs(corr_all)
+        best_tx = xp.argmax(xp.max(corr_all_mag, axis=-1), axis=-1)  # (C_rx,)
+        # On-device gathers, no per-channel host sync: (C_rx, N_lag).
+        pick = best_tx[:, None, None]
+        corr = xp.take_along_axis(corr_all, pick, axis=1)[:, 0]
+        corr_mag = xp.take_along_axis(corr_all_mag, pick, axis=1)[:, 0]
     peak_indices = xp.argmax(corr_mag, axis=-1)  # (C,)
-    metrics, coherence = _timing_metrics(x, ref, corr_mag, peak_indices, best_tx, xp)
+    # Peak-to-average metric and coherence per channel, (C,) each. The metric
+    # is the peak's prominence over the correlation floor; magnitudes keep it
+    # insensitive to a CFO rotation and to pulse-shape mismatch. The
+    # coherence, bounded to [0, 1] by Cauchy-Schwarz, divides the peak by the
+    # energies of the winning template stream and of the signal in the
+    # template-long window at the peak, so a matched template gives about 1
+    # whatever the rest of the record holds.
+    N = x.shape[-1]
+    L = ref.shape[-1]
+    e_streams = xp.sum(xp.abs(ref) ** 2, axis=-1)  # (C_tx,)
+    e_ref = e_streams[best_tx]  # (C_rx,)
+    # The window at each peak by one gather on the device, cut at the record's
+    # end: no host sync and no launch per channel.
+    idx = peak_indices[:, None] + xp.arange(L)[None, :]  # (C, L)
+    window = xp.take_along_axis(x, xp.minimum(idx, N - 1), axis=-1)
+    power = xp.where(idx < N, xp.abs(window) ** 2, 0)
+    e_s = xp.sum(power, axis=-1)
+    norm_factors = xp.maximum(xp.sqrt(e_ref * e_s), 1e-12)
+
+    peak_vals = xp.max(corr_mag, axis=-1)  # incoherent, as the peak search
+    coherence = xp.clip(peak_vals / norm_factors, 0.0, 1.0)
+    metrics = peak_vals / xp.maximum(xp.mean(corr_mag, axis=-1), 1e-12)
     # Diagnostics from one batched D2H per array, not per channel.
     metrics_np = to_device(metrics, "cpu")
-    _check_timing(metrics_np, to_device(coherence, "cpu"), threshold)
+    coherence_np = to_device(coherence, "cpu")
+    logger.debug(
+        "Peak prominence per channel %s, coherence %s.",
+        np.round(metrics_np, 1).tolist(),
+        np.round(coherence_np, 2).tolist(),
+    )
+    max_metric = float(metrics_np.max())
+    if max_metric < threshold:
+        raise ValueError(
+            f"No correlation peak above threshold {threshold} (max: {max_metric:.3f})"
+        )
+    incoherent = np.flatnonzero((coherence_np < 0.5) & (metrics_np >= threshold))
+    if incoherent.size:
+        logger.warning(
+            "Channels %s: peak phase coherence below 0.5 (%s) although the "
+            "peak is prominent; a strong carrier frequency offset or "
+            "uncompensated dispersion destroys the phase alignment over the "
+            "sequence.",
+            incoherent.tolist(),
+            np.round(coherence_np[incoherent], 2).tolist(),
+        )
+    weak = np.flatnonzero(metrics_np < threshold)
+    if weak.size:
+        logger.warning(
+            "Channels %s: correlation metric %s below threshold %s; their "
+            "integer offsets may be unreliable.",
+            weak.tolist(),
+            np.round(metrics_np[weak], 3).tolist(),
+            threshold,
+        )
 
     # Each channel's peak is found independently so hardware skew is preserved.
     integer_offsets = xp.maximum(0, peak_indices + offset)
@@ -546,140 +646,6 @@ def estimate_timing(
         correlation=corr,
         search_start=offset,
     )
-
-
-def _timing_template(
-    inp: SignalInput[Any],
-    template: ArrayType | Preamble | None,
-    sps: float | None,
-    pulse: Pulse | ArrayType | None,
-    xp: Any,
-) -> ArrayType:
-    """The template of :func:`estimate_timing`, ``(C_tx, L)`` on the data's device.
-
-    The argument, else the preamble of the Signal's frame; a Preamble is
-    shaped at the resolved ``sps`` with the resolved ``pulse``.
-    """
-    sig = inp.signal
-    if template is None and sig is not None and sig.frame is not None:
-        template = sig.frame.preamble
-    if template is None:
-        raise ValueError(
-            "estimate_timing() needs a template: pass template= (array or "
-            "Preamble) or a Signal whose frame has a preamble."
-        )
-    if isinstance(template, Preamble):
-        if sig is None and sps is None:
-            raise ValueError("SPS must be provided when using a Preamble template.")
-        sps_int = inp.integer_sps(sps)
-        pulse = inp.pulse(pulse)
-        ref = xp.asarray(
-            template.to_signal(sps=sps_int, symbol_rate=1.0, pulse=pulse).samples
-        )
-    else:
-        if sig is not None and sps is not None:
-            inp.integer_sps(sps)
-        ref = xp.asarray(template)
-    return to_device(as_2d(ref, name="template")[0], "cpu" if xp is np else "gpu")
-
-
-def _timing_correlation(x: ArrayType, ref: ArrayType, xp: Any) -> tuple[Any, Any, Any]:
-    """Correlation of ``(C, N)`` samples with the template, its magnitude and
-    the winning TX stream index ``(C,)`` per RX channel.
-
-    A multi-stream template correlates every stream with every channel, and
-    each channel keeps the stream of its strongest peak: the lag stays an
-    independent per-channel argmax, so hardware skew is preserved, and the
-    stream only selects which peak height is read (all streams share the
-    symbol clock).  Robust to a polarization swap, mixing, or a missing or
-    weak stream; polarization identity is resolved elsewhere
-    (:func:`~commkit.recovery.resolve_channel_permutation`).
-    """
-    if ref.shape[0] == 1:
-        corr = cross_correlate(x, ref, mode="positive_lags")
-        return corr, xp.abs(corr), xp.zeros(x.shape[0], dtype=xp.int64)
-    # One transform of the signal: corr_all[rx, tx, lag], (C_rx, C_tx, N_lag),
-    # the positive lags of cross_correlate.
-    N_lag, L = x.shape[-1], ref.shape[-1]
-    n_fft = _next_pow2(N_lag + L - 1)
-    SIG = _fft.fft(x, n_fft, axis=-1)[:, None, :]
-    TPL = _fft.fft(ref, n_fft, axis=-1)[None, :, :]
-    corr_all = _fft.ifft(SIG * xp.conj(TPL), axis=-1)[..., :N_lag]
-    corr_all_mag = xp.abs(corr_all)
-    best_tx = xp.argmax(xp.max(corr_all_mag, axis=-1), axis=-1)  # (C_rx,)
-    # On-device gathers, no per-channel host sync: (C_rx, N_lag).
-    pick = best_tx[:, None, None]
-    corr = xp.take_along_axis(corr_all, pick, axis=1)[:, 0]
-    return corr, xp.take_along_axis(corr_all_mag, pick, axis=1)[:, 0], best_tx
-
-
-def _timing_metrics(
-    x: ArrayType,
-    ref: ArrayType,
-    corr_mag: ArrayType,
-    peaks: ArrayType,
-    best_tx: ArrayType,
-    xp: Any,
-) -> tuple[Any, Any]:
-    """Peak-to-average metric and coherence per channel, ``(C,)`` each.
-
-    The metric is the peak's prominence over the correlation floor;
-    magnitudes keep it insensitive to a CFO rotation and to pulse-shape
-    mismatch.  The coherence, bounded to [0, 1] by Cauchy-Schwarz, divides
-    the peak by the energies of the winning template stream and of the signal
-    in the template-long window at the peak, so a matched template gives
-    about 1 whatever the rest of the record holds.
-    """
-    C, N = x.shape
-    L = ref.shape[-1]
-    e_streams = xp.sum(xp.abs(ref) ** 2, axis=-1)  # (C_tx,)
-    e_ref = e_streams[best_tx]  # (C_rx,)
-    # The window at each peak by one gather on the device, cut at the record's
-    # end: no host sync and no launch per channel.
-    idx = peaks[:, None] + xp.arange(L)[None, :]  # (C, L)
-    window = xp.take_along_axis(x, xp.minimum(idx, N - 1), axis=-1)
-    power = xp.where(idx < N, xp.abs(window) ** 2, 0)
-    e_s = xp.sum(power, axis=-1)
-    norm_factors = xp.maximum(xp.sqrt(e_ref * e_s), 1e-12)
-
-    peak_vals = xp.max(corr_mag, axis=-1)  # incoherent, as the peak search
-    coherence = xp.clip(peak_vals / norm_factors, 0.0, 1.0)
-    metrics = peak_vals / xp.maximum(xp.mean(corr_mag, axis=-1), 1e-12)
-    return metrics, coherence
-
-
-def _check_timing(metrics: np.ndarray, coherence: np.ndarray, threshold: float) -> None:
-    """Raise when no channel's metric reaches ``threshold``; warn per channel
-    on a weak or incoherent peak."""
-    logger.debug(
-        "Peak prominence per channel %s, coherence %s.",
-        np.round(metrics, 1).tolist(),
-        np.round(coherence, 2).tolist(),
-    )
-    max_metric = float(metrics.max())
-    if max_metric < threshold:
-        raise ValueError(
-            f"No correlation peak above threshold {threshold} (max: {max_metric:.3f})"
-        )
-    incoherent = np.flatnonzero((coherence < 0.5) & (metrics >= threshold))
-    if incoherent.size:
-        logger.warning(
-            "Channels %s: peak phase coherence below 0.5 (%s) although the "
-            "peak is prominent; a strong carrier frequency offset or "
-            "uncompensated dispersion destroys the phase alignment over the "
-            "sequence.",
-            incoherent.tolist(),
-            np.round(coherence[incoherent], 2).tolist(),
-        )
-    weak = np.flatnonzero(metrics < threshold)
-    if weak.size:
-        logger.warning(
-            "Channels %s: correlation metric %s below threshold %s; their "
-            "integer offsets may be unreliable.",
-            weak.tolist(),
-            np.round(metrics[weak], 3).tolist(),
-            threshold,
-        )
 
 
 def _shift_integer(

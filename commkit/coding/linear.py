@@ -403,6 +403,10 @@ def _decode_ml(
     rows, n = llrs.shape
     num_words = 1 << k
     words_chunk = min(num_words, max(1, _ML_CHUNK // n))
+    # Per-bit maxima of the metric for the soft output (the CPU kernel takes
+    # them in any case).
+    m0: ArrayType | None
+    m1: ArrayType | None
     if xp is np:
         best_metric = np.full(rows, -np.inf, dtype=np.float32)
         best = np.zeros(rows, dtype=np.int64)
@@ -417,66 +421,45 @@ def _decode_ml(
                 method.soft, best_metric, best, m0, m1,
             )  # fmt: skip
     else:
-        best, m0_opt, m1_opt = _ml_gemm(llrs, g, k, words_chunk, method.soft)
-        return _Decoded(
-            unpack_bits(best, k),
-            # Max-log: half the metric is the log-likelihood up to a constant.
-            0.5 * (m0_opt - m1_opt)
-            if method.soft and m0_opt is not None and m1_opt is not None
-            else None,
-            xp.ones(rows, dtype=bool),
-            xp.ones(rows, dtype=np.int32),
-        )
+        # Correlations by GEMM, chunked over rows and codewords.
+        soft = method.soft
+        rows_chunk = max(1, _ML_CHUNK // words_chunk)
+        best = xp.empty(rows, dtype=xp.int64)
+        m0 = xp.full((rows, n), -np.inf, dtype=xp.float32) if soft else None
+        m1 = xp.full((rows, n), -np.inf, dtype=xp.float32) if soft else None
+        reduce = _bit_max_kernel() if soft else None
+        for r0 in range(0, rows, rows_chunk):
+            x = llrs[r0 : r0 + rows_chunk]
+            best_metric = xp.full(x.shape[0], -np.inf, dtype=xp.float32)
+            best_index = xp.zeros(x.shape[0], dtype=xp.int64)
+            for w0 in range(0, num_words, words_chunk):
+                u = unpack_bits(xp.arange(w0, min(w0 + words_chunk, num_words)), k)
+                words = matmul_mod2(u, g)
+                metric = x @ (1.0 - 2.0 * words.astype(xp.float32)).T
+                arg = xp.argmax(metric, axis=1)
+                value = xp.take_along_axis(metric, arg[:, None], axis=1)[:, 0]
+                better = value > best_metric
+                best_metric = xp.where(better, value, best_metric)
+                best_index = xp.where(better, arg + w0, best_index)
+                if reduce is None or m0 is None or m1 is None:
+                    continue
+                # Reduced over the codewords by broadcasting, without the
+                # (rows, codewords, n) array: 4x faster than building it.
+                for bit, out in ((0, m0), (1, m1)):
+                    part = out[r0 : r0 + rows_chunk]
+                    xp.maximum(
+                        part,
+                        reduce(metric[:, :, None], words[None], np.int8(bit), axis=1),
+                        out=part,
+                    )
+            best[r0 : r0 + rows_chunk] = best_index
     return _Decoded(
         unpack_bits(best, k),
         # Max-log: half the metric is the log-likelihood up to a constant.
-        0.5 * (m0 - m1) if method.soft else None,
+        0.5 * (m0 - m1) if method.soft and m0 is not None and m1 is not None else None,
         xp.ones(rows, dtype=bool),
         xp.ones(rows, dtype=np.int32),
     )
-
-
-def _ml_gemm(
-    llrs: ArrayType, g: ArrayType, k: int, words_chunk: int, soft: bool
-) -> tuple[ArrayType, ArrayType | None, ArrayType | None]:
-    """GPU maximum-likelihood search: correlations by GEMM, chunked over rows
-    and codewords; best codeword index and per-bit maxima ``(m0, m1)``
-    (``None`` without ``soft``)."""
-    _, xp, _ = dispatch(llrs)
-    rows, n = llrs.shape
-    num_words = 1 << k
-    rows_chunk = max(1, _ML_CHUNK // words_chunk)
-    best = xp.empty(rows, dtype=xp.int64)
-    m0 = xp.full((rows, n), -np.inf, dtype=xp.float32) if soft else None
-    m1 = xp.full((rows, n), -np.inf, dtype=xp.float32) if soft else None
-    reduce = _bit_max_kernel() if soft else None
-    for r0 in range(0, rows, rows_chunk):
-        x = llrs[r0 : r0 + rows_chunk]
-        best_metric = xp.full(x.shape[0], -np.inf, dtype=xp.float32)
-        best_index = xp.zeros(x.shape[0], dtype=xp.int64)
-        for w0 in range(0, num_words, words_chunk):
-            u = unpack_bits(xp.arange(w0, min(w0 + words_chunk, num_words)), k)
-            words = matmul_mod2(u, g)
-            metric = x @ (1.0 - 2.0 * words.astype(xp.float32)).T
-            arg = xp.argmax(metric, axis=1)
-            value = xp.take_along_axis(metric, arg[:, None], axis=1)[:, 0]
-            better = value > best_metric
-            best_metric = xp.where(better, value, best_metric)
-            best_index = xp.where(better, arg + w0, best_index)
-            if not soft:
-                continue
-            assert m0 is not None and m1 is not None and reduce is not None
-            # Reduced over the codewords by broadcasting, without the
-            # (rows, codewords, n) array: 4x faster than building it.
-            for bit, out in ((0, m0), (1, m1)):
-                part = out[r0 : r0 + rows_chunk]
-                xp.maximum(
-                    part,
-                    reduce(metric[:, :, None], words[None], np.int8(bit), axis=1),
-                    out=part,
-                )
-        best[r0 : r0 + rows_chunk] = best_index
-    return best, m0, m1
 
 
 @cache

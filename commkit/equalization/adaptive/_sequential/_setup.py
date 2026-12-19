@@ -57,64 +57,6 @@ def _prepare_training(
     return train_full, n_train_aligned
 
 
-def _unpack_result(
-    y_out: np.ndarray,
-    e_out: np.ndarray,
-    W_final: np.ndarray,
-    w_hist: np.ndarray,
-    was_1d: bool,
-    store_weights: bool,
-    n_sym: int | None = None,
-    xp: Any = np,
-    num_train_symbols: int = 0,
-    input_norm_factor: Any = 1.0,
-    phase_trajectory: Any = None,
-    state: EqualizerState | None = None,
-    tail_trim: int = 0,
-    num_feedback: int = 0,
-) -> EqualizerResult:
-    """Convert the Numba kernels' host outputs into an ``EqualizerResult``.
-
-    The outputs are moved to ``xp``, the array module of the input.  The
-    last ``num_feedback`` taps of ``W_final`` are the decision-feedback
-    weights, returned apart from the feedforward ones.
-    """
-    y_hat = xp.asarray(y_out.T)  # (N_sym, C) -> (C, N_sym)
-    errors = xp.asarray(e_out.T)
-    num_ff = W_final.shape[-1] - num_feedback
-    W = xp.asarray(W_final[..., :num_ff])
-    B = xp.asarray(W_final[..., num_ff:]) if num_feedback else None
-
-    if n_sym is not None:
-        y_hat = y_hat[..., :n_sym]
-        errors = errors[..., :n_sym]
-
-    if was_1d:
-        y_hat, errors = restore_1d(was_1d, y_hat, errors)
-        W = W[0, 0]
-        B = None if B is None else B[0, 0]
-
-    w_history = None
-    if store_weights:
-        hist = w_hist[..., :num_ff]
-        w_history = xp.asarray(hist if n_sym is None else hist[:n_sym])
-        if was_1d:
-            w_history = w_history[:, 0, 0, :]
-
-    return EqualizerResult(
-        y_hat=y_hat,
-        weights=W,
-        error=errors,
-        weights_history=w_history,
-        num_train_symbols=num_train_symbols,
-        input_norm_factor=input_norm_factor,
-        phase_trajectory=phase_trajectory,
-        state=state,
-        tail_trim=tail_trim,
-        feedback_weights=B,
-    )
-
-
 @dataclass
 class _Sequential:
     """Host buffers and geometry of one sequential equalizer run."""
@@ -585,19 +527,38 @@ def _assemble_sequential(
         num_feedback_taps=run.feedback.shape[1],
         decision_history=snapshot.decision_history,
     )
-    return _unpack_result(
-        run.y_out,
-        run.e_out,
-        run.W,
-        run.w_hist,
-        run.was_1d,
-        run.store_weights,
-        n_sym=n_sym,
-        xp=run.xp,
+    # The kernels' host outputs, moved to the input's array module. The last
+    # num_feedback taps of W are the decision-feedback weights, returned
+    # apart from the feedforward ones.
+    xp = run.xp
+    y_hat = xp.asarray(run.y_out.T)  # (N_sym, C) -> (C, N_sym)
+    errors = xp.asarray(run.e_out.T)
+    num_feedback = run.feedback.shape[1]
+    num_ff = run.W.shape[-1] - num_feedback
+    weights = xp.asarray(run.W[..., :num_ff])
+    feedback = xp.asarray(run.W[..., num_ff:]) if num_feedback else None
+    if n_sym is not None:
+        y_hat = y_hat[..., :n_sym]
+        errors = errors[..., :n_sym]
+    if run.was_1d:
+        y_hat, errors = restore_1d(True, y_hat, errors)
+        weights = weights[0, 0]
+        feedback = None if feedback is None else feedback[0, 0]
+    w_history = None
+    if run.store_weights:
+        hist = run.w_hist[..., :num_ff]
+        w_history = xp.asarray(hist if n_sym is None else hist[:n_sym])
+        if run.was_1d:
+            w_history = w_history[:, 0, 0, :]
+    return EqualizerResult(
+        y_hat=y_hat,
+        weights=weights,
+        error=errors,
+        weights_history=w_history,
         num_train_symbols=run.n_train,
         input_norm_factor=run.eq_norm,
         phase_trajectory=phase_trajectory,
         state=state,
         tail_trim=tail_trim,
-        num_feedback=run.feedback.shape[1],
+        feedback_weights=feedback,
     )

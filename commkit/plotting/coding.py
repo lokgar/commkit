@@ -55,30 +55,6 @@ _CONFIDENCE = 0.95
 _DENSE_ENTRIES = 1_000_000
 
 
-def _decoded_llrs(llrs: Any, bits: Any) -> tuple[Any, Any]:
-    """For a DecodeResult: its LLRs and the reference's transmitted bits."""
-
-    if not isinstance(llrs, DecodeResult):
-        return llrs, bits
-    if llrs.llrs is None:
-        raise ValueError(
-            "plot_llr_distribution(): the DecodeResult has no LLRs; its decoder "
-            "gives hard decisions only (see DecodeResult)."
-        )
-    ref = reference_of(bits)
-    if isinstance(ref, Reference):
-        if ref.bits is None:
-            raise ValueError("plot_llr_distribution(): the reference has no bits.")
-        # Without the uncoded filler after the last whole block.
-        return llrs.llrs, ref.bits[..., : llrs.llrs.shape[-1]]
-    if ref is None:
-        raise ValueError(
-            "plot_llr_distribution(): a DecodeResult needs the transmitted Signal, "
-            "its Reference or the transmitted bits."
-        )
-    return llrs.llrs, ref
-
-
 def plot_error_rate(
     curves: Any,
     *,
@@ -333,7 +309,27 @@ def plot_llr_distribution(
     panels = _select(
         quantity, ("density", "consistency"), label=label, xlim=xlim, ylim=ylim
     )
-    llrs, bits = _decoded_llrs(llrs, bits)
+    if isinstance(llrs, DecodeResult):
+        # Its LLRs, and the reference's transmitted bits.
+        if llrs.llrs is None:
+            raise ValueError(
+                "plot_llr_distribution(): the DecodeResult has no LLRs; its decoder "
+                "gives hard decisions only (see DecodeResult)."
+            )
+        ref = reference_of(bits)
+        if isinstance(ref, Reference):
+            if ref.bits is None:
+                raise ValueError("plot_llr_distribution(): the reference has no bits.")
+            # Without the uncoded filler after the last whole block.
+            bits = ref.bits[..., : llrs.llrs.shape[-1]]
+        elif ref is None:
+            raise ValueError(
+                "plot_llr_distribution(): a DecodeResult needs the transmitted "
+                "Signal, its Reference or the transmitted bits."
+            )
+        else:
+            bits = ref
+        llrs = llrs.llrs
     x, xp, _ = dispatch(validate_array(llrs, name="llrs"))
     b = validate_array(bits, name="bits")
     if xp.iscomplexobj(x):

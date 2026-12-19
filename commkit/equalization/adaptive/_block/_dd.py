@@ -28,6 +28,7 @@ from ._cpr import _block_bps, _BlockBps, _select_cuda_kernels, _Slicer
 from ._engine import (
     _Block,
     _block_loop,
+    _block_result,
     _block_state,
     _fdaf_forward,
     _fdaf_gradient_update,
@@ -543,50 +544,17 @@ def block_lms(
     state_out = _block_state(
         run, equalizer="block_lms", cpr=cpr, weights=weights, carrier=carrier
     )
-    result = _assemble_block(
+    result = _block_result(
         run,
         loop.y_all,
         loop.e_all,
-        loop.w_hist,
-        None if bps is None else bps.phi_all,
-        n_train,
         state_out,
+        num_train_symbols=n_train,
+        weights_history=loop.w_hist,
+        phase_trajectory=None if bps is None else bps.phi_all,
     )
     label = "Block-LMS" if not use_pilots else "Block-LMS(PA)"
     result = _log_equalizer_exit(result, name=label)
     if not pilots_only:
         result = _check_decision_power(result, constellation, "block_lms()")
     return _attach_equalized_signal(result, sig, state)
-
-
-def _assemble_block(
-    run: _Block,
-    y_all: ArrayType,
-    e_all: ArrayType,
-    w_hist: ArrayType | None,
-    phi_all: ArrayType | None,
-    n_train: int,
-    state: EqualizerState,
-) -> EqualizerResult:
-    """Build the ``EqualizerResult`` from the device buffers (SISO squeezed)."""
-    if run.was_1d:
-        return EqualizerResult(
-            y_hat=y_all[0],
-            weights=run.h[0, 0],
-            error=e_all[0],
-            weights_history=None if w_hist is None else w_hist[:, 0, 0, :],
-            num_train_symbols=n_train,
-            input_norm_factor=run.eq_norm,
-            phase_trajectory=None if phi_all is None else phi_all[0],
-            state=state,
-        )
-    return EqualizerResult(
-        y_hat=y_all,
-        weights=run.h,
-        error=e_all,
-        weights_history=w_hist,
-        num_train_symbols=n_train,
-        input_norm_factor=run.eq_norm,
-        phase_trajectory=phi_all,
-        state=state,
-    )

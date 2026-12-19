@@ -252,60 +252,41 @@ def correct_iq_imbalance(
     x, xp, _ = dispatch(inp.samples)
     require_complex(x, xp, "correct_iq_imbalance()")
     logger.info("Correcting IQ imbalance (%s).", type(how).__name__)
+    x2, was_1d = as_2d(x, name="samples")
     if correct_fn is None:
+        # The exact inverse of apply_iq_imbalance, with common or per-channel
+        # parameters.
         assert isinstance(how, IQImbalanceEstimate)
-        return inp.wrap(_invert_iq_imbalance(x, xp, how))
-    return inp.wrap(_apply_iq_correction(x, xp, correct_fn))
+        num_channels = x2.shape[0]
 
+        def column(value: ArrayType, name: str) -> ArrayType:
+            arr = xp.asarray(value, dtype=xp.float64).reshape(-1)
+            if arr.size not in (1, num_channels):
+                raise ValueError(
+                    f"correct_iq_imbalance(): how.{name} has {arr.size} channels "
+                    f"for {num_channels}."
+                )
+            return arr[:, None]
 
-def _invert_iq_imbalance(
-    samples: ArrayType, xp: ModuleType, how: IQImbalanceEstimate
-) -> ArrayType:
-    """The exact inverse of :func:`~commkit.impairments.apply_iq_imbalance`, with common or
-    per-channel parameters."""
-    samples, was_1d = as_2d(samples, name="samples")
-    num_channels = samples.shape[0]
+        g = db_to_linear(
+            column(how.amplitude_imbalance_db, "amplitude_imbalance_db"), power=False
+        )
+        phi = xp.radians(column(how.phase_imbalance_deg, "phase_imbalance_deg"))
+        ge = g * xp.exp(1j * phi)
+        k1, k2 = (1.0 + ge) / 2.0, (1.0 - ge) / 2.0
+        det = g * xp.cos(phi)  # |K1|² - |K2|²
+        a = (xp.conj(k1) / det).astype(x2.dtype)
+        b = (-k2 / det).astype(x2.dtype)
+        return inp.wrap(restore_1d(was_1d, a * x2 + b * xp.conj(x2)))
 
-    def column(value: ArrayType, name: str) -> ArrayType:
-        arr = xp.asarray(value, dtype=xp.float64).reshape(-1)
-        if arr.size not in (1, num_channels):
-            raise ValueError(
-                f"correct_iq_imbalance(): how.{name} has {arr.size} channels "
-                f"for {num_channels}."
-            )
-        return arr[:, None]
-
-    g = db_to_linear(
-        column(how.amplitude_imbalance_db, "amplitude_imbalance_db"), power=False
-    )
-    phi = xp.radians(column(how.phase_imbalance_deg, "phase_imbalance_deg"))
-    ge = g * xp.exp(1j * phi)
-    k1, k2 = (1.0 + ge) / 2.0, (1.0 - ge) / 2.0
-    det = g * xp.cos(phi)  # |K1|² - |K2|²
-    a = (xp.conj(k1) / det).astype(samples.dtype)
-    b = (-k2 / det).astype(samples.dtype)
-    return restore_1d(was_1d, a * samples + b * xp.conj(samples))
-
-
-def _apply_iq_correction(
-    samples: ArrayType,
-    xp: ModuleType,
-    correct_fn: Callable[[ArrayType, ArrayType, ArrayType, ModuleType], _Coefficients],
-) -> ArrayType:
-    """Shared scaffold for the blind IQ-imbalance compensators, all channels
-    at once.
-
-    Measures the branch statistics, takes the 2x2 transform of
-    ``correct_fn`` (Löwdin symmetric whitening or Gram-Schmidt
-    orthogonalization; both give unit-power, uncorrelated branches), folds in
-    the gain that restores each channel's input power, and writes the
-    corrected real and imaginary parts in the samples' precision.
-    """
-    samples, was_1d = as_2d(samples, name="samples")
-    i_branch, q_branch = samples.real, samples.imag
+    # A blind compensator, all channels at once: the 2x2 transform of the
+    # branch statistics (Löwdin symmetric whitening or Gram-Schmidt
+    # orthogonalization, both giving unit-power, uncorrelated branches), with
+    # the gain that restores each channel's input power folded in, written in
+    # the samples' precision.
+    i_branch, q_branch = x2.real, x2.imag
     # The 2x2 algebra in float64.
-    sii, sqq, siq = _branch_moments(samples, xp)
-
+    sii, sqq, siq = _branch_moments(x2, xp)
     a_ii, a_iq, a_qi, a_qq = correct_fn(sii, sqq, siq, xp)
     # Restore input power: E[|s_hat|^2] = E[|r|^2], each branch at half.
     gain = xp.sqrt((sii + sqq) / 2.0)
@@ -315,7 +296,7 @@ def _apply_iq_correction(
         """A per-channel coefficient, scaled by ``gain``, as a ``(C, 1)`` column."""
         return (a * gain).astype(real)[:, None]
 
-    result = xp.empty_like(samples)
+    result = xp.empty_like(x2)
     result.real[...] = coef(a_ii) * i_branch + coef(a_iq) * q_branch
     result.imag[...] = coef(a_qi) * i_branch + coef(a_qq) * q_branch
-    return restore_1d(was_1d, result)
+    return inp.wrap(restore_1d(was_1d, result))

@@ -615,23 +615,7 @@ def resolve_channel_permutation(
     name = "resolve_channel_permutation()"
     inp = SignalInput(symbols, name)
     x = inp.symbols()
-    resolved = _resolve_channel_permutation_array(
-        x,
-        inp.reference_symbols(reference, required=True),
-        num_skip_symbols=num_skip_symbols,
-        metric=metric,
-    )
-    return inp.wrap(resolved)
-
-
-def _resolve_channel_permutation_array(
-    symbols: ArrayType,
-    ref_symbols: ArrayType,
-    *,
-    num_skip_symbols: int = 0,
-    metric: str = "coherence",
-) -> ArrayType:
-    """Array-only channel assignment implementation."""
+    ref_symbols = inp.reference_symbols(reference, required=True)
     if metric not in ("coherence", "phase_increment"):
         raise ValueError(
             f"resolve_channel_permutation(): metric must be 'coherence' or "
@@ -640,14 +624,10 @@ def _resolve_channel_permutation_array(
     num_skip_symbols = require_int(
         num_skip_symbols, "resolve_channel_permutation(): num_skip_symbols", low=0
     )
-    symbols, xp, _ = dispatch(symbols)
-    was_1d = symbols.ndim == 1
-    if was_1d:
-        return symbols
-    C, N = symbols.shape
-    if C == 1:
-        return symbols
-
+    x, xp, _ = dispatch(x)
+    if x.ndim == 1 or x.shape[0] == 1:
+        return inp.wrap(x)
+    C, N = x.shape
     ref = broadcast_channels(xp.asarray(ref_symbols), C, xp, name="ref_symbols")
     n = min(N, ref.shape[-1])
     if num_skip_symbols >= n:
@@ -655,7 +635,7 @@ def _resolve_channel_permutation_array(
             f"resolve_channel_permutation(): num_skip_symbols={num_skip_symbols} "
             f"leaves no symbols (n={n})."
         )
-    y = symbols[:, num_skip_symbols:n]
+    y = x[:, num_skip_symbols:n]
     s = ref[:, num_skip_symbols:n]
 
     M = _pairing_scores(y, s, xp, metric)  # (C_out, C_ref), higher = better
@@ -701,7 +681,7 @@ def _resolve_channel_permutation_array(
             matrix_str,
         )
 
-    return symbols[xp.asarray(inv)]
+    return inp.wrap(x[xp.asarray(inv)])
 
 
 def resolve_phase_ambiguity(
@@ -753,33 +733,15 @@ def resolve_phase_ambiguity(
     constellation = inp.constellation(constellation)
     if symmetry is None and constellation is None:
         raise ValueError(f"{name} requires constellation or symmetry.")
-    resolved = _resolve_phase_ambiguity_array(
-        x,
-        inp.reference_symbols(reference, required=True),
-        constellation,
-        symmetry=symmetry,
-        num_skip_symbols=num_skip_symbols,
-    )
-    return inp.wrap(resolved)
-
-
-def _resolve_phase_ambiguity_array(
-    symbols: ArrayType,
-    ref_symbols: ArrayType,
-    constellation: Any,
-    *,
-    symmetry: int | None,
-    num_skip_symbols: int = 0,
-) -> ArrayType:
-    """Array-only rotational-ambiguity resolution."""
+    ref_symbols = inp.reference_symbols(reference, required=True)
     if symmetry is not None:
         symmetry = require_int(symmetry, "resolve_phase_ambiguity(): symmetry", low=1)
     num_skip_symbols = require_int(
         num_skip_symbols, "resolve_phase_ambiguity(): num_skip_symbols", low=0
     )
-    symbols, xp, _ = dispatch(symbols)
-    symbols, was_1d = as_2d(symbols, name="symbols")
-    C, N = symbols.shape
+    x, xp, _ = dispatch(x)
+    x2, was_1d = as_2d(x, name="symbols")
+    C, N = x2.shape
 
     if num_skip_symbols >= N:
         raise ValueError(
@@ -801,13 +763,13 @@ def _resolve_phase_ambiguity_array(
     # -∠(Σ y_n s_n*) / step.  Single inner product replaces symmetry
     # full SER passes.  All channels batched: one D2H of the (C,) angles
     # instead of one float() sync per channel.
-    seg_y = symbols[:, num_skip_symbols:]
+    seg_y = x2[:, num_skip_symbols:]
     seg_r = ref[:, num_skip_symbols:]
     corr = xp.sum(seg_y * xp.conj(seg_r), axis=-1)  # (C,)
     theta_np = -to_device(xp.angle(corr), "cpu")  # (C,) float64, one transfer
     best_k_np = np.round(theta_np / step).astype(np.int64) % symmetry
     rotation = np.exp(1j * best_k_np * step)
-    if not xp.iscomplexobj(symbols):
+    if not xp.iscomplexobj(x2):
         # A real record (PAM, BPSK) can only be turned by 0 or π.
         if np.any(np.abs(rotation.imag) > 1e-9):
             raise ValueError(
@@ -817,8 +779,8 @@ def _resolve_phase_ambiguity_array(
             )
         rotation = rotation.real
     # (C,) - built on host from host indices, single H2D
-    phasors = xp.asarray(rotation.astype(symbols.dtype))
-    out = symbols * phasors[:, None]
+    phasors = xp.asarray(rotation.astype(x2.dtype))
+    out = x2 * phasors[:, None]
 
     logger.info(
         "Phase ambiguity resolution: best_k per channel %s, rotation %s°",
@@ -826,4 +788,4 @@ def _resolve_phase_ambiguity_array(
         np.round(best_k_np * step * 180.0 / np.pi, 1).tolist(),
     )
 
-    return restore_1d(was_1d, out)
+    return inp.wrap(restore_1d(was_1d, out))

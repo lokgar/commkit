@@ -902,17 +902,58 @@ def correct_frequency_offset(
         constellation = inp.constellation()
         how = _estimate_frequency_offset(x, how, fs, constellation)
 
-    if isinstance(how, BlockwiseFrequencyEstimate):
-        result = _correct_blockwise(x, fs, how.block_centers, how.block_values, xp)
-        return inp.wrap(result)
-
-    offset = how.value if isinstance(how, FrequencyOffsetEstimate) else how
-    return inp.wrap(_correct_static(x, fs, offset, xp))
-
-
-def _correct_static(x: ArrayType, fs: float, offset: Any, xp: Any) -> ArrayType:
     x2, was_1d = as_2d(x, name="samples")
-    C, n = x2.shape
+    C, N = x2.shape
+    if isinstance(how, BlockwiseFrequencyEstimate):
+        # The block values interpolated to every sample (PCHIP, held constant
+        # outside the block centers) and integrated into a float64 phase
+        # trajectory on the samples' device.
+        block_centers = how.block_centers
+        df = xp.asarray(how.block_values, dtype=xp.float64)
+        df = df[None, :] if df.ndim == 1 else df  # (C_interp, B); 1 row is shared
+        if df.shape[0] not in (1, C):
+            raise ValueError(
+                f"correct_frequency_offset(): block_values has {df.shape[0]} channel(s) "
+                f"for {C} input channel(s)."
+            )
+        B = df.shape[-1]
+        if B == 1:
+            df_dense = xp.broadcast_to(df, (df.shape[0], N))
+        else:
+            PchipInterpolator = (
+                scipy.interpolate.PchipInterpolator
+                if xp is np
+                else cupyx.scipy.interpolate.PchipInterpolator
+            )
+            centers = xp.asarray(block_centers, dtype=xp.float64)
+            n_grid = xp.arange(N, dtype=xp.float64)
+            n_clamped = xp.clip(
+                n_grid, float(block_centers[0]), float(block_centers[-1])
+            )
+            df_dense = PchipInterpolator(centers, df, axis=-1)(
+                n_clamped
+            )  # (C_interp, N)
+        theta = (2.0 * np.pi / fs) * xp.cumsum(df_dense, axis=-1)
+        if N > 0:
+            theta = theta - theta[:, :1]
+        if theta.shape[0] == 1 and C > 1:
+            theta = xp.broadcast_to(theta, (C, N))
+
+        corrected = _derotate(x2, theta)
+        if logger.isEnabledFor(logging.INFO):
+            logger.info(
+                "Removed blockwise frequency offset (%d channels, %d blocks).", C, B
+            )
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "correct_frequency_offset (blockwise): C=%s, B=%s blocks, total phase "
+                "drift=%.3f rad",
+                C,
+                B,
+                float(theta[0, -1]),
+            )
+        return inp.wrap(restore_1d(was_1d, corrected))
+    offset = how.value if isinstance(how, FrequencyOffsetEstimate) else how
     offset_arr = xp.asarray(offset, dtype=xp.float64).reshape(-1)
     if offset_arr.size not in (1, C):
         raise ValueError(
@@ -929,61 +970,6 @@ def _correct_static(x: ArrayType, fs: float, offset: Any, xp: Any) -> ArrayType:
     step = offset_arr[:, None] * (2.0 * np.pi / fs)
     # float64 ramp, exact for any N; wrapped in float64, rotated in the
     # samples' precision.
-    return restore_1d(was_1d, _derotate(x2, step * xp.arange(n, dtype=xp.float64)))
-
-
-def _correct_blockwise(
-    x: ArrayType,
-    fs: float,
-    block_centers: np.ndarray,
-    block_values: ArrayType,
-    xp: Any,
-) -> ArrayType:
-    """Remove a blockwise frequency estimate, interpolated to every sample.
-
-    The block values are interpolated (PCHIP, held constant outside the
-    block centers) and integrated into a float64 phase trajectory on the
-    samples' device: SciPy's interpolator on the CPU, CuPy's on the GPU.
-    """
-    x2, was_1d = as_2d(x, name="samples")
-    C, N = x2.shape
-    df = xp.asarray(block_values, dtype=xp.float64)
-    df = df[None, :] if df.ndim == 1 else df  # (C_interp, B); 1 row is shared
-    if df.shape[0] not in (1, C):
-        raise ValueError(
-            f"correct_frequency_offset(): block_values has {df.shape[0]} channel(s) "
-            f"for {C} input channel(s)."
-        )
-    B = df.shape[-1]
-    if B == 1:
-        df_dense = xp.broadcast_to(df, (df.shape[0], N))
-    else:
-        PchipInterpolator = (
-            scipy.interpolate.PchipInterpolator
-            if xp is np
-            else cupyx.scipy.interpolate.PchipInterpolator
-        )
-        centers = xp.asarray(block_centers, dtype=xp.float64)
-        n_grid = xp.arange(N, dtype=xp.float64)
-        n_clamped = xp.clip(n_grid, float(block_centers[0]), float(block_centers[-1]))
-        df_dense = PchipInterpolator(centers, df, axis=-1)(n_clamped)  # (C_interp, N)
-    theta = (2.0 * np.pi / fs) * xp.cumsum(df_dense, axis=-1)
-    if N > 0:
-        theta = theta - theta[:, :1]
-    if theta.shape[0] == 1 and C > 1:
-        theta = xp.broadcast_to(theta, (C, N))
-
-    corrected = _derotate(x2, theta)
-    if logger.isEnabledFor(logging.INFO):
-        logger.info(
-            "Removed blockwise frequency offset (%d channels, %d blocks).", C, B
-        )
-    if logger.isEnabledFor(logging.DEBUG):
-        logger.debug(
-            "correct_frequency_offset (blockwise): C=%s, B=%s blocks, total phase "
-            "drift=%.3f rad",
-            C,
-            B,
-            float(theta[0, -1]),
-        )
-    return restore_1d(was_1d, corrected)
+    return inp.wrap(
+        restore_1d(was_1d, _derotate(x2, step * xp.arange(N, dtype=xp.float64)))
+    )

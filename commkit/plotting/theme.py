@@ -408,39 +408,6 @@ def _grid_figsize(
     return (w * ncols, h * nrows)
 
 
-def _channel_axes(
-    num_channels: int, ax: Any, panel: tuple[float, float] | None = None
-) -> tuple[Any, Any, list[Any]]:
-    """The figure, its Axes grid and one target Axes per channel.
-
-    ``ax=None`` creates a grid of ``panel``-sized Axes (two columns at most);
-    one Axes for several channels overlays them, with a warning; several
-    Axes are used in order, the last one taking any surplus channels.
-    """
-    if ax is None:
-        nrows, ncols = _create_subplot_grid(num_channels)
-        fig, axes = plt.subplots(
-            nrows,
-            ncols,
-            figsize=_grid_figsize(nrows, ncols, panel=panel),
-            squeeze=False,
-        )
-    elif not isinstance(ax, (list, tuple, np.ndarray)):
-        logger.warning(
-            "Multiple channels detected but single axis provided. Overlaying plots."
-        )
-        axes = np.array([[ax] * num_channels])
-        fig = ax.figure
-    else:
-        axes = np.atleast_2d(ax)
-        fig = axes.flat[0].figure
-    targets = []
-    for i in range(num_channels):
-        row, col = divmod(i, axes.shape[1])
-        targets.append(axes[row, col] if row < axes.shape[0] else axes.flat[-1])
-    return fig, axes, targets
-
-
 def _draw_channels(
     x: Any,
     ax: Any,
@@ -452,14 +419,35 @@ def _draw_channels(
     """Draw ``(N,)`` or ``(C, N)`` samples, one panel per channel.
 
     ``draw(axi, row, panel_title)`` draws one channel's ``row``.  Several
-    channels get the grid of :func:`_channel_axes`, titled
+    channels get a grid of ``panel``-sized Axes (two columns at most), or the
+    Axes given in order (one Axes overlays them, with a warning), titled
     ``"{title} (Ch i)"`` (``"Channel i"`` without a title); one channel gets
     ``ax`` or a new figure (of size ``panel`` when given).  Returns
     ``(fig, axes)`` or ``(fig, ax)`` for :func:`_finish`.
     """
     if x.ndim > 1:
-        fig, axes, targets = _channel_axes(x.shape[0], ax, panel=panel)
-        for i, target in enumerate(targets):
+        num_channels = x.shape[0]
+        if ax is None:
+            nrows, ncols = _create_subplot_grid(num_channels)
+            fig, axes = plt.subplots(
+                nrows,
+                ncols,
+                figsize=_grid_figsize(nrows, ncols, panel=panel),
+                squeeze=False,
+            )
+        elif not isinstance(ax, (list, tuple, np.ndarray)):
+            logger.warning(
+                "Multiple channels detected but single axis provided. Overlaying plots."
+            )
+            axes = np.array([[ax] * num_channels])
+            fig = ax.figure
+        else:
+            axes = np.atleast_2d(ax)
+            fig = axes.flat[0].figure
+        for i in range(num_channels):
+            row, col = divmod(i, axes.shape[1])
+            # The last Axes takes any surplus channels.
+            target = axes[row, col] if row < axes.shape[0] else axes.flat[-1]
             draw(target, x[i], f"{title} (Ch {i})" if title else f"Channel {i}")
         return fig, axes
     if ax is None:

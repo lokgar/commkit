@@ -585,13 +585,32 @@ def demapper_exit_curve(
         num_symbols,
         device,
     )
+    # Extrinsic demapper LLRs (N, m), float32, chunked over the symbols, with
+    # the channel metric -|y - s|² / denominator (σ² for complex noise, 2σ²
+    # for real).
+    m = labels.shape[1]
+    label_sign = (1 - 2 * labels).astype(np.float32)  # (M, m)
+    groups = [
+        (xp.nonzero(labels[:, k] == 0)[0], xp.nonzero(labels[:, k] == 1)[0])
+        for k in range(m)
+    ]
+    rows = max(1, _DEMAP_CHUNK // pts.size)
     grid = np.linspace(0.0, 1.0, num_points)
     extrinsic = np.empty(num_points)
     for i, ia in enumerate(grid):
         a_priori = _a_priori_llrs(sign, float(ia), gen, xp)
-        llrs = _demap_extrinsic(
-            received, pts, labels, a_priori, denominator, method, xp
-        )
+        llrs = xp.empty((num_symbols, m), dtype=np.float32)
+        for r0 in range(0, num_symbols, rows):
+            y = received[r0 : r0 + rows]
+            half = 0.5 * a_priori[r0 : r0 + rows]  # (r, m)
+            metric = -(xp.abs(y[:, None] - pts[None, :]) ** 2) / denominator
+            # The a-priori log-probability of each label.
+            metric = metric + half @ label_sign.T
+            for k, (zero, one) in enumerate(groups):
+                own = metric - half[:, k : k + 1] * label_sign[None, :, k]
+                llrs[r0 : r0 + rows, k] = _reduce(own[:, zero], method, xp) - _reduce(
+                    own[:, one], method, xp
+                )
         extrinsic[i] = _information(llrs, bits)
         logger.debug("  I_A = %.3f: I_E = %.4f", ia, extrinsic[i])
     curve = ExitCurve(grid, extrinsic, label)
@@ -922,39 +941,6 @@ def _a_priori_llrs(sign: ArrayType, info: float, gen: Any, xp: Any) -> ArrayType
     s = float(_j_inv(min(info, _MAX_A_PRIORI)))
     noise = _random.standard_normal(gen, sign.shape, dtype=np.float32, xp=xp)
     return sign * (0.5 * s * s) + s * noise
-
-
-def _demap_extrinsic(
-    received: ArrayType,
-    points: ArrayType,
-    labels: ArrayType,
-    a_priori: ArrayType,
-    denominator: float,
-    method: str,
-    xp: Any,
-) -> ArrayType:
-    """Extrinsic demapper LLRs ``(N, m)``, float32, chunked over the symbols,
-    with the channel metric ``-|y - s|² / denominator`` (``σ²`` for complex
-    noise, ``2σ²`` for real)."""
-    n, m = a_priori.shape
-    sign = (1 - 2 * labels).astype(np.float32)  # (M, m)
-    groups = [
-        (xp.nonzero(labels[:, k] == 0)[0], xp.nonzero(labels[:, k] == 1)[0])
-        for k in range(m)
-    ]
-    out = xp.empty((n, m), dtype=np.float32)
-    rows = max(1, _DEMAP_CHUNK // points.size)
-    for r0 in range(0, n, rows):
-        y = received[r0 : r0 + rows]
-        half = 0.5 * a_priori[r0 : r0 + rows]  # (r, m)
-        metric = -(xp.abs(y[:, None] - points[None, :]) ** 2) / denominator
-        metric = metric + half @ sign.T  # a-priori log-probability of each label
-        for k, (zero, one) in enumerate(groups):
-            own = metric - half[:, k : k + 1] * sign[None, :, k]
-            out[r0 : r0 + rows, k] = _reduce(own[:, zero], method, xp) - _reduce(
-                own[:, one], method, xp
-            )
-    return out
 
 
 def _reduce(metric: ArrayType, method: str, xp: Any) -> ArrayType:

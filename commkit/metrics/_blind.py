@@ -147,69 +147,6 @@ def _em_step(
     return np.log([g_new, var_new]), loglik
 
 
-def _fit(
-    atoms: np.ndarray,
-    counts: np.ndarray,
-    points: np.ndarray,
-    log_prior: np.ndarray,
-    noise_scale: float,
-    dims: int,
-    theta: np.ndarray,
-) -> tuple[np.ndarray, bool, int]:
-    """SQUAREM-accelerated EM from ``theta``: ``(theta, converged, cycles)``.
-
-    Converged when the parameters stop moving or the likelihood stops
-    improving.
-    """
-    args = (atoms, counts, points, log_prior, noise_scale, dims)
-    previous = -np.inf
-    for cycle in range(1, _MAX_CYCLES + 1):
-        t1, _ = _em_step(theta, *args)
-        t2, _ = _em_step(t1, *args)
-        r = t1 - theta
-        v = t2 - t1 - r
-        nv = float(np.linalg.norm(v))
-        alpha = -1.0 if nv == 0.0 else min(-float(np.linalg.norm(r)) / nv, -1.0)
-        jump = theta - 2.0 * alpha * r + alpha**2 * v
-        t_jump, ll_jump = _em_step(jump, *args)
-        t3, ll_plain = _em_step(t2, *args)
-        jumped = bool(np.all(np.isfinite(t_jump)) and ll_jump >= ll_plain)
-        new, loglik = (t_jump, ll_jump) if jumped else (t3, ll_plain)
-        done = bool(np.max(np.abs(new - theta)) < _TOLERANCE) or (
-            loglik - previous < _LOGLIK_TOLERANCE
-        )
-        theta, previous = new, loglik
-        if done:
-            return theta, True, cycle
-    return theta, False, _MAX_CYCLES
-
-
-def _standard_error_db(theta: np.ndarray, args: _Args) -> float:
-    """Standard error in dB of the SNR ``g² Es / σ²`` at the fit ``theta``.
-
-    The observed information is the negative curvature of the log-likelihood
-    in ``(log g, log σ²)`` by central differences; the SNR in dB is
-    ``(10 / ln 10)·(2 log g - log σ²)`` plus a constant.  Infinite where the
-    curvature is not negative definite (a flat or saddle likelihood).
-    """
-    h = _CURVATURE_STEP
-
-    def loglik(d0: float, d1: float) -> float:
-        return _em_step(theta + np.array([d0, d1]), *args)[1]
-
-    f0 = loglik(0.0, 0.0)
-    h00 = (loglik(h, 0.0) - 2.0 * f0 + loglik(-h, 0.0)) / h**2
-    h11 = (loglik(0.0, h) - 2.0 * f0 + loglik(0.0, -h)) / h**2
-    h01 = (loglik(h, h) - loglik(h, -h) - loglik(-h, h) + loglik(-h, -h)) / (4.0 * h**2)
-    info = -np.array([[h00, h01], [h01, h11]])
-    det = info[0, 0] * info[1, 1] - info[0, 1] ** 2
-    if not (info[0, 0] > 0.0 and det > 0.0):
-        return float("inf")
-    a = np.array([2.0, -1.0])
-    variance = float(a @ np.linalg.solve(info, a))
-    return float(10.0 / np.log(10.0) * np.sqrt(max(variance, 0.0)))
-
-
 def _histogram(
     values: ArrayType,
     lo: np.ndarray,
@@ -322,7 +259,31 @@ def _blind_relative_error(
             decided = float(np.sum(counts * nearest)) / n
             var = max(float(m2[ch]) - g**2 * es, decided, _NOISE_FLOOR * g**2 * es)
             start = np.log([g, var])
-        return (*_fit(*args, start), args)
+        # SQUAREM-accelerated EM, converged when the parameters stop moving or
+        # the likelihood stops improving.
+        theta = start
+        previous = -np.inf
+        converged, cycles = False, _MAX_CYCLES
+        for cycle in range(1, _MAX_CYCLES + 1):
+            t1, _ = _em_step(theta, *args)
+            t2, _ = _em_step(t1, *args)
+            r = t1 - theta
+            v = t2 - t1 - r
+            nv = float(np.linalg.norm(v))
+            alpha = -1.0 if nv == 0.0 else min(-float(np.linalg.norm(r)) / nv, -1.0)
+            jump = theta - 2.0 * alpha * r + alpha**2 * v
+            t_jump, ll_jump = _em_step(jump, *args)
+            t3, ll_plain = _em_step(t2, *args)
+            jumped = bool(np.all(np.isfinite(t_jump)) and ll_jump >= ll_plain)
+            new, loglik = (t_jump, ll_jump) if jumped else (t3, ll_plain)
+            done = bool(np.max(np.abs(new - theta)) < _TOLERANCE) or (
+                loglik - previous < _LOGLIK_TOLERANCE
+            )
+            theta, previous = new, loglik
+            if done:
+                converged, cycles = True, cycle
+                break
+        return theta, converged, cycles, args
 
     # A coarse pass measures the noise; a finer histogram follows where the
     # bins are not fine against it (at high SNR), starting from the coarse fit.
@@ -357,7 +318,25 @@ def _blind_relative_error(
             # Noise below the resolution of the bins: the symbols lie on the
             # constellation, and the likelihood's curvature is not finite.
             continue
-        error_db = _standard_error_db(theta, args)
+        # The standard error in dB of the SNR g² Es / σ²: the observed
+        # information is the negative curvature of the log-likelihood in
+        # (log g, log σ²) by central differences, and the SNR in dB is
+        # (10 / ln 10)·(2 log g - log σ²) plus a constant. Infinite where the
+        # curvature is not negative definite (a flat or saddle likelihood).
+        h = _CURVATURE_STEP
+        steps = [(0.0, 0.0), (h, 0.0), (-h, 0.0), (0.0, h), (0.0, -h)]
+        steps += [(h, h), (h, -h), (-h, h), (-h, -h)]
+        f = {d: _em_step(theta + np.array(d), *args)[1] for d in steps}
+        h00 = (f[h, 0.0] - 2.0 * f[0.0, 0.0] + f[-h, 0.0]) / h**2
+        h11 = (f[0.0, h] - 2.0 * f[0.0, 0.0] + f[0.0, -h]) / h**2
+        h01 = (f[h, h] - f[h, -h] - f[-h, h] + f[-h, -h]) / (4.0 * h**2)
+        info = -np.array([[h00, h01], [h01, h11]])
+        det = info[0, 0] * info[1, 1] - info[0, 1] ** 2
+        error_db = float("inf")
+        if info[0, 0] > 0.0 and det > 0.0:
+            a = np.array([2.0, -1.0])
+            variance = float(a @ np.linalg.solve(info, a))
+            error_db = float(10.0 / np.log(10.0) * np.sqrt(max(variance, 0.0)))
         # Log-likelihood of the fit over Gaussian noise alone: the mixture
         # with a vanishing gain, whose EM update gives the maximum-likelihood
         # variance, the mean power.

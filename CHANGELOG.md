@@ -4,7 +4,9 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
-### Breaking changes
+## [3.16.1] - 2026-12-19
+
+### Changes that may need code updates
 
 - `SingleCarrierFrame.get_structure_map(*, unit=, sps=, include_preamble=)` and `pilot_indices(*, include_preamble=)` take their options by keyword only, as every other option in the library. Migration: `frame.get_structure_map("samples", 2)` becomes `frame.get_structure_map(unit="samples", sps=2)`.
 
@@ -12,6 +14,7 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 - **Helper audit against AGENTS.md:** single-use private helpers are written in place where they were pass-throughs or short stages (square-lattice slicing now has one level index, `_lattice.level_index` and the Numba `nearest_level`, shared by the mapper, BPS, the PLL and the adaptive equalizers' slicers; one `_nearest_index` with an optional prior bias). Outputs are bit-identical to 3.16.0 on CPU and GPU in both precisions (demapping, carrier recovery, the adaptive equalizers, the AWGN closed forms, fiber propagation and DBP, linewidth estimation).
 - **Shared helpers where the code repeated itself:** `Constellation._prior` (the pmf, or uniform without one) replaces the fallback written out in nine modules; the metrics measure `<r s*>` and `<|s|²>` with their rotation check in one place; the block carrier estimators (BPS, Viterbi-Viterbi, Tikhonov) share the slip repair, interpolation and joint broadcast; the photodiodes share their output wrapping; the eye diagram gathers its traces once; three multi-panel plots share their title placement. Hand-written dB conversions (about 30 sites) use `math.db_to_linear` and `math.linear_to_db`, and `db_to_linear` types a float argument as a float return. The LMS and RLS loops keep their duplicated decision step: a shared inlined Numba step made LMS 35 % slower. Docstring summaries that ran over two lines are one line.
+- **Single-use stages written in place:** the stages that one function called once are part of it, among them the polarization tone estimator's input check, tone refinement and tracking filter and its time-varying unmixing, the timing estimator's template, correlation, metrics and checks, Gardner's S-curve fit and lock check, the blind SNR's EM loop and standard error, the IQ and frequency-offset corrections, the steady-state Tikhonov smoother, the channel-permutation and phase-ambiguity resolvers, the block CMA/RDE engine, the GPU maximum-likelihood search, the demapper EXIT loop, the coded record and frame sizing, the polarization combiner of the DSH beat, the DBP block guard, and the filter-response panels (with the record that carried their options). The block equalizers build their result in one `_block_result`. What stays apart is the implementation behind a method, mode or device dispatch, a cache, compiled code, a unit the tests check, a private module's entry point, and the guard ladders whose inlining would nest them. Outputs and error messages are bit-identical to 3.16.0 on CPU and GPU (600 further outputs compared).
 
 ## [3.16.0] - 2026-12-19
 
@@ -1017,7 +1020,8 @@ See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.1.0) 
 
 First release. See the [GitHub release](https://github.com/lokgar/commkit/releases/tag/v1.0.0).
 
-[Unreleased]: https://github.com/lokgar/commkit/compare/v3.16.0...HEAD
+[Unreleased]: https://github.com/lokgar/commkit/compare/v3.16.1...HEAD
+[3.16.1]: https://github.com/lokgar/commkit/compare/v3.16.0...v3.16.1
 [3.16.0]: https://github.com/lokgar/commkit/compare/v3.15.0...v3.16.0
 [3.15.0]: https://github.com/lokgar/commkit/compare/v3.14.1...v3.15.0
 [3.14.1]: https://github.com/lokgar/commkit/compare/v3.14.0...v3.14.1

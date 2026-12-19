@@ -30,7 +30,7 @@ from .._common import (
     _validate_w_init,
 )
 from ..pilots import _deboost_pilot_samples
-from ..result import EqualizerState, _check_state
+from ..result import EqualizerResult, EqualizerState, _check_state
 lazy from ...._cuda.graphs import GraphRunner
 
 
@@ -328,6 +328,36 @@ def _block_state(
         lead=run.lead,
         overlap=run.n_sym - run.resume,
         carrier=carrier,
+    )
+
+
+def _block_result(
+    run: _Block,
+    y_all: ArrayType,
+    e_all: ArrayType,
+    state: EqualizerState,
+    *,
+    num_train_symbols: int = 0,
+    weights_history: ArrayType | None = None,
+    phase_trajectory: ArrayType | None = None,
+) -> EqualizerResult:
+    """The ``EqualizerResult`` of a block run's device buffers (SISO squeezed)."""
+    weights = run.h
+    if run.was_1d:
+        y_all, e_all, weights = y_all[0], e_all[0], weights[0, 0]
+        if weights_history is not None:
+            weights_history = weights_history[:, 0, 0, :]
+        if phase_trajectory is not None:
+            phase_trajectory = phase_trajectory[0]
+    return EqualizerResult(
+        y_hat=y_all,
+        weights=weights,
+        error=e_all,
+        weights_history=weights_history,
+        num_train_symbols=num_train_symbols,
+        input_norm_factor=run.eq_norm,
+        phase_trajectory=phase_trajectory,
+        state=state,
     )
 
 

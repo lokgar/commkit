@@ -338,7 +338,42 @@ def generate(
                 f"generate(): pad fills with uniform random bits, which would change "
                 f"the composition of {code!r}; size the record in whole blocks."
             )
-        num_symbols, num_blocks = _coded_layout(num_symbols, num_blocks, k, code.n, pad)
+        # From num_blocks, the symbols that hold them (rounded up with pad);
+        # from num_symbols, the whole blocks they hold (raising on a remainder
+        # without pad). The errors name the nearest exact sizes.
+        n = code.n
+        if num_blocks is not None:
+            bits_total = int(num_blocks) * n
+            if bits_total % k and not pad:
+                step = k // math.gcd(n, k)
+                low = num_blocks // step * step
+                valid = f"{low} or {low + step}" if low else f"{step}"
+                raise ValueError(
+                    f"generate(): num_blocks={num_blocks} fills {bits_total / k:g} "
+                    f"symbols of {k} bits; use num_blocks={valid}, or pad=True to "
+                    "fill the last symbol with random bits."
+                )
+            num_symbols, num_blocks = -(-bits_total // k), int(num_blocks)
+        else:
+            assert num_symbols is not None
+            bits_total = int(num_symbols) * k
+            num_blocks = bits_total // n
+            if num_blocks == 0:
+                raise ValueError(
+                    f"generate(): num_symbols={num_symbols} carries {bits_total} "
+                    f"bits, fewer than one code block of {n}."
+                )
+            if bits_total % n and not pad:
+                step = n // math.gcd(n, k)  # the shortest record of whole blocks
+                low = num_symbols // step * step
+                valid = f"{low} or {low + step}" if low else f"{step}"
+                raise ValueError(
+                    f"generate(): num_symbols={num_symbols} carries {bits_total} "
+                    f"bits, not a multiple of the code's block length {n}; use "
+                    f"num_symbols={valid}, num_blocks= to size the record in "
+                    "blocks, or pad=True to fill the rest with random bits."
+                )
+            num_symbols = int(num_symbols)
         info_bits = gen.integers(
             0, 2, size=(num_channels, num_blocks * code.k), dtype="int8"
         )
@@ -396,45 +431,3 @@ def generate(
             code=code,
         ),
     )
-
-
-def _coded_layout(
-    num_symbols: int | None, num_blocks: int | None, m: int, n: int, pad: bool
-) -> tuple[int, int]:
-    """``(num_symbols, num_blocks)`` of a coded record of ``n``-bit blocks.
-
-    From ``num_blocks``, the symbols that hold them (rounded up with
-    ``pad``); from ``num_symbols``, the whole blocks they hold (raising on
-    a remainder without ``pad``).  The error names the nearest exact sizes.
-    """
-    step_symbols = n // math.gcd(n, m)  # the shortest record of whole blocks
-    step_blocks = m // math.gcd(n, m)
-    if num_blocks is not None:
-        bits = int(num_blocks) * n
-        if bits % m and not pad:
-            low = num_blocks // step_blocks * step_blocks
-            valid = f"{low} or {low + step_blocks}" if low else f"{step_blocks}"
-            raise ValueError(
-                f"generate(): num_blocks={num_blocks} fills {bits / m:g} symbols of "
-                f"{m} bits; use num_blocks={valid}, or pad=True to fill the last "
-                "symbol with random bits."
-            )
-        return -(-bits // m), int(num_blocks)
-    assert num_symbols is not None
-    total = int(num_symbols) * m
-    blocks = total // n
-    if blocks == 0:
-        raise ValueError(
-            f"generate(): num_symbols={num_symbols} carries {total} bits, fewer than "
-            f"one code block of {n}."
-        )
-    if total % n and not pad:
-        low = num_symbols // step_symbols * step_symbols
-        valid = f"{low} or {low + step_symbols}" if low else f"{step_symbols}"
-        raise ValueError(
-            f"generate(): num_symbols={num_symbols} carries {total} bits, not a "
-            f"multiple of the code's block length {n}; use num_symbols={valid}, "
-            "num_blocks= to size the record in blocks, or pad=True to fill the "
-            "rest with random bits."
-        )
-    return int(num_symbols), blocks

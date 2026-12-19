@@ -257,9 +257,51 @@ def _track(
     if how.joint_channels:
         curves = curves.mean(axis=0, keepdims=True)
         power_curves = power_curves.mean(axis=0, keepdims=True)
-    amplitude, tau0, drift, polarity = _fit_s_curve(
-        curves, power_curves if power else None, offsets, block
-    )
+    # The S-curve amplitude A, strobe phase τ0 of symbol 0, timing drift ε
+    # (symbol periods per symbol) and detector sign ±1 per row, from the
+    # block means (R, B, J) of ted_curve. Block b's first harmonic
+    # e(τ) = -A sin(2π(τ - τ_b)) is the phasor A e^{2πiτ_b}. Under a clock
+    # offset τ_b drifts by ε per symbol. The phasors are summed coherently
+    # along the drift that maximizes the sum, searched over the unambiguous
+    # ±0.5 cycle per block on a grid of 1/(16 B) (under 1 % loss at the last
+    # block); the loss within a block, sinc(ε · block), is divided out. For
+    # the power detector, if the fitted lock phase coincides with the minimum
+    # (rather than maximum) of E[|x|²], polarity flips by -1 and τ0 shifts by
+    # 0.5 symbol.
+    # e(τ) = a cos 2πτ + b sin 2πτ = -A sin(2π(τ - τ_b)): i(a + ib) = A e^{2πiτ_b}
+    z = 2j * np.mean(curves * np.exp(2j * np.pi * offsets), axis=-1)
+    num_blocks = z.shape[-1]
+    # drift per block in cycles, on a grid of 1/(16 B) across ±0.5: the
+    # peak of a 4B-point spectrum, refined by two grid steps either side
+    # (one block cannot measure it)
+    b = np.arange(num_blocks)
+    cycles = np.zeros(z.shape[0])
+    if num_blocks > 1:
+        peak = np.argmax(np.abs(fft(z, n=4 * num_blocks)), axis=-1)
+        coarse = (peak / (4 * num_blocks) + 0.5) % 1.0 - 0.5
+        best = np.full(z.shape[0], -1.0)
+        for step in range(-2, 3):
+            d = coarse + step / (16 * num_blocks)
+            size = np.abs(np.sum(z * np.exp(-2j * np.pi * np.outer(d, b)), axis=-1))
+            better = size > best
+            cycles[better], best[better] = d[better], size[better]
+    drift = cycles / block  # symbol periods per symbol
+    shift = np.exp(-2j * np.pi * np.outer(cycles, b))
+    ref = np.mean(z * shift, axis=-1)
+    polarity = np.ones(z.shape[0], dtype=np.float64)
+    if power:
+        # Power peaks at true symbol instants (P(0) > P(0.5) for rolloff > 0):
+        # if inverted relative to ref, flip detector sign and shift by 0.5 sym.
+        zp = 2.0 * np.mean(power_curves * np.exp(2j * np.pi * offsets), axis=-1)
+        pref = np.mean(zp * shift, axis=-1)
+        contrast = np.real(pref * np.conj(ref)) / np.maximum(np.abs(ref), 1e-30)
+        flip = contrast < -0.05
+        polarity = np.where(flip, -1.0, 1.0)
+        ref = np.where(flip, -ref, ref)
+    amplitude = np.abs(ref) / np.sinc(drift * block)
+    # block 0 is centred on symbol (block + 1) / 2
+    tau0 = np.angle(ref) / (2 * np.pi) - drift * (block + 1) / 2
+    tau0 = (tau0 + 0.5) % 1.0 - 0.5  # in [-0.5, 0.5)
     if np.any(amplitude < _MIN_CURVE_AMPLITUDE):
         raise ValueError(
             f"Gardner(method={how.method!r}): the detector sees no clock tone "
@@ -289,68 +331,32 @@ def _track(
     k = int(count.min())
     pos = pos[:, :k] - pad
     err = err[:, :k]
-    _check_lock(pos / sps - np.arange(k), gains[:, 0] * kd / 4.0, how)
+    # Cycle slips, and an offset at the loop's bound, are warned about.
+    trajectory = pos / sps - np.arange(k)
+    bandwidth = gains[:, 0] * kd / 4.0
+    first = _first_slip(trajectory, bandwidth)
+    if np.any(first >= 0):
+        logger.warning(
+            "Gardner clock recovery slipped whole symbols (first near symbol "
+            "%d): after a slip, output symbols no longer match the transmitted "
+            "ones in order.  Use a smaller normalized_bandwidth (B·T = %s).",
+            int(first[first >= 0].min()),
+            ", ".join(f"{bt:.1e}" for bt in np.unique(bandwidth)),
+        )
+    ppm = _offset_ppm(trajectory)
+    if np.any(np.abs(ppm) > 0.95 * how.max_offset_ppm):
+        logger.warning(
+            "Gardner clock recovery: the offset %s ppm is at the loop's bound "
+            "max_offset_ppm=%g: the loop lost lock, or the clock is further off and "
+            "the timing lags; raise max_offset_ppm.",
+            np.array2string(ppm, precision=1),
+            how.max_offset_ppm,
+        )
     if rows != C:
         pos = np.repeat(pos, C, axis=0)
         err = np.repeat(err, C, axis=0)
         kd = np.repeat(kd, C)
     return pos, kd, err
-
-
-def _fit_s_curve(
-    curves: np.ndarray,
-    power_curves: np.ndarray | None,
-    offsets: np.ndarray,
-    block: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """S-curve amplitude ``A``, strobe phase ``τ0`` of symbol 0, timing
-    drift ``ε`` (symbol periods per symbol) and detector sign ``±1`` per row,
-    from the block means ``(R, B, J)`` of :func:`ted_curve`.
-
-    Block ``b``'s first harmonic ``e(τ) = -A sin(2π(τ - τ_b))`` is the
-    phasor ``A e^{2πiτ_b}``.  Under a clock offset ``τ_b`` drifts by ``ε``
-    per symbol.  The phasors are summed coherently along the drift that
-    maximizes the sum, searched over the unambiguous ``±0.5`` cycle per
-    block on a grid of ``1/(16 B)`` (under 1 % loss at the last block); the
-    loss within a block, ``sinc(ε · block)``, is divided out.  For the power
-    detector, if the fitted lock phase coincides with the minimum (rather than
-    maximum) of ``E[|x|²]``, polarity flips by ``-1`` and ``τ0`` shifts by
-    0.5 symbol.
-    """
-    # e(τ) = a cos 2πτ + b sin 2πτ = -A sin(2π(τ - τ_b)): i(a + ib) = A e^{2πiτ_b}
-    z = 2j * np.mean(curves * np.exp(2j * np.pi * offsets), axis=-1)
-    num_blocks = z.shape[-1]
-    # drift per block in cycles, on a grid of 1/(16 B) across ±0.5: the
-    # peak of a 4B-point spectrum, refined by two grid steps either side
-    # (one block cannot measure it)
-    b = np.arange(num_blocks)
-    cycles = np.zeros(z.shape[0])
-    if num_blocks > 1:
-        peak = np.argmax(np.abs(fft(z, n=4 * num_blocks)), axis=-1)
-        coarse = (peak / (4 * num_blocks) + 0.5) % 1.0 - 0.5
-        best = np.full(z.shape[0], -1.0)
-        for step in range(-2, 3):
-            d = coarse + step / (16 * num_blocks)
-            size = np.abs(np.sum(z * np.exp(-2j * np.pi * np.outer(d, b)), axis=-1))
-            better = size > best
-            cycles[better], best[better] = d[better], size[better]
-    drift = cycles / block  # symbol periods per symbol
-    shift = np.exp(-2j * np.pi * np.outer(cycles, b))
-    ref = np.mean(z * shift, axis=-1)
-    polarity = np.ones(z.shape[0], dtype=np.float64)
-    if power_curves is not None:
-        # Power peaks at true symbol instants (P(0) > P(0.5) for rolloff > 0):
-        # if inverted relative to ref, flip detector sign and shift by 0.5 sym.
-        zp = 2.0 * np.mean(power_curves * np.exp(2j * np.pi * offsets), axis=-1)
-        pref = np.mean(zp * shift, axis=-1)
-        contrast = np.real(pref * np.conj(ref)) / np.maximum(np.abs(ref), 1e-30)
-        flip = contrast < -0.05
-        polarity = np.where(flip, -1.0, 1.0)
-        ref = np.where(flip, -ref, ref)
-    amplitude = np.abs(ref) / np.sinc(drift * block)
-    # block 0 is centred on symbol (block + 1) / 2
-    tau0 = np.angle(ref) / (2 * np.pi) - drift * (block + 1) / 2
-    return amplitude, (tau0 + 0.5) % 1.0 - 0.5, drift, polarity  # τ0 in [-0.5, 0.5)
 
 
 def _first_slip(trajectory: np.ndarray, bandwidth: np.ndarray) -> np.ndarray:
@@ -370,28 +376,6 @@ def _first_slip(trajectory: np.ndarray, bandwidth: np.ndarray) -> np.ndarray:
         if bad.any():
             first[r] = int(np.argmax(bad))
     return first
-
-
-def _check_lock(trajectory: np.ndarray, bandwidth: np.ndarray, how: Gardner) -> None:
-    """Log a WARNING for cycle slips and for an offset at the loop's bound."""
-    first = _first_slip(trajectory, bandwidth)
-    if np.any(first >= 0):
-        logger.warning(
-            "Gardner clock recovery slipped whole symbols (first near symbol "
-            "%d): after a slip, output symbols no longer match the transmitted "
-            "ones in order.  Use a smaller normalized_bandwidth (B·T = %s).",
-            int(first[first >= 0].min()),
-            ", ".join(f"{bt:.1e}" for bt in np.unique(bandwidth)),
-        )
-    ppm = _offset_ppm(trajectory)
-    if np.any(np.abs(ppm) > 0.95 * how.max_offset_ppm):
-        logger.warning(
-            "Gardner clock recovery: the offset %s ppm is at the loop's bound "
-            "max_offset_ppm=%g: the loop lost lock, or the clock is further off and "
-            "the timing lags; raise max_offset_ppm.",
-            np.array2string(ppm, precision=1),
-            how.max_offset_ppm,
-        )
 
 
 def _offset_ppm(trajectory: np.ndarray) -> np.ndarray:

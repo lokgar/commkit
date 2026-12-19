@@ -564,9 +564,30 @@ def correct_fiber_propagation(
     if method == "whole_record":
         out = backpropagate(field)
     else:
-        out = _overlap_save_blocks(
-            field, xp, guard=_link_guard(link, sampling_rate), run=backpropagate
+        # The guard on each side of a block: 1.25 times the largest group delay
+        # τ(ω) = β₂L ω + β₃L ω²/2 over the sampled band, plus a few samples for
+        # the band-limited tails.
+        fiber = link.fiber
+        total_ps_nm = fiber.dispersion_ps_nm_km * link.span_length_km * link.num_spans
+        kw = {
+            "dispersion_ps_nm": total_ps_nm,
+            "center_wavelength_nm": link.center_wavelength_nm,
+        }
+        b2 = beta2_length(**kw)
+        slope = fiber.dispersion_slope_ps_nm2_km
+        b3 = (
+            0.0
+            if slope is None
+            else beta3_length(
+                dispersion_slope_ps_nm2=slope * link.span_length_km * link.num_spans,
+                **kw,
+            )
         )
+        omega = np.linspace(-np.pi, np.pi, 1025) * sampling_rate
+        tau = b2 * omega + 0.5 * b3 * omega**2
+        max_delay = float(np.max(np.abs(tau))) * sampling_rate
+        guard = int(math.ceil(_TAPS_MARGIN * max_delay)) + 8
+        out = _overlap_save_blocks(field, xp, guard=guard, run=backpropagate)
     out *= out.real.dtype.type(1.0 / scale)
     return inp.wrap(restore_1d(was_1d, out))
 
@@ -580,35 +601,6 @@ _MIN_BLOCK = 4096
 #: 2**20 samples); the GPU needs large ones to fill the device.
 _BATCH_SAMPLES_CPU = 1 << 16
 _BATCH_SAMPLES_GPU = 1 << 21
-
-
-def _link_guard(link: Any, sampling_rate: float) -> int:
-    """Guard in samples on each side of a DBP block.
-
-    1.25 times the maximum absolute group delay
-    ``τ(ω) = β₂L ω + β₃L ω²/2`` over the sampled band, plus a few samples
-    for the band-limited tails.
-    """
-    fiber = link.fiber
-    total_ps_nm = fiber.dispersion_ps_nm_km * link.span_length_km * link.num_spans
-    kw = {
-        "dispersion_ps_nm": total_ps_nm,
-        "center_wavelength_nm": link.center_wavelength_nm,
-    }
-    b2 = beta2_length(**kw)
-    slope = fiber.dispersion_slope_ps_nm2_km
-    b3 = (
-        0.0
-        if slope is None
-        else beta3_length(
-            dispersion_slope_ps_nm2=slope * link.span_length_km * link.num_spans,
-            **kw,
-        )
-    )
-    omega = np.linspace(-np.pi, np.pi, 1025) * sampling_rate
-    tau = b2 * omega + 0.5 * b3 * omega**2
-    max_delay = float(np.max(np.abs(tau))) * sampling_rate
-    return int(math.ceil(_TAPS_MARGIN * max_delay)) + 8
 
 
 def _overlap_save_blocks(

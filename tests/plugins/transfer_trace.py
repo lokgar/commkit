@@ -81,7 +81,6 @@ _DOCUMENTED: dict[str, str] = {
     + " (training symbols, pilot mask)",
     "equalization/adaptive/pilots.py::_deboost_pilot_samples": _HOST_VALUE
     + " (pilot mask)",
-    "equalization/adaptive/_sequential/_setup.py::_unpack_result": _RECURSION,
     "equalization/polarization.py::_jones_at_grid_points": _HOST_VALUE + " (taps)",
     "equalization/sequence.py::mlse": _RECURSION + " (Viterbi over the ISI states)",
     "equalization/adaptive/_sequential/_setup.py::_assemble_sequential": _RECURSION,

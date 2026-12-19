@@ -195,22 +195,130 @@ def plot_filter_response(
             xp = dispatch(response.response)[1]
             peak = float(xp.max(xp.abs(response.response)))
             gain = peak if peak > 0 else 1.0
-    style = _Style(label=label, relative=relative, annotations=annotations)
     for q, axis in zip(selected, axes, strict=True):
         if q in ("impulse", "step"):
-            y = (
+            y = to_device(
                 impulse_response(system, num_samples=num_impulse_samples)
                 if q == "impulse"
-                else step_response(system, num_samples=num_impulse_samples)
+                else step_response(system, num_samples=num_impulse_samples),
+                "cpu",
             )
-            default_title, is_complex = _time_panel(
-                axis, q, to_device(y, "cpu"), units, gain=gain, style=style
+            count = y.size
+            n = np.arange(count)
+            t = (n - units.origin) / units.per_sample
+            if relative and q == "impulse":
+                y_peak = float(np.max(np.abs(y)))
+                y = y / y_peak if y_peak > 0 else y
+            elif q == "step":
+                y = y / gain
+            # Complex responses are drawn as I and Q.
+            is_complex = bool(np.iscomplexobj(y))
+            parts = (
+                [(y.real, f"{label} I" if label else "Real"),
+                 (y.imag, f"{label} Q" if label else "Imag")]
+                if is_complex
+                else [(y, label)]
+            )  # fmt: skip
+            # Markers on the samples centre + k * sps of an impulse response,
+            # for an integer sps above 1.
+            on = (
+                (n - units.centre) % int(units.sps) == 0
+                if units.sps is not None
+                and units.sps > 1
+                and float(units.sps) == int(units.sps)
+                else None
             )
+            for part, part_label in parts:
+                (line,) = axis.plot(t, part, label=part_label)
+                if annotations and q == "impulse" and on is not None:
+                    axis.plot(
+                        t[on],
+                        part[on],
+                        "o",
+                        color=line.get_color(),
+                        linestyle="none",
+                        gid=_SYMBOL_INSTANTS,
+                    )
+                elif annotations and q == "step":
+                    _guide(axis, float(part[-1]), gid=_GUIDE_FINAL)
+            axis.set_xlabel(
+                units.label("Time [s]", "Time [Symbol Periods]", "Time [Samples]")
+            )
+            axis.set_ylabel("Relative Amplitude" if relative else "Amplitude")
+            if units.sampling_rate is not None:
+                _set_eng_formatter(axis, "x")
+            elif count > 1 and t[-1] - t[0] >= 2:
+                axis.xaxis.set_major_locator(ticker.MaxNLocator(integer=True))
+            default_title = "Impulse Response" if q == "impulse" else "Step Response"
         else:
             assert response is not None
-            default_title, is_complex = _frequency_panel(
-                axis, q, response, units, gain=gain, fit=quantity is None, style=style
+            is_complex = False
+            fs = units.sampling_rate
+            f_host = to_device(response.frequencies, "cpu")
+            h = to_device(response.response, "cpu")
+            if q == "magnitude":
+                y = linear_to_db(np.abs(h) / gain + 1e-12, power=False)
+                ylabel = "Relative Magnitude [dB]" if relative else "Magnitude [dB]"
+                default_title = "Frequency Response (Magnitude)"
+            elif q == "phase":
+                # Cycles per sample, for the phase of the time reference.
+                f_cycles = f_host / fs if fs is not None else f_host
+                aligned = h * np.exp(2j * np.pi * units.origin * f_cycles)
+                # Unwrapping twice the phase and halving it removes the jumps
+                # of π where the amplitude changes sign (the stopband zeros of
+                # a linear-phase filter), which np.unwrap would turn up or down
+                # by rounding; true wraps of 2π go as well.
+                y = np.unwrap(2 * np.angle(aligned).astype(np.float64)) / 2
+                ylabel, default_title = "Phase [rad]", "Frequency Response (Phase)"
+            else:
+                delay = to_device(response.group_delay, "cpu").astype(np.float64)
+                # Seconds with a sampling rate, otherwise samples.
+                y = delay - units.origin / (fs or 1.0)
+                if fs is None:
+                    y = y / (units.sps or 1.0)
+                ylabel = units.label(
+                    "Group Delay [s]",
+                    "Group Delay [Symbol Periods]",
+                    "Group Delay [Samples]",
+                )
+                default_title = "Group Delay"
+            f_axis = f_host * units.freq_scale
+            axis.plot(f_axis, y, label=label)
+            # One sample in the displayed delay unit.
+            floor = {"magnitude": 0.1, "phase": 0.01}.get(q, 0.01 / units.per_sample)
+            # Autoscaling a curve that is flat up to rounding (a constant group
+            # delay, an all-pass magnitude) would zoom into the rounding: widen
+            # the data limits to at least floor, so it holds through later
+            # overlays and redraws, and an explicit ylim still wins.
+            finite = y[np.isfinite(y)]
+            if finite.size and float(finite.max()) - float(finite.min()) < floor:
+                mid = (float(finite.min()) + float(finite.max())) / 2
+                x0 = float(f_axis[0])
+                axis.update_datalim(
+                    [(x0, mid - floor / 2), (x0, mid + floor / 2)], updatex=False
+                )
+                axis.autoscale_view(scalex=False)
+            if annotations and q == "magnitude":
+                _guide(axis, float(np.max(y)) - 3.0, gid=_GUIDE_3DB)
+                if units.sps is not None:
+                    half_rate = fs / (2 * units.sps) if fs is not None else 0.5
+                    for edge in (-half_rate, half_rate):
+                        if f_axis[0] <= edge <= f_axis[-1]:
+                            _guide(axis, edge, gid=_GUIDE_NYQUIST, vertical=True)
+            if quantity is None:  # all panels: fit the frequency grid
+                axis.set_xlim(f_axis[0], f_axis[-1])
+            axis.set_xlabel(
+                units.label(
+                    "Frequency [Hz]",
+                    "Frequency [Symbol Rates]",
+                    "Frequency [Cycles/Sample]",
+                )
             )
+            axis.set_ylabel(ylabel)
+            if fs is not None:
+                _set_eng_formatter(axis, "x")
+                if q == "group_delay":
+                    _set_eng_formatter(axis, "y")
         axis.set_title(title if title is not None else default_title)
         if legend is None and is_complex:
             axis.legend()
@@ -253,147 +361,3 @@ class _Units:
         if self.sampling_rate is not None:
             return seconds
         return symbols if self.sps is not None else samples
-
-
-@dataclass(frozen=True)
-class _Style:
-    """The caller's ``label``, ``relative`` and ``annotations``."""
-
-    label: str | None
-    relative: bool
-    annotations: bool
-
-
-def _time_panel(
-    axis: Any,
-    q: str,
-    y: np.ndarray,
-    units: _Units,
-    *,
-    gain: float,
-    style: _Style,
-) -> tuple[str, bool]:
-    """Draw the impulse or step response ``y`` (host); return the default
-    title and whether ``y`` is complex (drawn as I and Q)."""
-    count = y.size
-    n = np.arange(count)
-    t = (n - units.origin) / units.per_sample
-    if style.relative and q == "impulse":
-        peak = float(np.max(np.abs(y)))
-        y = y / peak if peak > 0 else y
-    elif q == "step":
-        y = y / gain
-    is_complex = bool(np.iscomplexobj(y))
-    parts = (
-        [(y.real, f"{style.label} I" if style.label else "Real"),
-         (y.imag, f"{style.label} Q" if style.label else "Imag")]
-        if is_complex
-        else [(y, style.label)]
-    )  # fmt: skip
-    sps = units.sps
-    # Markers on the samples centre + k * sps of an impulse response, for an
-    # integer sps above 1.
-    on = (
-        (n - units.centre) % int(sps) == 0
-        if sps is not None and sps > 1 and float(sps) == int(sps)
-        else None
-    )
-    for part, part_label in parts:
-        (line,) = axis.plot(t, part, label=part_label)
-        if style.annotations and q == "impulse" and on is not None:
-            axis.plot(
-                t[on],
-                part[on],
-                "o",
-                color=line.get_color(),
-                linestyle="none",
-                gid=_SYMBOL_INSTANTS,
-            )
-        elif style.annotations and q == "step":
-            _guide(axis, float(part[-1]), gid=_GUIDE_FINAL)
-    axis.set_xlabel(units.label("Time [s]", "Time [Symbol Periods]", "Time [Samples]"))
-    axis.set_ylabel("Relative Amplitude" if style.relative else "Amplitude")
-    if units.sampling_rate is not None:
-        _set_eng_formatter(axis, "x")
-    elif count > 1 and t[-1] - t[0] >= 2:
-        axis.xaxis.set_major_locator(ticker.MaxNLocator(integer=True))
-    title = "Impulse Response" if q == "impulse" else "Step Response"
-    return title, is_complex
-
-
-def _frequency_panel(
-    axis: Any,
-    q: str,
-    response: Any,
-    units: _Units,
-    *,
-    gain: float,
-    fit: bool,
-    style: _Style,
-) -> tuple[str, bool]:
-    """Draw the magnitude, phase or group delay of ``response``; return the
-    default title and ``False`` (never complex).  ``fit`` sets the x-limits
-    to the frequency grid."""
-    fs = units.sampling_rate
-    f_host = to_device(response.frequencies, "cpu")
-    h = to_device(response.response, "cpu")
-    if q == "magnitude":
-        y = linear_to_db(np.abs(h) / gain + 1e-12, power=False)
-        ylabel = "Relative Magnitude [dB]" if style.relative else "Magnitude [dB]"
-        title = "Frequency Response (Magnitude)"
-    elif q == "phase":
-        # Cycles per sample, for the phase of the time reference.
-        f_cycles = f_host / fs if fs is not None else f_host
-        aligned = h * np.exp(2j * np.pi * units.origin * f_cycles)
-        # Unwrapping twice the phase and halving it removes the jumps of π
-        # where the amplitude changes sign (the stopband zeros of a
-        # linear-phase filter), which np.unwrap would turn up or down by
-        # rounding; true wraps of 2π go as well.
-        y = np.unwrap(2 * np.angle(aligned).astype(np.float64)) / 2
-        ylabel, title = "Phase [rad]", "Frequency Response (Phase)"
-    else:
-        delay = to_device(response.group_delay, "cpu").astype(np.float64)
-        # Seconds with a sampling rate, otherwise samples.
-        y = delay - units.origin / (fs or 1.0)
-        if fs is None:
-            y = y / (units.sps or 1.0)
-        ylabel = units.label(
-            "Group Delay [s]", "Group Delay [Symbol Periods]", "Group Delay [Samples]"
-        )
-        title = "Group Delay"
-    x = f_host * units.freq_scale
-    axis.plot(x, y, label=style.label)
-    # One sample in the displayed delay unit.
-    floor = {"magnitude": 0.1, "phase": 0.01}.get(q, 0.01 / units.per_sample)
-    # Autoscaling a curve that is flat up to rounding (a constant group
-    # delay, an all-pass magnitude) would zoom into the rounding: widen the
-    # data limits to at least floor, so it holds through later overlays and
-    # redraws, and an explicit ylim still wins.
-    finite = y[np.isfinite(y)]
-    if finite.size and float(finite.max()) - float(finite.min()) < floor:
-        centre = (float(finite.min()) + float(finite.max())) / 2
-        axis.update_datalim(
-            [(float(x[0]), centre - floor / 2), (float(x[0]), centre + floor / 2)],
-            updatex=False,
-        )
-        axis.autoscale_view(scalex=False)
-    if style.annotations and q == "magnitude":
-        _guide(axis, float(np.max(y)) - 3.0, gid=_GUIDE_3DB)
-        if units.sps is not None:
-            half_rate = fs / (2 * units.sps) if fs is not None else 0.5
-            for edge in (-half_rate, half_rate):
-                if x[0] <= edge <= x[-1]:
-                    _guide(axis, edge, gid=_GUIDE_NYQUIST, vertical=True)
-    if fit:
-        axis.set_xlim(x[0], x[-1])
-    axis.set_xlabel(
-        units.label(
-            "Frequency [Hz]", "Frequency [Symbol Rates]", "Frequency [Cycles/Sample]"
-        )
-    )
-    axis.set_ylabel(ylabel)
-    if fs is not None:
-        _set_eng_formatter(axis, "x")
-        if q == "group_delay":
-            _set_eng_formatter(axis, "y")
-    return title, False

@@ -27,62 +27,6 @@ lazy from . import _numba_loops
 __all__ = ["Tikhonov"]
 
 
-def _sskf_smoother(
-    phi_obs: ArrayType,
-    sigma_p2: float,
-    sigma_v2: float,
-    sp: Any,
-    xp: Any,
-) -> ArrayType:
-    """Approximate the RTS smoother by a steady-state Kalman gain and ``filtfilt``.
-
-    The sequential Kalman recursion is replaced by a first-order IIR filter
-    whose gain solves the discrete algebraic Riccati equation; running it
-    forward and backward (``filtfilt``) equals the RTS smoother in steady
-    state.  It runs on the input's device (``sp.signal.filtfilt``).
-
-    The approximation is close when ``B >> 1/K_∞`` (typically ``B > 20``).
-    Below 7 blocks (the ``filtfilt`` minimum) the exact RTS kernel runs on
-    the CPU instead.
-
-    Parameters
-    ----------
-    phi_obs : ndarray
-        Noisy block phases in radians, float64, ``(R, B)``.
-    sigma_p2, sigma_v2 : float
-        Process and observation noise variances per block.
-    sp : module
-        ``scipy`` or ``cupyx.scipy``, from ``dispatch``.
-    xp : module
-        ``numpy`` or ``cupy``, from ``dispatch``.
-
-    Returns
-    -------
-    ndarray
-        Smoothed phases, float64, ``(R, B)``, on the device of ``phi_obs``.
-    """
-    # filtfilt requires at least padlen * 2 + 1 samples; padlen = 3 * max(len(b), len(a)) = 6
-    if phi_obs.shape[-1] < 7:
-        phi_np = to_device(phi_obs, "cpu")
-        rts = _numba_loops.rts_smoother
-        return xp.asarray(
-            np.stack([rts(row, float(sigma_p2), float(sigma_v2)) for row in phi_np])
-        )
-
-    # Steady-state prediction error covariance from discrete Riccati equation:
-    #   p² - σ_p²·p - σ_p²·σ_v² = 0  ->  p = (σ_p² + √(σ_p⁴ + 4σ_p²σ_v²)) / 2
-    p_ss = (sigma_p2 + float(np.sqrt(sigma_p2**2 + 4.0 * sigma_p2 * sigma_v2))) / 2.0
-    K_ss = p_ss / (p_ss + sigma_v2)
-
-    # Forward IIR:  y[k] = (1-K)·y[k-1] + K·x[k]
-    #   H(z) = K / (1 - (1-K)·z⁻¹)
-    # filtfilt applies forward + backward  ->  zero-phase, ≡ RTS smoother at
-    # steady state.
-    b = [K_ss]
-    a = [1.0, -(1.0 - K_ss)]
-    return sp.signal.filtfilt(b, a, phi_obs, axis=-1)
-
-
 @dataclass(frozen=True)
 class Tikhonov:
     r"""MAP phase estimation with a Wiener (Tikhonov) phase-noise prior.
@@ -208,14 +152,27 @@ def _tikhonov(
     if joint:  # rows are copies of the joint trajectory
         phi_u = phi_u[:1]
 
-    if method.smoother == "rts":
+    # filtfilt needs at least 7 blocks (padlen = 3 * max(len(b), len(a)) = 6),
+    # so shorter records take the exact smoother.
+    if method.smoother == "rts" or phi_u.shape[-1] < 7:
         phi_u_np = to_device(phi_u, "cpu")  # (R, N_blocks) float64
         rts = _numba_loops.rts_smoother
         phi_smooth = xp.asarray(
             np.stack([rts(row, float(sigma_p2), float(sigma_v2)) for row in phi_u_np])
         )
     else:
-        phi_smooth = _sskf_smoother(phi_u, sigma_p2, sigma_v2, sp, xp)
+        # The steady-state Kalman gain as a first-order IIR, run forward and
+        # backward (filtfilt): zero-phase, and equal to the RTS smoother in
+        # steady state (close for B >> 1/K, typically B > 20), on the input's
+        # device. The steady-state prediction error covariance solves the
+        # discrete Riccati equation
+        #   p² - σ_p²·p - σ_p²·σ_v² = 0  ->  p = (σ_p² + √(σ_p⁴ + 4σ_p²σ_v²)) / 2,
+        # and the forward filter is y[k] = (1-K)·y[k-1] + K·x[k].
+        p_ss = (
+            sigma_p2 + float(np.sqrt(sigma_p2**2 + 4.0 * sigma_p2 * sigma_v2))
+        ) / 2.0
+        K_ss = p_ss / (p_ss + sigma_v2)
+        phi_smooth = sp.signal.filtfilt([K_ss], [1.0, -(1.0 - K_ss)], phi_u, axis=-1)
     est = _block_phase_estimate(phi_smooth, method.cycle_slip, M, N, C, block_size, xp)
     _log_phase_summary(
         est.value,
