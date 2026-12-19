@@ -390,7 +390,7 @@ def _offset_ppm(trajectory: np.ndarray) -> np.ndarray:
 
 
 def _gardner_estimate(
-    x: ArrayType, xp: Any, sps: int, how: Gardner
+    x: ArrayType, sps: int, how: Gardner
 ) -> SamplingClockOffsetEstimate:
     pos, kd, _ = _track(to_device(x, "cpu"), sps, how)
     trajectory = pos / sps - np.arange(pos.shape[-1])
@@ -451,7 +451,7 @@ def estimate_sampling_clock_offset(
     sps_int = _resolve_even_sps(inp, sps)
     x, xp, _ = dispatch(inp.samples)
     x, was_1d = as_2d(x, name="samples")
-    est = estimate_fn(x, xp, sps_int, method)
+    est = estimate_fn(x, sps_int, method)
     if logger.isEnabledFor(logging.INFO):
         logger.info(
             "Sampling-clock offset: %s ppm (Gardner, %s detector).",
@@ -532,7 +532,7 @@ def correct_sampling_clock_offset(
         )
     function_name = "correct_sampling_clock_offset()"
     inp = SignalInput(samples, function_name)
-    x, xp, _ = dispatch(inp.samples)
+    x, _, _ = dispatch(inp.samples)
     x, was_1d = as_2d(x, name="samples")
     if isinstance(how, Gardner):
         sps_int = _resolve_even_sps(inp, sps)

@@ -211,6 +211,6 @@ def correct_carrier_phase(
         inp.sampling_rate(sampling_rate)
     phase = how.value if isinstance(how, CarrierPhaseEstimate) else how
 
-    x, xp, _ = dispatch(inp.samples)
+    x, _, _ = dispatch(inp.samples)
     logger.debug("Applying carrier phase correction: shape=%s", x.shape)
     return inp.wrap(_derotate(x, phase))

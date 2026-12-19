@@ -289,7 +289,7 @@ def apply_sampling_clock_offset(samples: S, *, offset_ppm: float) -> S:
         offset_ppm, "apply_sampling_clock_offset(): offset_ppm", low=-1e6
     )
     inp = SignalInput(samples, "apply_sampling_clock_offset()")
-    x, xp, _ = dispatch(inp.samples)
+    x, _, _ = dispatch(inp.samples)
     x, was_1d = as_2d(x, name="samples")
     n_in = x.shape[-1]
     eps = offset_ppm * 1e-6
@@ -381,7 +381,8 @@ def apply_quantization(
     clipped_fraction = None
     if logger.isEnabledFor(logging.INFO):
         comps = (x.real, x.imag) if xp.iscomplexobj(x) else (x,)
-        clipped = sum(float(xp.count_nonzero(xp.abs(c) > full_scale)) for c in comps)
+        # One host sync for all the components.
+        clipped = int(sum(xp.count_nonzero(xp.abs(c) > full_scale) for c in comps))
         clipped_fraction = clipped / max(1, x.size * len(comps))
     if enob is not None and enob < num_bits:
         var = step**2 / 12 * (2 ** (2 * (num_bits - enob)) - 1)

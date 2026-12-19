@@ -74,9 +74,11 @@ def _log_phase_summary(
     """
     if not logger.isEnabledFor(logging.INFO):
         return
-    phi_np = to_device(phi, "cpu")
-    mean_deg = float(np.mean(phi_np)) * 180.0 / np.pi
-    std_deg = float(np.std(phi_np)) * 180.0 / np.pi
+    # Reduced on the device: two scalars cross, not the trajectory.
+    _, xp, _ = dispatch(phi)
+    mean_rad, std_rad = to_device(xp.stack([xp.mean(phi), xp.std(phi)]), "cpu")
+    mean_deg = float(mean_rad) * 180.0 / np.pi
+    std_deg = float(std_rad) * 180.0 / np.pi
     fmt = prefix_fmt + ": phase mean=%.2f°, std=%.2f° " + suffix_fmt
     logger.info(fmt, *prefix_args, mean_deg, std_deg, *suffix_args)
 

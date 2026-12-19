@@ -735,14 +735,12 @@ def _pilot_tones(
     phi = xp.unwrap(xp.angle(z_comb).astype(xp.float64))  # (N,)
     phi_full = xp.broadcast_to(phi[None, :], (C, N)).copy()
 
-    # Host copy of phi is needed only for the INFO summary; skip the transfer
-    # otherwise (phi_full drives the correction).
+    # The INFO summary reduces phi on the device: one scalar crosses.
     if logger.isEnabledFor(logging.INFO):
-        phi_np = to_device(phi, "cpu")
         logger.info(
             "CPR (pilot-tones, MRC): phase std=%.2f°, [K=%s, used=%s, "
             "ref=%s, B=%.3g Hz, diff_B=%.3g Hz, C=%s]",
-            float(np.std(phi_np)) * 180 / np.pi,
+            float(xp.std(phi)) * 180 / np.pi,
             K,
             used,
             ref,
