@@ -393,3 +393,68 @@ class TestOperations:
             Constellation.qam(4).llr(
                 xp.zeros(2, "complex64"), noise_var=1.0, method="x"
             )
+
+
+class TestAPSK:
+    """Constellation.apsk: the DVB-S2 rings and labels (EN 302 307-1)."""
+
+    @pytest.mark.parametrize(
+        "order, ratios, counts",
+        [(16, (2.85,), [4, 12]), (32, (2.84, 5.27), [4, 12, 16])],
+    )
+    def test_rings_and_power(self, order, ratios, counts):
+        """Unit power; the rings hold 4, 12 (and 16) points, at the given
+        ratios to the inner radius, on the standard's angles."""
+        c = Constellation.apsk(order, ring_ratios=ratios)
+        assert c.order == order and c.family == "apsk" and c.pmf is None
+        assert c.power() == pytest.approx(1.0, rel=1e-12)
+        radii, ring_of = np.unique(np.round(np.abs(c.points), 9), return_inverse=True)
+        np.testing.assert_array_equal(np.bincount(ring_of), counts)
+        np.testing.assert_allclose(radii[1:] / radii[0], ratios, rtol=1e-8)
+        steps = {4: 4, 12: 12, 16: 16}
+        for ring, count in enumerate(counts):
+            angles = np.angle(c.points[ring_of == ring]) * steps[count] / (2 * np.pi)
+            offset = 0.5 if count in (4, 12) else 0.0  # pi/4 and pi/12 offsets
+            turns = angles - offset
+            np.testing.assert_allclose(turns, np.round(turns), atol=1e-9)
+        assert "16-APSK" in repr(Constellation.apsk(16, ring_ratios=(3.15,)))
+
+    def test_labels_of_the_standard(self):
+        """Spot labels of the standard's figures: 0000 at π/4 on the outer
+        ring of 16APSK and 1100 inside it; 32APSK label 0 at π/4 on the
+        middle ring and 11000 at 0 on the outer ring.  Around every ring the
+        labels step by one bit, except the outer ring of 32APSK, whose four
+        2-bit steps (where its 16 points meet the 12 of the middle ring's
+        quadrants) the standard's mapping keeps."""
+        c16 = Constellation.apsk(16, ring_ratios=(2.85,))
+        r_in, r_out = np.unique(np.round(np.abs(c16.points), 9))
+        assert c16.points[0] == pytest.approx(r_out * np.exp(1j * np.pi / 4))
+        assert c16.points[0b1100] == pytest.approx(r_in * np.exp(1j * np.pi / 4))
+        c32 = Constellation.apsk(32, ring_ratios=(2.84, 5.27))
+        radii = np.unique(np.round(np.abs(c32.points), 9))
+        assert c32.points[0] == pytest.approx(radii[1] * np.exp(1j * np.pi / 4))
+        assert c32.points[0b11000] == pytest.approx(radii[2])
+        for c, two_bit_steps in ((c16, [0, 0]), (c32, [0, 0, 4])):
+            ring_of = np.unique(np.round(np.abs(c.points), 9), return_inverse=True)[1]
+            for ring, expected in enumerate(two_bit_steps):
+                idx = np.flatnonzero(ring_of == ring)
+                idx = idx[np.argsort(np.angle(c.points[idx]))]
+                steps = [bin(a ^ b).count("1") for a, b in zip(idx, np.roll(idx, -1))]
+                assert max(steps) <= 2 and steps.count(2) == expected
+
+    def test_demap_roundtrip(self, xp, xpt):
+        c = Constellation.apsk(32, ring_ratios=(2.53, 4.30))
+        bits = xp.asarray(np.random.default_rng(3).integers(0, 2, 32 * 5, np.int8))
+        xpt.assert_array_equal(c.demap(c.map(bits)), bits)
+
+    def test_validation(self):
+        with pytest.raises(ValueError, match="16 or 32"):
+            Constellation.apsk(64, ring_ratios=(2.0, 3.0))
+        with pytest.raises(ValueError, match="1 ring ratio"):
+            Constellation.apsk(16, ring_ratios=(2.84, 5.27))
+        with pytest.raises(ValueError, match="2 ring ratio"):
+            Constellation.apsk(32, ring_ratios=2.84)
+        with pytest.raises(ValueError, match="ring_ratios"):
+            Constellation.apsk(16, ring_ratios=(0.9,))
+        with pytest.raises(ValueError, match="increase"):
+            Constellation.apsk(32, ring_ratios=(5.27, 2.84))

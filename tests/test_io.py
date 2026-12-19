@@ -356,6 +356,14 @@ class TestNPZDeviceHandling:
         assert loaded.constellation.family == "qam"
         assert loaded.constellation.order == 64
 
+    def test_apsk_roundtrip(self, tmp_path: Any) -> None:
+        """An APSK constellation keeps its points, labels and family."""
+        c = Constellation.apsk(32, ring_ratios=(2.84, 5.27))
+        sig = generate(c, num_symbols=64, symbol_rate=1e9, rng=1)
+        save_npz(sig, tmp_path / "apsk")
+        loaded = load_npz(tmp_path / "apsk.npz", device="cpu").constellation
+        assert loaded == c and loaded.family == "apsk"
+
     def test_free_function_pipeline_metrics_survive_roundtrip(
         self, tmp_path: Any, xpt: Any
     ) -> None:

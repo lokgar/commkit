@@ -21,6 +21,7 @@ NumPy arrays: they live on the host (device arrays given to the constructor
 are copied there), and methods that take data run on the data's device.
 """
 
+import itertools
 import math
 from dataclasses import dataclass, replace
 from functools import cache, cached_property
@@ -50,7 +51,27 @@ from .shaping import (
 
 __all__ = ["Constellation"]
 
-_FAMILIES = ("qam", "psk", "pam")
+_FAMILIES = ("qam", "psk", "pam", "apsk")
+
+
+# DVB-S2 APSK by label (ETSI EN 302 307-1, clauses 5.4.3 and 5.4.4): the
+# ring of each point (0 innermost) and its angle in units of pi.
+_APSK = {
+    16: (
+        np.array([1] * 12 + [0] * 4),
+        np.array([3, -3, 9, -9, 1, -1, 11, -11, 5, -5, 7, -7, 3, -3, 9, -9]) / 12,
+    ),
+    32: (
+        np.array([1] * 8 + [2] * 8 + [1, 0] * 4 + [2] * 8),
+        np.array(
+            [3, 5, -3, -5, 9, 7, -9, -7]
+            + [x * 1.5 for x in (1, 3, -2, -4, 6, 4, -7, -5)]
+            + [1, 3, -1, -3, 11, 9, -11, -9]
+            + [x * 1.5 for x in (0, 2, -1, -3, 7, 5, 8, -6)]
+        )
+        / 12,
+    ),
+}
 
 
 @dataclass(frozen=True, eq=False, repr=False)
@@ -72,7 +93,7 @@ class Constellation:
         Prior probability of each point, ``(M,)``, non-negative and
         summing to 1.  ``None`` means uniform.  Use :meth:`shaped` to build a
         Maxwell-Boltzmann prior.
-    family : {"qam", "psk", "pam"}, optional
+    family : {"qam", "psk", "pam", "apsk"}, optional
         Informational label set by the factories and shown by ``repr``.
         ``None`` for arbitrary points.  Algorithms never rely on it, and it
         does not take part in equality.
@@ -176,6 +197,83 @@ class Constellation:
         for PAM-4.
         """
         return _named("pam", order, unipolar)
+
+    @classmethod
+    def apsk(cls, order: int, *, ring_ratios: tuple[float, ...]) -> Constellation:
+        """DVB-S2 amplitude and phase-shift keying at unit average power.
+
+        Concentric PSK rings with the labels of the DVB-S2 standard [1]_:
+        16APSK has 4 points on the inner ring and 12 on the outer, 32APSK
+        4, 12 and 16.  The optimum ring ratios depend on the code rate, so
+        they are given, as the standard defines them: ``(gamma,)`` with
+        ``gamma = R2 / R1`` for 16APSK, ``(gamma1, gamma2)`` with ``gamma1 =
+        R2 / R1`` and ``gamma2 = R3 / R1`` for 32APSK.  The standard's
+        values:
+
+        ==========  =====  =====  =====  =====  =====  =====
+        code rate   2/3    3/4    4/5    5/6    8/9    9/10
+        ==========  =====  =====  =====  =====  =====  =====
+        16: gamma   3.15   2.85   2.75   2.70   2.60   2.57
+        32: gamma1         2.84   2.72   2.64   2.54   2.53
+        32: gamma2         5.27   4.87   4.64   4.33   4.30
+        ==========  =====  =====  =====  =====  =====  =====
+
+        The inner rings put the points of a few amplitudes on the angles of
+        the outer ones, which keeps the peak-to-average power low through a
+        nonlinear amplifier: the reason for APSK on satellite links.
+
+        Parameters
+        ----------
+        order : {16, 32}
+            Number of points.
+        ring_ratios : tuple of float
+            Radii relative to the inner ring: one ratio for 16APSK, two
+            increasing ones for 32APSK, each above 1.
+
+        Returns
+        -------
+        Constellation
+            The points by label (``points[i]`` carries the bits of ``i``,
+            MSB first), ``family="apsk"``.
+
+        Raises
+        ------
+        ValueError
+            If ``order`` is not 16 or 32, or the ratios are not as many,
+            above 1 and increasing.
+
+        References
+        ----------
+        .. [1] ETSI EN 302 307-1 V1.4.1, *Digital Video Broadcasting (DVB);
+           Second generation framing structure, channel coding and
+           modulation systems for Broadcasting, Interactive Services, News
+           Gathering and other broadband satellite applications; Part 1:
+           DVB-S2* (2014), clauses 5.4.3 and 5.4.4.
+
+        Examples
+        --------
+        >>> c = Constellation.apsk(16, ring_ratios=(2.85,))  # code rate 3/4
+        """
+        order = require_int(order, "order", low=2)
+        if order not in _APSK:
+            raise ValueError(f"apsk(): order must be 16 or 32, got {order}.")
+        rings, angles = _APSK[order]
+        num_ratios = int(rings.max())
+        if not isinstance(ring_ratios, tuple | list) or len(ring_ratios) != num_ratios:
+            raise ValueError(
+                f"apsk(): {order}APSK takes {num_ratios} ring ratio(s), got "
+                f"{ring_ratios!r}."
+            )
+        ratios = [
+            require_finite(r, "apsk(): ring_ratios", low=1.0, inclusive=False)
+            for r in ring_ratios
+        ]
+        if any(b <= a for a, b in itertools.pairwise(ratios)):
+            raise ValueError(f"apsk(): ring_ratios must increase, got {ring_ratios!r}.")
+        radius = np.array([1.0, *ratios])[rings]
+        points = radius * np.exp(1j * np.pi * angles)
+        points /= np.sqrt(np.mean(np.abs(points) ** 2))
+        return Constellation(points, family="apsk")
 
     def shaped(
         self, *, nu: float | None = None, entropy: float | None = None
