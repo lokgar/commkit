@@ -6,7 +6,6 @@ import numpy as np
 
 from .._array import require_finite
 from ..backend import ArrayType, dispatch, to_device
-from ..mapping._lattice import square_grid
 from ..math import _blind_gain
 from ._common import _Context, _resolve_pll_gains
 from .corrections import (
@@ -142,7 +141,7 @@ def _pll(symbols: ArrayType, method: PLL, ctx: _Context) -> CarrierPhaseEstimate
     # point is found by rounding to the closest level per axis.  The levels
     # are float64, like the loop: the decided point is exactly a
     # constellation point.
-    grid = square_grid(constellation)
+    grid = constellation._square_grid
     _is_sq_qam = grid is not None
     if grid is not None:
         _lev_min, _d_grid, _side, _ = grid

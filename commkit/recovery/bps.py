@@ -8,7 +8,7 @@ import numpy as np
 from .._array import require_int
 from ..backend import ArrayType, dispatch
 from ..logger import logger
-from ..mapping._lattice import square_grid
+from ..mapping._lattice import level_index
 from ..math import _blind_gain
 from ._common import _Context, _interp_block_phases, _mfold_unwrap, _num_blocks
 from .corrections import CycleSlip, _log_phase_summary, _repair_slips
@@ -171,7 +171,7 @@ def _bps_metrics(
     xp = dispatch(symbols)[1]
     # The lattice in float64, cast to the symbols' precision by each path
     # (slicer_params rounds it to float32, which complex128 input must not).
-    sq = square_grid(constellation)
+    sq = constellation._square_grid
     grid = (0, 0.0, 1.0) if sq is None else (sq[2], sq[0], sq[1])
     B = phasors.size
     if xp is np:
@@ -296,18 +296,14 @@ def _bps_metrics_array(
             x_rot = sym[n0:n1, None] * phasors[None, :]  # (chunk, B)
             if side > 0:
                 # Nearest grid level per component.
-                r_idx = xp.clip(
-                    xp.round((x_rot.real - lev_min) / d_grid).astype(xp.int64),
-                    0,
-                    side - 1,
+                r_near = (
+                    lev_min
+                    + level_index(x_rot.real, lev_min, d_grid, side, xp) * d_grid
                 )
-                i_idx = xp.clip(
-                    xp.round((x_rot.imag - lev_min) / d_grid).astype(xp.int64),
-                    0,
-                    side - 1,
+                i_near = (
+                    lev_min
+                    + level_index(x_rot.imag, lev_min, d_grid, side, xp) * d_grid
                 )
-                r_near = lev_min + r_idx.astype(real) * d_grid
-                i_near = lev_min + i_idx.astype(real) * d_grid
                 min_d = (
                     (x_rot.real - r_near) ** 2 + (x_rot.imag - i_near) ** 2
                 ).astype(real)

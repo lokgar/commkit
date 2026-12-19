@@ -39,7 +39,6 @@ from .._array import require_int
 from .._bits import pack_bits
 from ..backend import ArrayType, dispatch, to_device
 from ..mapping import Constellation
-from ..mapping._lattice import separable_axes
 from .base import (
     _CODECS,
     _Code,
@@ -314,7 +313,7 @@ class PAS(_Code):
         """``(m, amplitudes)``: bits per dimension and the amplitude alphabet."""
         c = self.constellation
         if c.is_complex:
-            axes = separable_axes(c)
+            axes = c._axes
             m = c.bits_per_symbol // 2
             if (
                 axes is None

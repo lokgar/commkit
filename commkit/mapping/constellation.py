@@ -39,8 +39,8 @@ from .._array import (
 from .._bits import pack_bits, unpack_bits
 from ..backend import ArrayType, _device_tables, dispatch
 from ._demap import _llr, _llr_separable, _llr_separable_gpu, _log_prior
-from ._lattice import Axis, find_separable_axes, find_square_grid
-from .gray import _biased_nearest_index, _gray_points, _nearest_index
+from ._lattice import Axis, find_separable_axes, find_square_grid, level_index
+from .gray import _gray_points, _nearest_index
 from .shaping import (
     _constellation_power,
     _entropy_bits,
@@ -431,18 +431,11 @@ class Constellation:
         the MAP one under ``pmf`` with a (validated) ``noise_var``.
 
         The hard decision behind :meth:`demap` and ``metrics.ser``; int64,
-        ``(N,)`` for ``(N,)`` symbols, on their device.
+        ``(N,)`` for ``(N,)`` symbols, on their device, computed in their
+        precision.
         """
         if noise_var is None or self.pmf is None:
             return self._nearest(symbols)
-        return self._most_probable(symbols, noise_var)
-
-    def _most_probable(self, symbols: ArrayType, noise_var: float) -> ArrayType:
-        """Index of the MAP point for each symbol (see :meth:`demap`).
-
-        int64, ``(N,)`` for ``(N,)`` symbols, on their device.  Computed in
-        the symbols' precision.
-        """
         x, xp, _ = dispatch(symbols)
         real = np.float64 if x.dtype in (np.complex128, np.float64) else np.float32
         s2 = noise_var if x.dtype.kind == "c" else 2.0 * noise_var
@@ -463,8 +456,8 @@ class Constellation:
                     )
                 ),
             )
-            i = _biased_nearest_index(x.real, re_lev, s2 * re_logp)
-            q = _biased_nearest_index(x.imag, im_lev, s2 * im_logp)
+            i = _nearest_index(x.real, re_lev, s2 * re_logp)
+            q = _nearest_index(x.imag, im_lev, s2 * im_logp)
             _, _, side, lut = grid
             (lut_dev,) = _device_tables(self, "grid", xp, lambda: (lut,))
             return lut_dev[i * side + q]
@@ -474,7 +467,7 @@ class Constellation:
             xp,
             lambda: (_log_prior(self.pmf, self.order).astype(real),),
         )
-        return _biased_nearest_index(x, self._points_for(x, xp), s2 * log_prior)
+        return _nearest_index(x, self._points_for(x, xp), s2 * log_prior)
 
     def _points_for(self, x: ArrayType, xp: Any) -> ArrayType:
         """``points`` on ``x``'s device, in its precision: as stored for
@@ -529,15 +522,12 @@ class Constellation:
         # (N, M) distance matrix.
         lev_min, step, side, lut = grid
         dtype = x.real.dtype if x.real.dtype.kind == "f" else np.dtype(np.float64)
-
-        def level(v: ArrayType) -> ArrayType:
-            """Index of the nearest level per axis value, clipped to the lattice."""
-            vf = v.astype(dtype, copy=False)
-            g = xp.round((vf - dtype.type(lev_min)) / dtype.type(step))
-            return xp.clip(g, 0, side - 1).astype(xp.int64)
-
+        i, q = (
+            level_index(v.astype(dtype, copy=False), lev_min, step, side, xp)
+            for v in (x.real, x.imag)
+        )
         (lut_dev,) = _device_tables(self, "grid", xp, lambda: (lut,))
-        return lut_dev[level(x.real) * side + level(x.imag)]
+        return lut_dev[i.astype(xp.int64) * side + q.astype(xp.int64)]
 
     # -- value semantics -----------------------------------------------------
 

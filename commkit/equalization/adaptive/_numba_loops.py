@@ -35,7 +35,7 @@ from typing import Any
 import numba
 import numpy as np
 
-from ...recovery._numba_loops import cs_push, cs_refresh, cs_repair
+from ...recovery._numba_loops import cs_push, cs_refresh, cs_repair, nearest_level
 
 _fast = numba.njit(cache=True, fastmath=True, nogil=True)
 _strict = numba.njit(cache=True, nogil=True)
@@ -102,16 +102,8 @@ def _slice(z, constellation, sq_lev_min, sq_d_grid, sq_side):
     """Nearest constellation point of ``z``: snapped on a square grid
     (``sq_side > 0``), else by a scan over the points."""
     if sq_side > np.int32(0):
-        ir = np.int32(np.round((z.real - sq_lev_min) / sq_d_grid))
-        if ir < np.int32(0):
-            ir = np.int32(0)
-        if ir >= sq_side:
-            ir = sq_side - np.int32(1)
-        ii = np.int32(np.round((z.imag - sq_lev_min) / sq_d_grid))
-        if ii < np.int32(0):
-            ii = np.int32(0)
-        if ii >= sq_side:
-            ii = sq_side - np.int32(1)
+        ir = nearest_level(z.real, sq_lev_min, sq_d_grid, sq_side)
+        ii = nearest_level(z.imag, sq_lev_min, sq_d_grid, sq_side)
         nr = sq_lev_min + np.float32(ir) * sq_d_grid
         ni = sq_lev_min + np.float32(ii) * sq_d_grid
         return np.complex64(nr + ni * np.complex64(1j))
@@ -221,16 +213,8 @@ def _bps_distances(y, phases_neg, constellation, sq_lev_min, sq_d_grid, sq_side,
     for k in range(phases_neg.shape[0]):
         y_rot = y * phases_neg[k]
         if sq_side > np.int32(0):
-            ir = np.int32(np.round((y_rot.real - sq_lev_min) / sq_d_grid))
-            if ir < np.int32(0):
-                ir = np.int32(0)
-            if ir >= sq_side:
-                ir = sq_side - np.int32(1)
-            ii = np.int32(np.round((y_rot.imag - sq_lev_min) / sq_d_grid))
-            if ii < np.int32(0):
-                ii = np.int32(0)
-            if ii >= sq_side:
-                ii = sq_side - np.int32(1)
+            ir = nearest_level(y_rot.real, sq_lev_min, sq_d_grid, sq_side)
+            ii = nearest_level(y_rot.imag, sq_lev_min, sq_d_grid, sq_side)
             nr = sq_lev_min + np.float32(ir) * sq_d_grid
             ni = sq_lev_min + np.float32(ii) * sq_d_grid
             d2[k] = (y_rot.real - nr) ** 2 + (y_rot.imag - ni) ** 2

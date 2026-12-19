@@ -23,6 +23,15 @@ _step = numba.njit(inline="always", nogil=True)
 
 
 @_step
+def nearest_level(v, lev_min, step, side):
+    """Index of the nearest of ``side`` uniform levels ``lev_min + i * step``
+    to ``v``, clipped to the outer ones: the per-axis square-lattice slicer
+    of the compiled loops (``mapping._lattice.level_index`` on arrays)."""
+    i = int(round((v - lev_min) / step))
+    return min(max(i, 0), side - 1)
+
+
+@_step
 def _pll_error(
     sr, si, cos_phi, sin_phi, is_sq_qam, levels, const_r, const_i, d_grid, lev_min, side
 ):
@@ -34,18 +43,8 @@ def _pll_error(
     yr = sr * cos_phi + si * sin_phi
     yi = -sr * sin_phi + si * cos_phi
     if is_sq_qam:
-        r_idx = int(round((yr - lev_min) / d_grid))
-        if r_idx < 0:
-            r_idx = 0
-        elif r_idx >= side:
-            r_idx = side - 1
-        d_r = levels[r_idx]
-        i_idx = int(round((yi - lev_min) / d_grid))
-        if i_idx < 0:
-            i_idx = 0
-        elif i_idx >= side:
-            i_idx = side - 1
-        d_i = levels[i_idx]
+        d_r = levels[nearest_level(yr, lev_min, d_grid, side)]
+        d_i = levels[nearest_level(yi, lev_min, d_grid, side)]
     else:
         min_d2 = (yr - const_r[0]) ** 2 + (yi - const_i[0]) ** 2
         d_r = const_r[0]
@@ -204,7 +203,6 @@ def bps_grid(x_re, x_im, ph_re, ph_im, lev_min, d_grid, side, block_size, out):
     C = x_re.shape[0]
     n_blocks = out.shape[1]
     B = ph_re.shape[0]
-    last = side - 1
     for job in numba.prange(C * n_blocks):
         c = job // n_blocks
         b = job - c * n_blocks
@@ -213,8 +211,8 @@ def bps_grid(x_re, x_im, ph_re, ph_im, lev_min, d_grid, side, block_size, out):
             for n in range(b * block_size, (b + 1) * block_size):
                 xr = x_re[c, n] * ph_re[k] - x_im[c, n] * ph_im[k]
                 xi = x_re[c, n] * ph_im[k] + x_im[c, n] * ph_re[k]
-                ir = min(max(np.round((xr - lev_min) / d_grid), 0), last)
-                ii = min(max(np.round((xi - lev_min) / d_grid), 0), last)
+                ir = nearest_level(xr, lev_min, d_grid, side)
+                ii = nearest_level(xi, lev_min, d_grid, side)
                 dr = xr - (lev_min + ir * d_grid)
                 di = xi - (lev_min + ii * d_grid)
                 acc += dr * dr + di * di

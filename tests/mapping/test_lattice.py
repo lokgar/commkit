@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from commkit.mapping import Constellation
-from commkit.mapping._lattice import separable_axes, slicer_params, square_grid
+from commkit.mapping._lattice import slicer_params
 
 
 class TestSquareGrid:
@@ -12,18 +12,18 @@ class TestSquareGrid:
         """lut[i * side + q] is the point at level i on the real axis and q
         on the imaginary one."""
         c = Constellation.qam(64)
-        lev_min, step, side, lut = square_grid(c)
+        lev_min, step, side, lut = c._square_grid
         i, q = np.divmod(np.arange(c.order), side)
         expected = (lev_min + i * step) + 1j * (lev_min + q * step)
         np.testing.assert_allclose(c.points[lut], expected, atol=1e-12)
 
     def test_gray_qam_is_separable_and_psk_is_not(self) -> None:
         """Gray QAM factors into two axes of sqrt(M) levels; PSK has no grid."""
-        axes = separable_axes(Constellation.qam(16))
+        axes = Constellation.qam(16)._axes
         assert axes is not None
         assert [a.levels.size for a in axes] == [4, 4]
-        assert square_grid(Constellation.psk(8)) is None
-        assert separable_axes(Constellation.psk(8)) is None
+        assert Constellation.psk(8)._square_grid is None
+        assert Constellation.psk(8)._axes is None
 
 
 class TestSlicerParams:

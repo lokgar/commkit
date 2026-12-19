@@ -37,7 +37,6 @@ lazy from scipy.special import erfc
 
 from ..logger import logger
 from ..mapping import Constellation
-from ..mapping._lattice import separable_axes
 from ..mapping.shaping import _entropy_bits
 
 __all__ = ["awgn_ber", "awgn_gmi", "awgn_mi", "awgn_ser"]
@@ -92,7 +91,7 @@ class _Geometry:
             return [(levels, c.bit_labels, self.pmf, all_bits)]
         for angle in (0.0, math.pi / 4):
             rotated = c if angle == 0.0 else _rotated(c, angle)
-            axes = separable_axes(rotated)
+            axes = rotated._axes
             if axes is not None:
                 return [
                     (

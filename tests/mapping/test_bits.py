@@ -142,7 +142,7 @@ class TestMapDecision:
             pmf = np.random.default_rng(3).dirichlet(np.full(16, 2.0))
             base = Constellation.qam(16)
             c, real = Constellation(base.points, base.bit_labels, pmf=pmf), False
-            assert mapping._lattice.separable_axes(c) is None
+            assert c._axes is None
         else:
             c, real = Constellation.pam(8).shaped(entropy=2.5), True
         _, nv, r = self._received(c, 10.0, 20000, real)
@@ -156,7 +156,7 @@ class TestMapDecision:
         (2(b - a))`` (the Notes of ``demap_symbols``, from the axis's
         marginal prior), not at the midpoint: within the scan's step."""
         c = Constellation.qam(16).shaped(entropy=3.5)
-        axis = mapping._lattice.separable_axes(c)[0]
+        axis = c._axes[0]
         nv, step = 0.3, 1e-4
         x = np.arange(-1.5, 1.5, step)
         q = axis.levels[1]  # any fixed level of the other axis

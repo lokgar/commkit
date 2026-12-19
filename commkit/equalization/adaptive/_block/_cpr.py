@@ -11,6 +11,7 @@ import numpy as np
 
 from ...._value import _Record
 from ....backend import ArrayType, to_device
+from ....mapping._lattice import level_index
 lazy from .... import _cuda
 lazy from .. import _numba_loops
 
@@ -29,20 +30,10 @@ class _Slicer:
     def decide(self, y: ArrayType, xp: Any) -> ArrayType:
         """Nearest constellation points of ``y``."""
         if self.side > 0:
-            m1 = self.side - 1
-            d_r = (
-                self.lev_min
-                + xp.clip(xp.round((y.real - self.lev_min) / self.d_grid), 0, m1)
-                * self.d_grid
-            )
-            d_i = (
-                self.lev_min
-                + xp.clip(xp.round((y.imag - self.lev_min) / self.d_grid), 0, m1)
-                * self.d_grid
-            )
+            grid = (self.lev_min, self.d_grid, self.side, xp)
             d = xp.empty(y.shape, dtype=xp.complex64)
-            d.real[:] = d_r
-            d.imag[:] = d_i
+            d.real[:] = self.lev_min + level_index(y.real, *grid) * self.d_grid
+            d.imag[:] = self.lev_min + level_index(y.imag, *grid) * self.d_grid
             return d
         if self.kernel is not None:
             _, idx = self.kernel(y, self.phasor, constellation=self.constellation)
@@ -53,17 +44,9 @@ class _Slicer:
     def min_d2(self, rotated: ArrayType, xp: Any) -> ArrayType:
         """Squared distance to the nearest point, for rotated ``(P, C, B)``."""
         if self.side > 0:
-            m1 = self.side - 1
-            nr = (
-                self.lev_min
-                + xp.clip(xp.round((rotated.real - self.lev_min) / self.d_grid), 0, m1)
-                * self.d_grid
-            )
-            ni = (
-                self.lev_min
-                + xp.clip(xp.round((rotated.imag - self.lev_min) / self.d_grid), 0, m1)
-                * self.d_grid
-            )
+            grid = (self.lev_min, self.d_grid, self.side, xp)
+            nr = self.lev_min + level_index(rotated.real, *grid) * self.d_grid
+            ni = self.lev_min + level_index(rotated.imag, *grid) * self.d_grid
             return ((rotated.real - nr) ** 2 + (rotated.imag - ni) ** 2).astype(
                 xp.float32
             )
