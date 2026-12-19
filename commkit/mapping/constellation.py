@@ -427,7 +427,9 @@ class Constellation:
         """
         symbols, xp, _ = dispatch(symbols)
         if noise_var is not None:
-            require_finite(noise_var, "Constellation.demap(): noise_var", low=0.0)
+            noise_var = require_finite(
+                noise_var, "Constellation.demap(): noise_var", low=0.0
+            )
         idx = self._decide(symbols.reshape(-1), noise_var)
         (labels,) = _device_tables(self, "labels", xp, lambda: (self.bit_labels,))
         bits = labels[idx]

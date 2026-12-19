@@ -4,6 +4,15 @@ Notable changes to CommKit, newest first. Performance figures are from the refer
 
 ## [Unreleased]
 
+### Fixed
+
+- **`apply_photodetection` and `apply_balanced_photodetection` promote integer inputs to `float64`** instead of truncating the noisy photocurrent back to integer dtype, and validate `port_b`'s `sampling_rate` against `port_a`'s when `port_b` is a `Signal`. `apply_balanced_photodetection` uses `math.db_to_linear` for `cmrr_db`.
+- **Remaining NEP 50 `float64` promotions from NumPy scalar arguments:** `_validate_diodes` returns Python floats (so NumPy scalars for `responsivity`, `dark_current`, `thermal_noise_density` and `saturation_current` keep `float32` records in single precision), and `Constellation.demap` keeps the Python `float` returned by `require_finite(noise_var, ...)` so its MAP prior bias stays `float32`.
+- **`mlse` with a memoryless channel (`memory == 0`)** divides by a Python `complex` scalar (keeping `complex64` input in single precision) and handles an all-zero tap without dividing by zero or emitting `RuntimeWarning`s.
+- **`SSBICancellation` in `correct_square_law`** guards non-positive estimated carrier power per channel with `NaN`, emits no `RuntimeWarning`, keeps healthy channels intact, and logs a `WARNING` when diverging.
+- **`apply_ase` (`osnr_db`) and `apply_coherent_detection` (`received_power_dbm`, `lo_power_dbm`, `lo_rin_db_hz`)** validate those scalar arguments as finite numbers (and `TypeError` for `bool`/non-numbers).
+- Updated `_log_phase_summary`'s docstring to match the on-device reduction from 3.16.1, and gave `prediction_error_filter` a `call` builder in `tests/test_api_contracts.py` (as `HELPER`, so mutation and foreign-array checks cover it).
+
 ## [3.16.1] - 2026-12-19
 
 ### Changes that may need code updates

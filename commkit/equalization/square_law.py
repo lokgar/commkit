@@ -125,8 +125,10 @@ def correct_square_law(
     -----
     Noise can make the intensity negative where the field nears zero; the
     logarithm then takes a floor of ``10^-12`` times the mean intensity, a
-    point where the reconstruction fails in any case.  The Hilbert
-    transform is circular over the record.
+    point where the reconstruction fails in any case.  If
+    :class:`SSBICancellation` diverges (the estimated carrier power becomes
+    non-positive), it logs a warning and returns ``NaN`` on that channel.
+    The Hilbert transform is circular over the record.
 
     References
     ----------
@@ -170,14 +172,26 @@ def correct_square_law(
             field = _resample_periodic(field, 1, up, sp, name)
         out = field - xp.mean(field, axis=-1, keepdims=True)
     else:
+        diverged = xp.zeros((), dtype=bool)
         out = xp.zeros(x.shape, dtype=xp.result_type(x.dtype, xp.complex64))
         for _ in range(how.num_iterations + 1):
             beat = out.real**2 + out.imag**2
-            carrier = xp.sqrt(xp.mean(x - beat, axis=-1, keepdims=True))
+            carrier_power = xp.mean(x - beat, axis=-1, keepdims=True)
+            diverged = diverged | xp.any(carrier_power <= 0)
+            # Replace non-positive power with NaN (Python float preserves float32)
+            # so sqrt does not emit a RuntimeWarning and healthy channels survive.
+            carrier = xp.sqrt(xp.where(carrier_power > 0, carrier_power, xp.nan))
             r = (x - carrier**2 - beat) / (2 * carrier)
             out = _fft.analytic_signal(r)
             if sign < 0:
                 out = xp.conj(out)
+        if bool(diverged):
+            logger.warning(
+                "%s: SSBICancellation diverged (estimated carrier power became "
+                "non-positive on a channel); use a higher carrier-to-signal "
+                "power ratio or KramersKronig.",
+                name,
+            )
     logger.info(
         "Square-law correction (%s, %s sideband).", type(how).__name__, sideband
     )

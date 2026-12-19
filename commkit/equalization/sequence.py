@@ -145,7 +145,11 @@ def mlse(
     for ch in range(num_ch):
         h = taps[ch]
         if memory == 0:  # no trellis: |r - h s| = |h| |r / h - s|, the nearest point
-            decided[ch] = c._nearest(host[ch] / h[0])
+            if h[0] == 0:
+                decided[ch] = 0
+            else:
+                # Python complex scalar keeps complex64 input in single precision (NEP 50).
+                decided[ch] = c._nearest(host[ch] / complex(h[0]))
             continue
         # Noiseless output of the branch into state t dropping symbol q.
         expected = (points[digits] @ h[:memory])[:, None] + h[memory] * points[None, :]

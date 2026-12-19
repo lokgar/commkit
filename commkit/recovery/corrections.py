@@ -52,9 +52,9 @@ def _log_phase_summary(
     r"""Log the mean and standard deviation of a CPR phase in degrees (INFO).
 
     Every CPR estimator (BPS, Viterbi-Viterbi, Tikhonov, the PLL and the
-    pilot methods) ends with this diagnostic: one host transfer of the phase
-    trajectory (skipped when INFO logging is disabled), then the mean and
-    standard deviation in degrees, logged as::
+    pilot methods) ends with this diagnostic: mean and standard deviation
+    are reduced on the input's device (two scalars transferred, skipped
+    when INFO logging is disabled) and logged in degrees as::
 
         prefix_fmt + ": phase mean=%.2f°, std=%.2f° " + suffix_fmt
 

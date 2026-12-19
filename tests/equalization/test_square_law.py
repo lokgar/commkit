@@ -94,6 +94,28 @@ class TestSSBICancellation:
         kk = correct_square_law(intensity, KramersKronig(upsampling=4))
         assert _error_db(kk, s) < errors[2] - 100
 
+    def test_diverged_warns_without_runtime_warning(self, xp, caplog):
+        """Low CSPR diverges: warns once, emits no RuntimeWarning, returns NaN
+        on the diverged channel while leaving a healthy channel intact."""
+        import logging
+        import warnings
+
+        s = _one_sided(2**12, 4, seed=4)
+        low = (np.abs(0.2 + s) ** 2).astype(np.float32)
+        high = (np.abs(10**0.8 + s) ** 2).astype(np.float32)
+        intensity = xp.asarray(np.stack([low, high]))
+        with caplog.at_level(logging.WARNING, logger="commkit"):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                got = correct_square_law(intensity, SSBICancellation(num_iterations=3))
+        assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+        assert got.dtype == xp.complex64
+        got_np = to_numpy(got)
+        assert np.all(np.isnan(got_np[0]))
+        assert np.all(np.isfinite(got_np[1]))
+        assert _error_db(got_np[1], s) < -25
+        assert "diverged" in caplog.text
+
 
 class TestSignal:
     def test_signal_roundtrip(self, xp):

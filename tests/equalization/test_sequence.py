@@ -81,6 +81,31 @@ class TestMaximumLikelihood:
         got = equalization.mlse(r, channel_taps=[1.0], constellation=PAM4)
         xpt.assert_allclose(got, xp.asarray(LEVELS[[0, 2, 2, 3]], dtype=xp.float32))
 
+    def test_memoryless_zero_tap_no_warning(self, xp, xpt):
+        import warnings
+
+        r = xp.asarray(np.array([1.0, -1.0], dtype=np.float32))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            got = equalization.mlse(r, channel_taps=[0.0], constellation=PAM4)
+        assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+        xpt.assert_allclose(got, xp.asarray([LEVELS[0], LEVELS[0]], dtype=xp.float32))
+
+    def test_memoryless_keeps_complex64_precision(self, xp, monkeypatch):
+        c = Constellation.qam(16)
+        seen = []
+        orig = Constellation._nearest
+
+        def capture(self, syms):
+            seen.append(syms.dtype)
+            return orig(self, syms)
+
+        monkeypatch.setattr(Constellation, "_nearest", capture)
+        r = xp.ones(16, dtype=xp.complex64)
+        got = equalization.mlse(r, channel_taps=[0.5 + 0.25j], constellation=c)
+        assert got.dtype == xp.complex64
+        assert seen == [np.complex64]
+
 
 class TestSequenceErrorRate:
     """Symbol error rates against the union bound, the other detectors and

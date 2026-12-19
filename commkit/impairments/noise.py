@@ -275,7 +275,10 @@ def apply_ase(
             "apply_ase(): needs a complex optical Signal (domain='OPT'), whose "
             "sampling rate sets the noise bandwidth."
         )
-    require_finite(reference_bandwidth, "apply_ase(): reference_bandwidth", low=0.0)
+    osnr_db = require_finite(osnr_db, "apply_ase(): osnr_db")
+    reference_bandwidth = require_finite(
+        reference_bandwidth, "apply_ase(): reference_bandwidth", low=0.0
+    )
     num_channels = 1 if x.ndim == 1 else x.shape[0]
     if noise_modes is None:
         noise_modes = max(num_channels, 2)
@@ -413,12 +416,24 @@ def apply_coherent_detection(
     ...     responsivity=1.0, thermal_noise_density=15e-12,
     ... )
     """
-    require_finite(responsivity, "apply_coherent_detection(): responsivity", low=0.0)
+    received_power_dbm = require_finite(
+        received_power_dbm, "apply_coherent_detection(): received_power_dbm"
+    )
+    lo_power_dbm = require_finite(
+        lo_power_dbm, "apply_coherent_detection(): lo_power_dbm"
+    )
+    responsivity = require_finite(
+        responsivity, "apply_coherent_detection(): responsivity", low=0.0
+    )
     if cmrr_db is not None:
-        require_finite(
+        cmrr_db = require_finite(
             cmrr_db, "apply_coherent_detection(): cmrr_db", low=0.0, inclusive=True
         )
-    require_finite(
+    if lo_rin_db_hz is not None:
+        lo_rin_db_hz = require_finite(
+            lo_rin_db_hz, "apply_coherent_detection(): lo_rin_db_hz"
+        )
+    thermal_noise_density = require_finite(
         thermal_noise_density,
         "apply_coherent_detection(): thermal_noise_density",
         low=0.0,
@@ -617,10 +632,15 @@ def apply_photodetection(
     ...                          thermal_noise_density=15e-12, rng=1)
     """
     function_name = "apply_photodetection()"
-    _validate_diodes(
-        function_name, responsivity, thermal_noise_density, dark_current,
-        saturation_current,
-    )  # fmt: skip
+    responsivity, thermal_noise_density, dark_current, saturation_current = (
+        _validate_diodes(
+            function_name,
+            responsivity,
+            thermal_noise_density,
+            dark_current,
+            saturation_current,
+        )
+    )
     gain = require_finite(
         avalanche_gain, f"{function_name}: avalanche_gain", low=1.0, inclusive=True
     )
@@ -636,7 +656,7 @@ def apply_photodetection(
     fs = inp.sampling_rate(sampling_rate)
     x, xp, _ = dispatch(inp.samples)
     x, was_1d = as_2d(x, name="samples")
-    real = x.real.dtype if xp.iscomplexobj(x) else x.dtype
+    real = x.real.dtype if x.real.dtype.kind == "f" else xp.dtype(xp.float64)
     intensity = (xp.abs(x) ** 2).astype(real, copy=False)
     if sum_channels:
         intensity = xp.sum(intensity, axis=0, keepdims=True)
@@ -750,7 +770,7 @@ def apply_balanced_photodetection(
         If the ports differ in shape, ``responsivity`` is not positive, a
         current, noise density, ``cmrr_db`` or ``skew`` is negative, both
         ports are all zeros, or the sampling rate is missing or conflicts
-        with the Signal's.
+        with ``port_a``'s or ``port_b``'s Signal.
     TypeError
         If the ports are on different devices.
 
@@ -787,23 +807,28 @@ def apply_balanced_photodetection(
     ... )
     """
     function_name = "apply_balanced_photodetection()"
-    _validate_diodes(
-        function_name, responsivity, thermal_noise_density, dark_current,
-        saturation_current,
-    )  # fmt: skip
+    responsivity, thermal_noise_density, dark_current, saturation_current = (
+        _validate_diodes(
+            function_name,
+            responsivity,
+            thermal_noise_density,
+            dark_current,
+            saturation_current,
+        )
+    )
     delta = 0.0
     if cmrr_db is not None:
-        delta = 10 ** (
-            -require_finite(
-                cmrr_db, f"{function_name}: cmrr_db", low=0.0, inclusive=True
-            )
-            / 20
+        cmrr_db = require_finite(
+            cmrr_db, f"{function_name}: cmrr_db", low=0.0, inclusive=True
         )
-    require_finite(skew, f"{function_name}: skew", low=0.0, inclusive=True)
+        delta = db_to_linear(-cmrr_db, power=False)
+    skew = require_finite(skew, f"{function_name}: skew", low=0.0, inclusive=True)
     inp = SignalInput(port_a, function_name)
     fs = inp.sampling_rate(sampling_rate)
+    inp_b = SignalInput(port_b, function_name)
+    inp_b.sampling_rate(fs, required=False)
     a, xp, _ = dispatch(inp.samples)
-    b, xp_b, _ = dispatch(SignalInput(port_b, function_name).samples)
+    b, xp_b, _ = dispatch(inp_b.samples)
     if xp_b is not xp:
         raise TypeError(f"{function_name}: port_a and port_b are on different devices.")
     if a.shape != b.shape:
@@ -812,7 +837,7 @@ def apply_balanced_photodetection(
         )
     a, was_1d = as_2d(a, name="port_a")
     b, _ = as_2d(b, name="port_b")
-    real = a.real.dtype if xp.iscomplexobj(a) else a.dtype
+    real = a.real.dtype if a.real.dtype.kind == "f" else xp.dtype(xp.float64)
     i_a = (xp.abs(a) ** 2).astype(real, copy=False)
     i_b = (xp.abs(b) ** 2).astype(real, copy=False)
     if sum_channels:
@@ -865,18 +890,30 @@ def _validate_diodes(
     thermal_noise_density: float,
     dark_current: float,
     saturation_current: float | None,
-) -> None:
-    """Validate the diode and amplifier parameters of a photodetector."""
-    require_finite(responsivity, f"{function_name}: responsivity", low=0.0)
-    for name, value in (
-        ("thermal_noise_density", thermal_noise_density),
-        ("dark_current", dark_current),
-    ):
-        require_finite(value, f"{function_name}: {name}", low=0.0, inclusive=True)
-    if saturation_current is not None:
-        require_finite(
+) -> tuple[float, float, float, float | None]:
+    """Validate the diode and amplifier parameters of a photodetector.
+
+    Returns Python floats so NumPy scalar inputs do not promote
+    single-precision records to float64 under NEP 50.
+    """
+    r = require_finite(responsivity, f"{function_name}: responsivity", low=0.0)
+    tn = require_finite(
+        thermal_noise_density,
+        f"{function_name}: thermal_noise_density",
+        low=0.0,
+        inclusive=True,
+    )
+    dc = require_finite(
+        dark_current, f"{function_name}: dark_current", low=0.0, inclusive=True
+    )
+    sat = (
+        None
+        if saturation_current is None
+        else require_finite(
             saturation_current, f"{function_name}: saturation_current", low=0.0
         )
+    )
+    return r, tn, dc, sat
 
 
 def _received_watts(received_power_dbm: float, function_name: str) -> float:

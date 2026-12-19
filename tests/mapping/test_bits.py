@@ -223,6 +223,25 @@ class TestMapDecision:
         with pytest.raises(ValueError, match="noise_var"):
             c.demap(r, noise_var=-1.0)
 
+    def test_numpy_scalar_noise_var_keeps_float32_bias(self, xp, xpt, monkeypatch):
+        import commkit.mapping.constellation as const_mod
+
+        bias_dtypes: list[Any] = []
+        orig = const_mod._nearest_index
+
+        def capture(x, points, bias=None, chunk=4096):
+            if bias is not None:
+                bias_dtypes.append(bias.dtype)
+            return orig(x, points, bias, chunk)
+
+        monkeypatch.setattr(const_mod, "_nearest_index", capture)
+        c = self.SHAPED
+        r = xp.asarray(c.points[:16].astype(np.complex64))
+        got = c.demap(r, noise_var=np.float64(0.1))
+        expected = c.demap(r, noise_var=0.1)
+        xpt.assert_array_equal(got, expected)
+        assert bias_dtypes and all(d == np.float32 for d in bias_dtypes)
+
 
 class TestBitMappingValidation:
     """Tests for argument validation and error branches in bit mapping."""

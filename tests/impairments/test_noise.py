@@ -349,6 +349,13 @@ class TestASE:
         ):
             with pytest.raises(error, match="noise_modes"):
                 apply_ase(opt, osnr_db=20.0, noise_modes=bad)
+        for bad, error in (
+            (float("nan"), ValueError),
+            (float("inf"), ValueError),
+            (True, TypeError),
+        ):
+            with pytest.raises(error, match="osnr_db"):
+                apply_ase(opt, osnr_db=bad)
 
 
 class TestCoherentDetection:
@@ -482,6 +489,20 @@ class TestCoherentDetection:
             apply_coherent_detection(
                 xp.zeros(64, xp.complex64), sampling_rate=1e9, **kw
             )
+        for name, bad, error in (
+            ("received_power_dbm", float("nan"), ValueError),
+            ("received_power_dbm", float("inf"), ValueError),
+            ("received_power_dbm", True, TypeError),
+            ("lo_power_dbm", float("nan"), ValueError),
+            ("lo_power_dbm", float("inf"), ValueError),
+            ("lo_power_dbm", True, TypeError),
+            ("lo_rin_db_hz", float("nan"), ValueError),
+            ("lo_rin_db_hz", float("inf"), ValueError),
+            ("lo_rin_db_hz", True, TypeError),
+        ):
+            call_kw = {**kw, "sampling_rate": 1e9, name: bad}
+            with pytest.raises(error, match=name):
+                apply_coherent_detection(x, **call_kw)
 
 
 class TestDetectionImbalance:
@@ -725,6 +746,46 @@ class TestPhotodetection:
                 apply_photodetection(x, **kw, **bad)
         with pytest.raises(ValueError, match="zeros"):
             apply_photodetection(xp.zeros(64, xp.complex64), **kw)
+
+    def test_integer_input_returns_float64(self, xp):
+        bits = xp.asarray([0, 1, 0, 1, 1, 0, 1, 0], dtype=xp.int64)
+        y = apply_photodetection(
+            bits,
+            received_power_dbm=-10.0,
+            sampling_rate=self.FS,
+            thermal_noise_density=1e-10,
+            rng=1,
+        )
+        assert y.dtype == xp.float64
+        assert not bool(xp.all(y == xp.floor(y)))
+
+    def test_numpy_scalar_params_keep_float32(self, xp, monkeypatch):
+        import commkit.impairments.noise as noise_mod
+
+        seen = []
+        orig = noise_mod._photocurrent
+
+        def capture(*args, **kwargs):
+            res = orig(*args, **kwargs)
+            seen.append(res.dtype)
+            return res
+
+        monkeypatch.setattr(noise_mod, "_photocurrent", capture)
+        x = xp.ones(64, dtype=xp.complex64)
+        kw = {
+            "received_power_dbm": np.float64(-10.0),
+            "sampling_rate": self.FS,
+            "rng": 1,
+        }
+        for extra in (
+            {"responsivity": np.float64(0.8)},
+            {"dark_current": np.float64(1e-9)},
+            {"thermal_noise_density": np.float64(1e-11)},
+            {"saturation_current": np.float64(1.0)},
+        ):
+            y = apply_photodetection(x, **kw, **extra)
+            assert y.dtype == xp.float32
+        assert seen == [xp.float32] * 4
 
 
 class TestAvalanchePhotodiode:
@@ -1131,6 +1192,60 @@ class TestBalancedPhotodetection:
         if xp is not np:
             with pytest.raises(TypeError, match="devices"):
                 apply_balanced_photodetection(a, np.ones(64, np.complex64), **kw)
+
+    def test_integer_input_returns_float64(self, xp):
+        a = xp.asarray([1, 2, 1, 2, 1, 2], dtype=xp.int64)
+        b = xp.asarray([1, 1, 2, 1, 2, 1], dtype=xp.int64)
+        y = apply_balanced_photodetection(
+            a,
+            b,
+            received_power_dbm=-10.0,
+            sampling_rate=self.FS,
+            thermal_noise_density=1e-10,
+            rng=1,
+        )
+        assert y.dtype == xp.float64
+        assert not bool(xp.all(y == xp.floor(y)))
+
+    def test_port_b_signal_sampling_rate(self, xp):
+        sa = Signal(samples=xp.ones(16, xp.complex64), sampling_rate=10e9)
+        sb_ok = Signal(samples=xp.ones(16, xp.complex64), sampling_rate=10e9)
+        sb_bad = Signal(samples=xp.ones(16, xp.complex64), sampling_rate=5e9)
+        out = apply_balanced_photodetection(
+            sa, sb_ok, received_power_dbm=0.0, shot_noise=False
+        )
+        assert out.sampling_rate == 10e9
+        with pytest.raises(ValueError, match="sampling_rate"):
+            apply_balanced_photodetection(sa, sb_bad, received_power_dbm=0.0)
+
+    def test_numpy_scalar_params_keep_float32(self, xp, monkeypatch):
+        import commkit.impairments.noise as noise_mod
+
+        seen = []
+        orig = noise_mod._photocurrent
+
+        def capture(*args, **kwargs):
+            res = orig(*args, **kwargs)
+            seen.append(res.dtype)
+            return res
+
+        monkeypatch.setattr(noise_mod, "_photocurrent", capture)
+        a = xp.ones(64, dtype=xp.complex64)
+        y = apply_balanced_photodetection(
+            a,
+            a,
+            received_power_dbm=np.float64(-10.0),
+            responsivity=np.float64(0.8),
+            cmrr_db=np.float64(20.0),
+            skew=np.float64(1e-12),
+            dark_current=np.float64(1e-9),
+            thermal_noise_density=np.float64(1e-11),
+            saturation_current=np.float64(1.0),
+            sampling_rate=self.FS,
+            rng=1,
+        )
+        assert y.dtype == xp.float32
+        assert seen == [xp.float32]
 
 
 class TestFieldLevelCoherentReceiver:
